@@ -97,7 +97,9 @@ export class VesselActions {
    return kitchen.waterServings>0?'Clean water · '+kitchen.waterServings+' in the pot':'';
   }
   if(equipped==='bowl')return kitchen.servings>0?kitchen.mealName+' · '+kitchen.servings:'';
-  if(equipped==='skewer')return this.atFire()?'Thread a meat on the stick':'A fire cooks what the stick holds';
+  // The stick only asks for meat when the pack has none: with a meat in the pack
+  // the fire offers the Cook button and the stick itself says nothing.
+  if(equipped==='skewer')return (this.shared.getInventory(this.playerId).rawBacon||0)>0?'':'A fire cooks what the stick holds';
   if(equipped!=='pot'&&equipped!=='pan')return '';
   const contents=kitchen.contentsOf(equipped);
   if(equipped==='pot'&&kitchen.boiling)return 'Boiling';
