@@ -8,7 +8,7 @@ import * as THREE from 'three';
 const BUTTON_STYLE='pointer-events:auto;padding:8px 14px;background:#20313f;color:#eaf4ff;border:1px solid #4899e8;border-radius:16px;font:600 13px system-ui;touch-action:manipulation';
 const NOTE_STYLE='pointer-events:none;padding:4px 8px;background:#0c1620cc;color:#cfe6f7;border-radius:10px;font:600 12px system-ui;white-space:nowrap';
 // Ingredient keys as words; anything unlisted still reads as its key.
-const ITEM_NAMES={dandies:'Dandies',rawBacon:'Raw bacon',grilled:'Grilled meat',skewered:'Meat skewer'};
+const ITEM_NAMES={dandies:'Dandies',rawBacon:'Raw bacon',salt:'Salt',grilled:'Grilled meat',skewered:'Meat skewer'};
 const itemName=key=>ITEM_NAMES[key]||key;
 // A wait is shown as colour filling the label from the left, never as digits: the
 // colour is the clock, and the label says what is being waited for.
