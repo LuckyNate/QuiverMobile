@@ -16,6 +16,14 @@ export const ARROW_RECIPE=Object.freeze({sticks:1,stones:1,fibers:1});
 export const ARROWS_PER_CRAFT=5;
 // Gathered resources a species or the ground can award. Species drops add here.
 export const RESOURCE_TYPES=Object.freeze(['sticks','stones','dandies','pineSap','rawBacon','hide','tusks','skewered']);
+// Which carried items are food, and the section of the Food & Cooking tab each
+// belongs in. A new ingredient from any biome or planetary face is added here once,
+// by its inventory key; nothing about an item is inferred from its name, where it
+// was found, or which recipe unlocked it.
+//   ingredient — gathered food, used by recipes rather than served on its own
+//   prepared   — cooked food carried in the pack rather than held in a vessel
+export const FOOD_ITEMS=Object.freeze({dandies:'ingredient',rawBacon:'ingredient',skewered:'prepared'});
+export const foodClassOf=key=>FOOD_ITEMS[key]||null;
 // Host-owned save record; peers will exchange snapshots/events when networking is added.
 // Simulation and rendering remain local. No server or transport is instantiated here.
 export class SharedWorld {
