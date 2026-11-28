@@ -24,6 +24,9 @@ export const BOIL_SECONDS=45;
 // A full vessel holds this many servings of what is in it, water or dish. The vessel
 // is where it keeps; a cup drinks a serving and a bowl eats one, one at a time.
 export const SERVINGS_PER_POT=2;
+// Boiling salt water leaves the salt behind: a finished pot puts this much salt in
+// the pack while the clean water stays in the pot. Salt is spent by the soup.
+export const SALT_PER_BOIL=3;
 // How long a vessel stays in the hand after it has been used. It is a beat, not a
 // rule: the hand keeps the cup or the bowl just long enough to be seen putting it
 // away, which is where the animation goes later.
@@ -43,7 +46,7 @@ export const RECIPES=Object.freeze([
  // than their points: they fill the meter past full, and the surplus drains away
  // slowly instead of being wasted. A soup wants meat in it, and the meat has to be
  // cooked already: a serving of the pan's grilled meat, not a raw strip.
- {id:'soup',name:'Dandy soup',vessel:'pot',needs:{dandies:3,grilled:1},base:'clean',restores:4,rich:true},
+ {id:'soup',name:'Dandy soup',vessel:'pot',needs:{dandies:3,grilled:1,salt:1},base:'clean',restores:4,rich:true},
  {id:'tea',name:'Dandy tea',vessel:'pot',needs:{dandies:1},base:'clean',restores:4,drink:true,rich:true},
  // The pan is for meat. It takes no water, so it goes straight onto the fire, and
  // what comes out of it is rich: fat carries a belly further than dandies do.
@@ -139,7 +142,9 @@ export class Kitchen {
   if(this.boilUntil){
    if(now<this.boilUntil)return false;
    this.boilUntil=null;
-   this.write({pot:'clean',potServings:SERVINGS_PER_POT});
+   // The salt is awarded here, when the boil has actually finished, never when it
+   // starts: half-boiled water yields nothing.
+   this.write({pot:'clean',potServings:SERVINGS_PER_POT,salt:(this.inventory.salt||0)+SALT_PER_BOIL});
    // Clean water is the end of the pot's job, so it is put away after the beat.
    this.afterUse(now);
    this.say('The water boils and clears.');
