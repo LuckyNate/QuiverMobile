@@ -42,6 +42,7 @@ export class Bonfire {
   else this.root.visible=false;
   this.rest=new CampRest({shared,player,playerId});
   this.seated=false;
+  this.pendingSit=false;
   // The only way up from the fire: sitting owns the body until this is pressed.
   this.standButton=document.createElement('button');
   this.standButton.type='button';this.standButton.textContent='Stand';
@@ -60,13 +61,23 @@ export class Bonfire {
   if(!this.exists||this.seated)return false;
   if(this.player.position.distanceTo(this.root.position)>=SIT_REACH)return false;
   this.seated=true;
+  this.pendingSit=false;
   this.player.cancelDestination();
   this.rest.update(true);
+  return true;
+ }
+ // A tap on the fire from farther off is still a seat: walk to it and take the
+ // seat on arrival, unless the walk is abandoned on the way.
+ approach(){
+  if(!this.exists||this.seated)return false;
+  this.pendingSit=true;
+  this.player.setDestination(this.seatPoint());
   return true;
  }
  stand(){
   if(!this.seated)return false;
   this.seated=false;
+  this.pendingSit=false;
   this.rest.update(false);
   return true;
  }
@@ -110,7 +121,12 @@ export class Bonfire {
   this.endAt=next;this.persist();return true;
  }
  update(time){
-  if(!this.exists){this.seated=false;this.button.style.display='none';this.standButton.style.display='none';this.rest.clear();return;}
+  if(!this.exists){this.seated=false;this.pendingSit=false;this.button.style.display='none';this.standButton.style.display='none';this.rest.clear();return;}
+  // A seat asked for from across the camp is taken the moment the walk arrives.
+  if(this.pendingSit){
+   if(this.player.position.distanceTo(this.root.position)<SIT_REACH)this.sit();
+   else if(!this.player.walkDestination)this.pendingSit=false;
+  }
   const now=Date.now(),burning=this.endAt>now;
   this.fire.setEnabled(burning);
   this.fire.update(time);
