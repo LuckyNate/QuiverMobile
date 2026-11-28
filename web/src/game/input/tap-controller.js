@@ -84,6 +84,9 @@ export class TapController {
  }
  tap(screenX,screenY){
   if(!this.isActive())return;
+  // Seated at the fire, a touch does not lift him: the Stand button is the only
+  // way up, so the world takes no taps while he is sitting.
+  if(this.bonfire?.seated)return;
   // In build mode the ground itself is the target: a tap lays the next log in the
   // cell under the finger instead of walking or harvesting.
   if(this.building?.mode){
@@ -97,6 +100,13 @@ export class TapController {
   const picked=this.pick(screenX,screenY);
   const targetId=picked?.id??null,targetType=picked?.type??null;
   let destination=picked?.at??null;
+  // The fire is sat at, not walked into: a tap in reach takes a seat, a tap from
+  // farther off walks to a seat beside it, and the next tap sits down.
+  if(targetType==='fire'){
+   this.setBonfireCandidate(null);
+   if(!bonfire.sit())this.playerSystem.setDestination(bonfire.seatPoint());
+   return;
+  }
   // Touch input does its work on the spot: the tap acts now, with what is in
   // hand, if the avatar is already close enough. Nothing here is remembered for
   // a later frame, walk or tool swap to set off. A tap out of reach just walks
