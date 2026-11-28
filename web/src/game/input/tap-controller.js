@@ -100,11 +100,11 @@ export class TapController {
   const picked=this.pick(screenX,screenY);
   const targetId=picked?.id??null,targetType=picked?.type??null;
   let destination=picked?.at??null;
-  // The fire is sat at, not walked into: a tap in reach takes a seat, a tap from
-  // farther off walks to a seat beside it, and the next tap sits down.
+  // The fire is sat at, not walked into: a tap on it is a tap on the seat, and
+  // the seat is taken on arrival with the walk.
   if(targetType==='fire'){
    this.setBonfireCandidate(null);
-   if(!bonfire.sit())this.playerSystem.setDestination(bonfire.seatPoint());
+   if(!bonfire.sit())bonfire.approach();
    return;
   }
   // Touch input does its work on the spot: the tap acts now, with what is in
