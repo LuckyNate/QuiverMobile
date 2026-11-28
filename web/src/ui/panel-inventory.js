@@ -1,6 +1,6 @@
 // Inventory tabs, resource and tool slots, and their refresh logic.
 import {DYE_COLORS} from '../engine/avatar/dye-palette.js';
-import {TOOL_RECIPES,WEAPON_TOOLS} from '../engine/entity/shared-world.js';
+import {TOOL_RECIPES,WEAPON_TOOLS,foodClassOf} from '../engine/entity/shared-world.js';
 import {toolIcon} from './tool-icon.js';
 // Recipe ingredients read as inventory keys; species drops get a proper name.
 const RESOURCE_NAMES={logs:'4 m Logs',fibers:'Fibers',sticks:'Sticks',stones:'Stones',pineSap:'Pine Sap',rawBacon:'Raw Bacon',skewered:'Meat Skewer'};
@@ -19,6 +19,10 @@ const POT_PICTURE={raw:'saltWater',clean:'cleanWater'};
 // The carried-content slot of each vessel, and the vessel it shows.
 const CONTENTS_SLOT={potContents:'pot',panContents:'pan'};
 const SLOT_STYLE='min-height:84px;padding:8px;border:1px solid #526477;border-radius:5px;display:flex;flex-direction:column;justify-content:center;gap:4px;background:#172430';
+// A section heading and its one line of explanation, so the cooking tab reads as
+// separate shelves rather than one long grid.
+const SECTION_STYLE='margin:14px 0 6px;color:#eaf4ff;font:600 12px system-ui;text-transform:uppercase;letter-spacing:.05em';
+const HINT_STYLE='margin:0 0 8px;color:#9fb3c2;font-size:12px';
 // A carried-item picture sits above its own words: the slot is the bucket, and the
 // name and state stay readable under it rather than being replaced by the drawing.
 function showPicture(entry,icon){
@@ -29,10 +33,11 @@ function showPicture(entry,icon){
  entry.slot.style.paddingTop=icon?'54px':'8px';
 }
 const label=id=>id[0].toUpperCase()+id.slice(1);
-// The things a camp cooks with and eats from, in the order a meal needs them: the
-// pot and the pan for the fire, the skewer for one piece of meat, then the cup and
-// the bowl to serve it. They live in their own tab so the tools tab is tools.
-const COOKING_TOOLS=Object.freeze(['pot','pan','skewer','cup','bowl']);
+// The things a camp cooks with and eats from, in the alphabetical order every
+// inventory grid reads in: the bowl to serve a meal, the cup to drink, the pan for
+// meat, the pot for water and dishes, the skewer for one piece of meat. They live in
+// their own tab so the tools tab is tools.
+const COOKING_TOOLS=Object.freeze(['bowl','cup','pan','pot','skewer']);
 export const panelInventory={
  registerInventoryTab(id,label,content){
   if(this.inventoryTabs.has(id))throw new Error('Duplicate inventory tab: '+id);
@@ -105,26 +110,50 @@ export const panelInventory={
    return slot;
   };
   // Craftable tools are fixed slots: they exist whether or not you have one yet.
-  // The weapons craft the same way, they just live in their own tab.
+  // The weapons craft the same way, they just live in their own tab. Both grids read
+  // alphabetically by the name each slot shows.
   const toolsGrid=makeGrid();
-  for(const id of Object.keys(TOOL_RECIPES).filter(id=>!WEAPON_TOOLS.includes(id)&&!COOKING_TOOLS.includes(id)))toolsGrid.append(makeSlot(id,label(id),{interactive:true}));
+  const toolIds=Object.keys(TOOL_RECIPES)
+   .filter(id=>!WEAPON_TOOLS.includes(id)&&!COOKING_TOOLS.includes(id))
+   .sort((a,b)=>label(a).localeCompare(label(b)));
+  for(const id of toolIds)toolsGrid.append(makeSlot(id,label(id),{interactive:true}));
   toolsPane.append(toolsGrid);
-  // The cookware has a tab of its own: the utensils themselves, and under them what
-  // the pot and the pan are holding, since that is what a cook looks at.
-  const cookingGrid=makeGrid();
-  for(const id of COOKING_TOOLS.filter(id=>Object.hasOwn(TOOL_RECIPES,id)))cookingGrid.append(makeSlot(id,label(id),{interactive:true}));
-  const cookingHint=document.createElement('p');
-  cookingHint.textContent='Pot, pan and skewer cook. A cup drinks, a bowl eats.';
-  cookingHint.style.cssText='margin:0 0 8px;color:#9fb3c2;font-size:12px';
-  const cookingContentsGrid=makeGrid();
-  cookingPane.append(cookingHint,cookingGrid,cookingContentsGrid);
+  // The cooking tab is three shelves: the utensils themselves, the ingredients
+  // picked for them, and everything cooked — what the pot and pan are holding and
+  // food carried ready to eat. Each shelf is its own alphabetical grid.
+  const makeSection=title=>{
+   const heading=document.createElement('p');
+   heading.textContent=title;
+   heading.style.cssText=SECTION_STYLE;
+   const hint=document.createElement('p');
+   hint.style.cssText=HINT_STYLE;
+   cookingPane.append(heading,hint);
+   return {hint,grid:makeGrid()};
+  };
+  const utensils=makeSection('Utensils');
+  utensils.hint.textContent='Pot, pan and skewer cook. A cup drinks, a bowl eats.';
+  for(const id of COOKING_TOOLS.filter(id=>Object.hasOwn(TOOL_RECIPES,id)))utensils.grid.append(makeSlot(id,label(id),{interactive:true}));
+  cookingPane.append(utensils.grid);
+  // Ingredients are not listed up front either: every slot here is one you have
+  // picked up, created by growResources() the first time it is carried.
+  const ingredients=makeSection('Ingredients');
+  ingredients.hint.textContent='Food gathered on the way; each ingredient appears here as it is picked.';
+  cookingPane.append(ingredients.grid);
+  this.ingredientGrid=ingredients.grid;
+  // What a vessel holds is carried too, so it belongs here beside food carried in
+  // the pack; an empty vessel shows no slot at all.
+  const prepared=makeSection('Prepared Food & Drink');
+  prepared.hint.textContent='What the pot and pan hold, and food carried ready to eat.';
+  cookingPane.append(prepared.grid);
+  this.preparedGrid=prepared.grid;
   const weaponsGrid=makeGrid();
-  for(const id of WEAPON_TOOLS)weaponsGrid.append(makeSlot(id,label(id),{interactive:true}));
-  // Arrows are ammunition: a count you spend, not something you equip.
+  // Arrows are ammunition: a count you spend, not something you equip. They lead
+  // the alphabet here, then the hand weapons.
   weaponsGrid.append(makeSlot('arrows','Arrows',{interactive:true,tag:'arrows',note:'Count: 0',onClick:()=>{
    this.sharedWorld.craftArrows(this.playerId);
    this.refreshInventory();
   }}));
+  for(const id of [...WEAPON_TOOLS].sort((a,b)=>label(a).localeCompare(label(b))))weaponsGrid.append(makeSlot(id,label(id),{interactive:true}));
   const weaponsHint=document.createElement('p');
   weaponsHint.textContent='Club, bow and arrows. Arrows come in fives.';
   weaponsPane.append(weaponsHint,weaponsGrid);
@@ -136,9 +165,9 @@ export const panelInventory={
   this.resourceGrid=makeGrid();
   this.emptyResourcesHint=resourcesHint;
   resourcesPane.append(resourcesHint,this.resourceGrid);
-  // What a vessel is holding is carried too, so it gets a slot: in the cooking tab,
-  // under the utensils it belongs to. An empty vessel shows no slot at all.
-  const carriedSlot=(id,title,vessel,grid=this.resourceGrid)=>{
+  // What a vessel is holding is carried too, so it gets a slot in the prepared
+  // section. An empty vessel shows no slot at all.
+  const carriedSlot=(id,title,vessel,grid=this.preparedGrid)=>{
    const slot=document.createElement('button');
    slot.type='button';
    slot.style.cssText=SLOT_STYLE+'cursor:pointer;touch-action:manipulation';
@@ -158,8 +187,8 @@ export const panelInventory={
    this.slots.set(id,{slot,name,quantity,isTool:false,tag:id});
   };
   // The vessels' own slots are the utensils above; these are what they are carrying.
-  carriedSlot('potContents','Pot','pot',cookingContentsGrid);
-  carriedSlot('panContents','Pan','pan',cookingContentsGrid);
+  carriedSlot('potContents','Pot','pot',this.preparedGrid);
+  carriedSlot('panContents','Pan','pan',this.preparedGrid);
   const dyeGrid=document.createElement('div');
   dyeGrid.style.cssText='display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;max-width:420px';
   this.dyeSwatches=[];
@@ -176,7 +205,7 @@ export const panelInventory={
   dyePane.append(dyeHint,dyeGrid);
   this.bottom.content.append(this.inventoryTabBar,this.inventoryTabContents);
   this.registerInventoryTab('tools','Tools',toolsPane);
-  this.registerInventoryTab('cooking','Cooking',cookingPane);
+  this.registerInventoryTab('cooking','Food & Cooking',cookingPane);
   this.registerInventoryTab('weapons','Weapons',weaponsPane);
   this.registerInventoryTab('resources','Resources',resourcesPane);
   this.registerInventoryTab('dyes','Dyes',dyePane);
@@ -197,13 +226,19 @@ export const panelInventory={
   return null;
  }
 ,
- // A new kind of resource only appears once it is actually carried; the slot then
- // stays so counts do not jump around the grid as things are spent.
+ // A new kind of item only appears once it is actually carried; the slot then stays
+ // so counts do not jump around the grid as things are spent.
  growResources(inventory){
-  let added=false;
+  let resourceAdded=false;
   for(const [key,value] of Object.entries(inventory)){
    if(NOT_A_RESOURCE.has(key)||this.slots.has(key))continue;
    if(typeof value!=='number'||value<=0)continue;
+   // A food item is routed by its class, never by its name: ingredients to the
+   // ingredients shelf, cooked food carried in the pack to the prepared shelf, and
+   // everything else to Resources, which no longer lists any food.
+   const food=foodClassOf(key);
+   const grid=food==='ingredient'?this.ingredientGrid:food==='prepared'?this.preparedGrid:this.resourceGrid;
+   if(grid===this.resourceGrid)resourceAdded=true;
    // Food cooked on a stick is carried rather than served, so its slot is what eats
    // it: no bowl to take up for one piece of meat.
    const slot=document.createElement(key==='skewered'?'button':'div');
@@ -216,11 +251,19 @@ export const panelInventory={
    const name=document.createElement('strong');name.textContent=resourceName(key);
    const quantity=document.createElement('span');quantity.style.fontSize='12px';
    slot.append(name,quantity);
-   this.resourceGrid.append(slot);
-   this.slots.set(key,{slot,name,quantity,isTool:false,tag:key});
-   added=true;
+   grid.append(slot);
+   this.slots.set(key,{slot,name,quantity,isTool:false,tag:key,grid});
   }
-  if(added&&this.emptyResourcesHint)this.emptyResourcesHint.style.display='none';
+  if(resourceAdded&&this.emptyResourcesHint)this.emptyResourcesHint.style.display='none';
+ }
+,
+ // The lowest level of every inventory grid reads alphabetically by the name the
+ // slot is showing, so a new item takes its place by name and a vessel's slot moves
+ // when what it holds changes. Ties fall back to the slot key so the order is stable.
+ sortGrid(grid){
+  const entries=[...this.slots].filter(([,entry])=>entry.grid===grid&&entry.slot.style.display!=='none');
+  entries.sort(([aId,a],[bId,b])=>a.name.textContent.localeCompare(b.name.textContent,undefined,{sensitivity:'base'})||aId.localeCompare(bId));
+  for(const [,entry] of entries)grid.append(entry.slot);
  }
 ,
  refreshInventory(){
@@ -298,6 +341,11 @@ export const panelInventory={
    }
    else if(entry.tag)entry.quantity.textContent='Count: '+(inventory[entry.tag]||0);
   }
+  // Names are final by now, so every dynamic grid is put back in alphabetical order:
+  // new items land by name, and a vessel's slot moves when its contents change.
+  this.sortGrid(this.ingredientGrid);
+  this.sortGrid(this.preparedGrid);
+  this.sortGrid(this.resourceGrid);
  }
 
 };
