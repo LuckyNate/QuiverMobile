@@ -4,9 +4,11 @@ import {CampRest} from './camp-rest.js';
 
 const HOUR=3600000;
 const MAX_FUEL=720*HOUR;
-// How close the avatar has to sit for the fire to be a cook fire. The fire owns
-// this the way a tree owns its own reach.
-const COOK_REACH=2.4;
+// How close the avatar has to be to take a seat at the fire. Sitting there is what
+// makes it a cook fire; the fire owns this the way a tree owns its own reach.
+const SIT_REACH=2.4;
+// A seat is taken just outside the logs, on the side the avatar walked in from.
+const SEAT_DISTANCE=2.1;
 
 // Permanent twelve-log camp bonfire, with a separate, persistent real-time fuel reserve.
 export class Bonfire {
@@ -39,12 +41,47 @@ export class Bonfire {
   if(this.exists)this.positionAt(saved.position);
   else this.root.visible=false;
   this.rest=new CampRest({shared,player,playerId});
+  this.seated=false;
+  // The only way up from the fire: sitting owns the body until this is pressed.
+  this.standButton=document.createElement('button');
+  this.standButton.type='button';this.standButton.textContent='Stand';
+  this.standButton.style.cssText='display:none;position:fixed;bottom:24px;right:16px;z-index:6;padding:14px 26px;background:#20313f;color:#eaf4ff;border:1px solid #4899e8;border-radius:24px;font:600 15px system-ui;touch-action:manipulation';
+  this.standButton.addEventListener('click',()=>this.stand());
+  app.append(this.standButton);
  }
  // A built fire only cooks while it still has fuel in it: the pile of logs is the
  // camp, and the burning hour is what makes it a cook fire.
  get burning(){return this.exists&&this.endAt>Date.now();}
  // Close enough to sit at, and still burning: the two things cooking needs.
- get cookable(){return this.burning&&this.player.position.distanceTo(this.root.position)<COOK_REACH;}
+ get cookable(){return this.burning&&this.player.position.distanceTo(this.root.position)<SIT_REACH;}
+ // Sitting is a choice, taken by tapping the fire in reach. Nothing walks the
+ // avatar into the flames, and nothing but the Stand button lifts him again.
+ sit(){
+  if(!this.exists||this.seated)return false;
+  if(this.player.position.distanceTo(this.root.position)>=SIT_REACH)return false;
+  this.seated=true;
+  this.player.cancelDestination();
+  this.rest.update(true);
+  return true;
+ }
+ stand(){
+  if(!this.seated)return false;
+  this.seated=false;
+  this.rest.update(false);
+  return true;
+ }
+ // Where a tap from across the camp walks to: beside the fire, outside the logs,
+ // never into the flames. The next tap there takes the seat.
+ seatPoint(from=this.player.position){
+  const outward=from.clone().sub(this.root.position);
+  if(outward.lengthSq()<1e-6){
+   const up=this.root.position.clone().normalize();
+   outward.set(0,1,0);
+   if(Math.abs(up.y)>.9)outward.set(1,0,0);
+   outward.cross(up);
+  }
+  return this.root.position.clone().addScaledVector(outward.normalize(),SEAT_DISTANCE);
+ }
  positionAt(position){
   this.root.position.fromArray(position);
   this.root.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),this.root.position.clone().normalize());
@@ -73,12 +110,13 @@ export class Bonfire {
   this.endAt=next;this.persist();return true;
  }
  update(time){
-  if(!this.exists){this.button.style.display='none';this.rest.clear();return;}
+  if(!this.exists){this.seated=false;this.button.style.display='none';this.standButton.style.display='none';this.rest.clear();return;}
   const now=Date.now(),burning=this.endAt>now;
   this.fire.setEnabled(burning);
   this.fire.update(time);
   const close=this.player.position.distanceTo(this.root.position)<5;
-  this.rest.update(close);
+  this.standButton.style.display=this.seated?'block':'none';
+  this.rest.update(this.seated);
   const visible=close&&this.root.visible;
   const screen=this.root.position.clone().addScaledVector(this.root.position.clone().normalize(),2.1).project(this.camera);
   if(!visible||screen.z<0||screen.z>1||Math.abs(screen.x)>1||Math.abs(screen.y)>1){this.button.style.display='none';return;}
