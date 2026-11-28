@@ -25,7 +25,7 @@ export class PlayerSystem {
   this.cameraCollision=null;
   this.walkDestination=null;
   this.walkBest=Infinity;this.walkStall=0;this.walkTime=0;
-  this.commandedSpeed=0;
+  this.commandedSpeed=0;this.seated=false;
  }
  // Physics resolution can hold the capsule below the speed the stick asked for;
  // the gait reads the command so the run starts when the player pushes the stick.
@@ -59,6 +59,13 @@ export class PlayerSystem {
   if(teleport){
    this.position.set(teleport.x,teleport.y,teleport.z);
    this.cameraPosition=null;this.walkDestination=null;
+  }
+  // Sitting is a promise: no stick, key or walk destination lifts the avatar from
+  // the fire. Only the Stand button does, so a touch never runs him into it.
+  if(this.seated){
+   this.walkDestination=null;
+   if(this.isMoving){this.isMoving=false;this.lastTurn=0;this.showAnimation('Idle');}
+   return new THREE.Vector3();
   }
   const {north,east}=this.basis(),{x,y}=this.controls.axes();
   // Automatic walking feeds the same physics and avatar animation as manual movement.
@@ -132,7 +139,7 @@ export class PlayerSystem {
  }
  setTool(tool){this.visual.setTool(tool);}
  showAnimation(name){this.visual.show(name);}
- setResting(enabled){this.visual.setResting(enabled);}
+ setResting(enabled){this.seated=Boolean(enabled);this.visual.setResting(enabled);}
  playIdle(){this.showAnimation('Idle');}
  playWalking(){this.showAnimation('Walking');}
  playStrafeLeft(){this.showAnimation('Walking');}
