@@ -22,7 +22,7 @@ export const RESOURCE_TYPES=Object.freeze(['sticks','stones','dandies','pineSap'
 // was found, or which recipe unlocked it.
 //   ingredient — gathered food, used by recipes rather than served on its own
 //   prepared   — cooked food carried in the pack rather than held in a vessel
-export const FOOD_ITEMS=Object.freeze({dandies:'ingredient',rawBacon:'ingredient',skewered:'prepared'});
+export const FOOD_ITEMS=Object.freeze({dandies:'ingredient',rawBacon:'ingredient',salt:'ingredient',skewered:'prepared'});
 export const foodClassOf=key=>FOOD_ITEMS[key]||null;
 // Host-owned save record; peers will exchange snapshots/events when networking is added.
 // Simulation and rendering remain local. No server or transport is instantiated here.
