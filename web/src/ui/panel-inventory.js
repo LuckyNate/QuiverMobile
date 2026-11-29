@@ -18,7 +18,11 @@ const EATEN_STATES=new Set(['soup','salad','grilled']);
 const POT_PICTURE={raw:'saltWater',clean:'cleanWater'};
 // The carried-content slot of each vessel, and the vessel it shows.
 const CONTENTS_SLOT={potContents:'pot',panContents:'pan'};
-const SLOT_STYLE='min-height:84px;padding:8px;border:1px solid #526477;border-radius:5px;display:flex;flex-direction:column;justify-content:center;gap:4px;background:#172430';
+const SLOT_STYLE='min-height:84px;padding:8px;border:1px solid #ffffff14;border-radius:10px;display:flex;flex-direction:column;justify-content:center;gap:4px;background:#1a2836;box-shadow:inset 0 1px 0 #ffffff08';
+// The strip is a recessed track and each tab is a pill inside it: one row that
+// scrolls sideways on a narrow screen instead of growing a second row.
+const TAB_BAR_STYLE='position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;flex:0 0 auto;margin:0 0 10px;padding:4px;border:1px solid #ffffff12;border-radius:12px;background:#ffffff08;overflow-x:auto;overflow-y:hidden;scrollbar-width:none';
+const TAB_STYLE='flex:0 0 auto;padding:7px 13px;border:0;border-radius:8px;background:transparent;color:#9fb3c2;font:600 12.5px system-ui;white-space:nowrap;cursor:pointer;touch-action:manipulation;transition:background .16s ease,color .16s ease';
 // A section heading and its one line of explanation, so the cooking tab reads as
 // separate shelves rather than one long grid.
 const SECTION_STYLE='margin:14px 0 6px;color:#eaf4ff;font:600 12px system-ui;text-transform:uppercase;letter-spacing:.05em';
@@ -44,9 +48,7 @@ export const panelInventory={
   const button=document.createElement('button');
   button.type='button';button.textContent=label;
   button.setAttribute('role','tab');
-  // Tabs sit on the strip's rule and the selected one blends into the pane below,
-  // the way a cardboard folder tab does, instead of floating as a pill.
-  button.style.cssText='position:relative;padding:8px 16px;margin-bottom:-2px;border:1px solid #2c4152;border-bottom:0;border-radius:8px 8px 0 0;background:#16232f;color:#9fb3c2;font:600 13px system-ui;cursor:pointer;touch-action:manipulation';
+  button.style.cssText=TAB_STYLE;
   button.addEventListener('click',()=>this.selectInventoryTab(id));
   content.setAttribute('role','tabpanel');
   content.style.cssText='padding:2px 0 6px';
@@ -61,12 +63,16 @@ export const panelInventory={
    const active=key===id;
    tab.content.style.display=active?'block':'none';
    tab.button.setAttribute('aria-selected',String(active));
-   tab.button.style.background=active?'#101923':'#16232f';
-   tab.button.style.color=active?'#eaf4ff':'#9fb3c2';
-   tab.button.style.borderColor=active?'#526477':'#2c4152';
-   tab.button.style.borderBottomColor=active?'#101923':'#16232f';
-   tab.button.style.zIndex=active?'1':'0';
+   tab.button.style.background=active?'#2d5374':'transparent';
+   tab.button.style.color=active?'#f2f9ff':'#9fb3c2';
+   tab.button.style.boxShadow=active?'inset 0 0 0 1px #4a7ba5':'none';
   }
+  // The chosen tab is brought fully into the one visible row, wherever the strip
+  // happens to be scrolled.
+  const button=this.inventoryTabs.get(id).button,bar=this.inventoryTabBar;
+  if(button.offsetLeft<bar.scrollLeft||button.offsetLeft+button.offsetWidth>bar.scrollLeft+bar.clientWidth)
+   bar.scrollLeft=Math.max(0,button.offsetLeft-(bar.clientWidth-button.offsetWidth)/2);
+  if(this.inventoryScroll)this.inventoryScroll.scrollTop=0;
   this.activeInventoryTab=id;
   this.refreshInventory();
   if(id==='gear')this.renderGearPreview();
@@ -76,7 +82,15 @@ export const panelInventory={
   this.inventoryTabs=new Map();
   this.inventoryTabBar=document.createElement('div');
   this.inventoryTabBar.setAttribute('role','tablist');
-  this.inventoryTabBar.style.cssText='display:flex;align-items:flex-end;flex-wrap:wrap;gap:0;margin:0 0 12px;padding:0 4px;border-bottom:2px solid #526477';
+  // Hide the strip's own scrollbar: the track is the affordance, not a bar.
+  if(!document.getElementById('inventory-tab-scroll')){
+   const scrollStyle=document.createElement('style');
+   scrollStyle.id='inventory-tab-scroll';
+   scrollStyle.textContent='.inventory-tabs::-webkit-scrollbar{display:none}.inventory-pane{scrollbar-width:thin;scrollbar-color:#3d5568 transparent}.inventory-pane::-webkit-scrollbar{width:8px}.inventory-pane::-webkit-scrollbar-thumb{background:#3d5568;border-radius:8px}.inventory-pane::-webkit-scrollbar-track{background:transparent}';
+   document.head.append(scrollStyle);
+  }
+  this.inventoryTabBar.className='inventory-tabs';
+  this.inventoryTabBar.style.cssText=TAB_BAR_STYLE;
   this.inventoryTabContents=document.createElement('div');
   const toolsPane=document.createElement('div'),cookingPane=document.createElement('div'),weaponsPane=document.createElement('div'),resourcesPane=document.createElement('div'),dyePane=document.createElement('div'),gearPane=document.createElement('div');
   const makeGrid=()=>{
@@ -203,7 +217,17 @@ export const panelInventory={
   const dyeHint=document.createElement('p');
   dyeHint.textContent='Discover dye colors to unlock them permanently.';
   dyePane.append(dyeHint,dyeGrid);
-  this.bottom.content.append(this.inventoryTabBar,this.inventoryTabContents);
+  // The strip stays at the top of the panel and only the pane under it scrolls,
+  // so the tabs never leave the screen while you read a long grid.
+  this.inventoryScroll=document.createElement('div');
+  this.inventoryScroll.className='inventory-pane';
+  this.inventoryScroll.style.cssText='flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-right:2px';
+  this.inventoryScroll.append(this.inventoryTabContents);
+  const inventoryRoot=document.createElement('div');
+  inventoryRoot.style.cssText='display:flex;flex-direction:column;height:100%;min-height:0';
+  inventoryRoot.append(this.inventoryTabBar,this.inventoryScroll);
+  this.bottom.content.style.overflow='hidden';
+  this.bottom.content.append(inventoryRoot);
   this.registerInventoryTab('tools','Tools',toolsPane);
   this.registerInventoryTab('cooking','Food & Cooking',cookingPane);
   this.registerInventoryTab('weapons','Weapons',weaponsPane);
