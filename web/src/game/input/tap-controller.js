@@ -6,6 +6,11 @@ const HOLD_MS=450;
 // out of a partial build instead of laying another.
 const DOUBLE_TAP_MS=320;
 const DOUBLE_TAP_PX=26;
+// A finger aims at the fire, not at a point: the whole flame column answers, from
+// the logs to the top of the flames, and a little past the edges of both.
+const FIRE_HEIGHT=4.2;
+const FIRE_HALF_WIDTH_RATIO=.34;
+const FIRE_TAP_PAD=18;
 
 // Tap resources or terrain to walk using the normal player physics path, and
 // remember a spot to build a camp bonfire when the player arrives.
@@ -67,13 +72,26 @@ export class TapController {
     best=pixels;picked={at:position,id,type};
    }
   };
+  // The camp fire is a target too, but only while it is burning: a cold pile of
+  // logs is not a cook fire, so a tap on it just walks you there. It answers
+  // before anything behind it, because the whole blaze is what the touch is on.
+  const fire=harvesting.fire;
+  if(fire?.burning){
+   const base=fire.root.position,crest=base.clone().addScaledVector(base.clone().normalize(),FIRE_HEIGHT);
+   const foot=base.clone().project(camera),top=crest.project(camera);
+   if(foot.z>0&&foot.z<1&&top.z>0&&top.z<1){
+    const [fx,fy]=[(foot.x+1)*bounds.width*.5+bounds.left,(1-foot.y)*bounds.height*.5+bounds.top];
+    const [tx,ty]=[(top.x+1)*bounds.width*.5+bounds.left,(1-top.y)*bounds.height*.5+bounds.top];
+    const halfWidth=Math.max(34,Math.abs(fy-ty)*FIRE_HALF_WIDTH_RATIO);
+    if(screenX>=Math.min(fx,tx)-halfWidth&&screenX<=Math.max(fx,tx)+halfWidth&&
+     screenY>=Math.min(fy,ty)-FIRE_TAP_PAD&&screenY<=Math.max(fy,ty)+FIRE_TAP_PAD)
+     return {at:base,id:'fire',type:'fire'};
+   }
+  }
   for(const t of harvesting.trees)consider(t.at,'tree',t.id,t.state==='standing'&&t.tree.visible);
   for(const c of harvesting.creatures.creatures())consider(c.at,'boar',c.id,true);
   for(const c of harvesting.grass.clumps.values())consider(c.position,'grass',c.id,c.state==='standing'&&c.group.visible);
   for(const item of harvesting.ground.items.values())consider(item.position,'ground',item.id,item.state==='standing'&&item.group.visible);
-  // The camp fire is a target too, but only while it is burning: a cold pile of
-  // logs is not a cook fire, so a tap on it just walks you there.
-  if(harvesting.fire?.burning)consider(harvesting.fire.root.position,'fire','fire',true);
   return picked;
  }
  // A press claims the touch only when the bow can draw at that animal.
