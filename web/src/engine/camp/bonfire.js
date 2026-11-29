@@ -9,6 +9,8 @@ const MAX_FUEL=720*HOUR;
 const SIT_REACH=2.4;
 // A seat is taken just outside the logs, on the side the avatar walked in from.
 const SEAT_DISTANCE=2.1;
+// The fuel control hangs above the 4.1 m flames so it never covers the fire.
+const FUEL_BUTTON_HEIGHT=4.7;
 
 // Permanent twelve-log camp bonfire, with a separate, persistent real-time fuel reserve.
 export class Bonfire {
@@ -31,7 +33,9 @@ export class Bonfire {
   this.fire=new VoxelFireEmitter();
   this.root.add(this.fire.group);scene.add(this.root);
   this.button=document.createElement('button');this.button.type='button';this.button.textContent='Add Fuel';
-  this.button.style.cssText='display:none;position:fixed;z-index:5;transform:translate(-50%,-50%);padding:9px 12px;background:#5b341c;color:#fff2d0;border:1px solid #df9b44;border-radius:6px;font:600 13px system-ui;touch-action:manipulation';
+  // The fuel control floats clear above the flames, so the fire itself stays
+  // touchable: a tap on the fire is the seat, never the button.
+  this.button.style.cssText='display:none;position:fixed;z-index:5;transform:translate(-50%,-100%);padding:9px 12px;background:#5b341c;color:#fff2d0;border:1px solid #df9b44;border-radius:6px;font:600 13px system-ui;touch-action:manipulation';
   this.info=document.createElement('div');this.info.style.cssText='font:11px system-ui;margin-top:3px';
   this.button.append(this.info);app.append(this.button);
   this.button.addEventListener('click',()=>this.addFuel());
@@ -134,7 +138,7 @@ export class Bonfire {
   this.standButton.style.display=this.seated?'block':'none';
   this.rest.update(this.seated);
   const visible=close&&this.root.visible;
-  const screen=this.root.position.clone().addScaledVector(this.root.position.clone().normalize(),2.1).project(this.camera);
+  const screen=this.root.position.clone().addScaledVector(this.root.position.clone().normalize(),FUEL_BUTTON_HEIGHT).project(this.camera);
   if(!visible||screen.z<0||screen.z>1||Math.abs(screen.x)>1||Math.abs(screen.y)>1){this.button.style.display='none';return;}
   this.button.style.display='block';
   this.button.style.left=((screen.x+1)*.5*window.innerWidth)+'px';
