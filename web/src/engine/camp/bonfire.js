@@ -4,11 +4,14 @@ import {CampRest} from './camp-rest.js';
 
 const HOUR=3600000;
 const MAX_FUEL=720*HOUR;
-// How close the avatar has to be to take a seat at the fire. Sitting there is what
-// makes it a cook fire; the fire owns this the way a tree owns its own reach.
-const SIT_REACH=2.4;
-// A seat is taken just outside the logs, on the side the avatar walked in from.
-const SEAT_DISTANCE=2.1;
+// A seat is a ring around the fire: far enough out that neither the logs nor the
+// flames are under him, close enough that the fire is still his. Sitting in that
+// ring is what makes it a cook fire; the fire owns this the way a tree owns its
+// own reach.
+const SEAT_RING_IN=2.1;
+const SEAT_RING_OUT=3.5;
+// Where the walk parks him: on the ring, on the side he walked in from.
+const SEAT_DISTANCE=2.8;
 // The fuel control hangs above the 4.1 m flames so it never covers the fire.
 const FUEL_BUTTON_HEIGHT=4.7;
 
@@ -57,18 +60,34 @@ export class Bonfire {
  // A built fire only cooks while it still has fuel in it: the pile of logs is the
  // camp, and the burning hour is what makes it a cook fire.
  get burning(){return this.exists&&this.endAt>Date.now();}
+ // How far the avatar stands from the fire's heart.
+ get distance(){return this.player.position.distanceTo(this.root.position);}
+ // Inside the seat ring: the only place a seat can be taken, and never so close
+ // that the logs or the flames are under him.
+ inRing(){return this.distance>=SEAT_RING_IN&&this.distance<=SEAT_RING_OUT;}
  // Close enough to sit at, and still burning: the two things cooking needs.
- get cookable(){return this.burning&&this.player.position.distanceTo(this.root.position)<SIT_REACH;}
+ get cookable(){return this.burning&&this.distance<=SEAT_RING_OUT;}
  // Sitting is a choice, taken by tapping the fire in reach. Nothing walks the
  // avatar into the flames, and nothing but the Stand button lifts him again.
  sit(){
   if(!this.exists||this.seated)return false;
-  if(this.player.position.distanceTo(this.root.position)>=SIT_REACH)return false;
+  if(!this.inRing())return false;
   this.seated=true;
   this.pendingSit=false;
   this.player.cancelDestination();
+  this.faceFire();
   this.rest.update(true);
   return true;
+ }
+ // Sitting is facing the fire: he turns on the ring to look at it.
+ faceFire(){
+  const {north,east}=this.player.basis();
+  const up=this.player.position.clone().normalize();
+  const toFire=this.root.position.clone().sub(this.player.position);
+  toFire.addScaledVector(up,-toFire.dot(up));
+  if(toFire.lengthSq()<1e-6)return;
+  toFire.normalize();
+  this.player.heading=Math.atan2(toFire.dot(east),toFire.dot(north));
  }
  // A tap on the fire from farther off is still a seat: walk to it and take the
  // seat on arrival, unless the walk is abandoned on the way.
@@ -85,8 +104,8 @@ export class Bonfire {
   this.rest.update(false);
   return true;
  }
- // Where a tap from across the camp walks to: beside the fire, outside the logs,
- // never into the flames. The next tap there takes the seat.
+ // Where a tap from anywhere walks to: on the ring, outside the logs, never into
+ // the flames. The seat is taken when the walk arrives there.
  seatPoint(from=this.player.position){
   const outward=from.clone().sub(this.root.position);
   if(outward.lengthSq()<1e-6){
@@ -126,9 +145,10 @@ export class Bonfire {
  }
  update(time){
   if(!this.exists){this.seated=false;this.pendingSit=false;this.button.style.display='none';this.standButton.style.display='none';this.rest.clear();return;}
-  // A seat asked for from across the camp is taken the moment the walk arrives.
+  // A seat asked for from across the camp is taken the moment the walk arrives
+  // on the ring.
   if(this.pendingSit){
-   if(this.player.position.distanceTo(this.root.position)<SIT_REACH)this.sit();
+   if(this.inRing())this.sit();
    else if(!this.player.walkDestination)this.pendingSit=false;
   }
   const now=Date.now(),burning=this.endAt>now;
