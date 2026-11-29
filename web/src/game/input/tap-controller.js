@@ -32,6 +32,9 @@ export class TapController {
   // nothing is loosed. The hammer claims every press instead, so the release can
   // tell a short tap from a long hold; a claimed press never also becomes a tap.
   playerSystem.controls.onPress=(screenX,screenY)=>{
+   // Touching the fire is the seat whatever is in hand: the hammer does not
+   // claim it for the build menu, so the release still becomes the tap.
+   if(this.isActive()&&this.fireAt(screenX,screenY)){this.hammerPress=null;return false;}
    if(this.isActive()&&sharedWorld.getEquippedTool('local-owner')==='hammer'){
     this.hammerPress={x:screenX,y:screenY,at:performance.now()};
     return true;
@@ -72,27 +75,32 @@ export class TapController {
     best=pixels;picked={at:position,id,type};
    }
   };
-  // The camp fire is a target too, but only while it is burning: a cold pile of
-  // logs is not a cook fire, so a tap on it just walks you there. It answers
-  // before anything behind it, because the whole blaze is what the touch is on.
-  const fire=harvesting.fire;
-  if(fire?.burning){
-   const base=fire.root.position,crest=base.clone().addScaledVector(base.clone().normalize(),FIRE_HEIGHT);
-   const foot=base.clone().project(camera),top=crest.project(camera);
-   if(foot.z>0&&foot.z<1&&top.z>0&&top.z<1){
-    const [fx,fy]=[(foot.x+1)*bounds.width*.5+bounds.left,(1-foot.y)*bounds.height*.5+bounds.top];
-    const [tx,ty]=[(top.x+1)*bounds.width*.5+bounds.left,(1-top.y)*bounds.height*.5+bounds.top];
-    const halfWidth=Math.max(34,Math.abs(fy-ty)*FIRE_HALF_WIDTH_RATIO);
-    if(screenX>=Math.min(fx,tx)-halfWidth&&screenX<=Math.max(fx,tx)+halfWidth&&
-     screenY>=Math.min(fy,ty)-FIRE_TAP_PAD&&screenY<=Math.max(fy,ty)+FIRE_TAP_PAD)
-     return {at:base,id:'fire',type:'fire'};
-   }
-  }
+  // The camp fire answers before anything behind it, because the whole blaze is
+  // what the touch is on.
+  const fireHit=this.fireAt(screenX,screenY);
+  if(fireHit)return fireHit;
   for(const t of harvesting.trees)consider(t.at,'tree',t.id,t.state==='standing'&&t.tree.visible);
   for(const c of harvesting.creatures.creatures())consider(c.at,'boar',c.id,true);
   for(const c of harvesting.grass.clumps.values())consider(c.position,'grass',c.id,c.state==='standing'&&c.group.visible);
   for(const item of harvesting.ground.items.values())consider(item.position,'ground',item.id,item.state==='standing'&&item.group.visible);
   return picked;
+ }
+ // The fire is a target too, but only while it is burning: a cold pile of logs
+ // is not a cook fire, so a tap on it just walks the avatar there. A finger aims
+ // at the blaze rather than at a point, so the whole column answers.
+ fireAt(screenX,screenY){
+  const fire=this.harvesting?.fire;
+  if(!fire?.burning)return null;
+  const bounds=this.canvas.getBoundingClientRect();
+  const base=fire.root.position,crest=base.clone().addScaledVector(base.clone().normalize(),FIRE_HEIGHT);
+  const foot=base.clone().project(this.camera),top=crest.project(this.camera);
+  if(foot.z<=0||foot.z>=1||top.z<=0||top.z>=1)return null;
+  const [fx,fy]=[(foot.x+1)*bounds.width*.5+bounds.left,(1-foot.y)*bounds.height*.5+bounds.top];
+  const [tx,ty]=[(top.x+1)*bounds.width*.5+bounds.left,(1-top.y)*bounds.height*.5+bounds.top];
+  const halfWidth=Math.max(34,Math.abs(fy-ty)*FIRE_HALF_WIDTH_RATIO);
+  if(screenX<Math.min(fx,tx)-halfWidth||screenX>Math.max(fx,tx)+halfWidth)return null;
+  if(screenY<Math.min(fy,ty)-FIRE_TAP_PAD||screenY>Math.max(fy,ty)+FIRE_TAP_PAD)return null;
+  return {at:base,id:'fire',type:'fire'};
  }
  // A press claims the touch only when the bow can draw at that animal.
  press(screenX,screenY){
