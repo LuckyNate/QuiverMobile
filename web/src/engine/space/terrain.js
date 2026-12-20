@@ -1,9 +1,8 @@
-// Solid terrain occupancy made of 4 m chunks (level-12 boxels) with a refined
-// surface. The chunk is the 4 m layer: chunks clearly below the surface become
-// one 4 m boxel and merge as far as they fit. Chunks near the surface refine
-// into 1 m boxels (level 10, one span) for the difference between the chunk
-// layer and the terrain surface. Solid boxels merge in the octree as far as
-// they fit.
+// Solid terrain occupancy. The world is solid below the terrain heightmap.
+// The 4 m chunk (level-12 boxel) is the layer: a chunk below the surface is
+// that one boxel. Where the surface crosses a chunk, boxels fill the heightmap
+// from the solid chunk layer up to the surface; Occupancy merges them as far as
+// they fit. There is no separate cube size for terrain.
 // QuiverMobile measures the world in metres; one span is one metre.
 
 import {Occupancy} from './occupancy.js';
@@ -13,12 +12,9 @@ import {TERRAIN_AMPLITUDE_RATIO} from '../world/terrain-height.js';
 export const PLANCKS_PER_METRE=PLANCKS_PER_SPAN; // 1024 plancks = 1 span = 1 m
 export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans = 4 m
 export const CHUNK_METRES=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 m
-export const DETAIL_LEVEL=SPAN_LEVEL; // 2^10 pl = 1024 pl = 1 span = 1 m
-export const DETAIL_METRES=2**(DETAIL_LEVEL-SPAN_LEVEL); // 1 m
+export const FILL_LEVEL=SPAN_LEVEL-1; // heightmap boxels reach 0.5 m, then merge
 const CHUNK_PLANCKS=2**CHUNK_LEVEL;
-const DETAIL_PLANCKS=2**DETAIL_LEVEL;
-const SUB=2**(CHUNK_LEVEL-DETAIL_LEVEL); // 4 x 4 x 4 one-metre boxels per chunk
-const CHUNK_MARGIN=2; // metres kept clear when one 4 m classification is used
+const CHUNK_MARGIN=2; // metres kept clear when one 4 m chunk test is used
 const CLEAR_TOLERANCE=.025; // metres of contact penetration allowed before blocked
 
 function segmentBoxDistanceSquared(a,b,min,max){
@@ -40,12 +36,13 @@ function segmentBoxDistanceSquared(a,b,min,max){
 }
 
 export class BoxelTerrain {
- constructor({radius,height,reachMetres=16,body=1}={}){
+ constructor({radius,height,reachMetres=16,body=1,fillLevel=FILL_LEVEL}={}){
   if(!(radius>0))throw new RangeError('Invalid terrain radius');
   this.radius=radius;
   this.height=height;
   this.reachMetres=reachMetres;
   this.body=body;
+  this.fillLevel=fillLevel;
   this.occupancy=new Occupancy({maxLevel:TOP_LEVEL});
   this.chunks=new Map(); // chunk key -> level-12 address in plancks
   this.version=0;
@@ -57,11 +54,64 @@ export class BoxelTerrain {
  address(ix,iy,iz){
   return {level:CHUNK_LEVEL,x:ix*CHUNK_PLANCKS,y:iy*CHUNK_PLANCKS,z:iz*CHUNK_PLANCKS};
  }
- // Fill one 4 m chunk.
- // - Clearly inside the guaranteed solid core: one 4 m boxel.
- // - Clearly outside the outer bound: vacant.
- // - Near the surface: refine into 1 m boxels and keep each one whose centre
- //   is inside the surface.
+ // Classify a boxel cube (address in plancks) against the heightmap:
+ // 1 = the whole cube is below the surface, 0 = the whole cube is above it,
+ // -1 = the surface crosses the cube.
+ classify(level,x,y,z){
+  const edge=2**level,minX=x/PLANCKS_PER_METRE,minY=y/PLANCKS_PER_METRE,minZ=z/PLANCKS_PER_METRE;
+  const maxX=(x+edge)/PLANCKS_PER_METRE,maxY=(y+edge)/PLANCKS_PER_METRE,maxZ=(z+edge)/PLANCKS_PER_METRE;
+  const midX=(minX+maxX)/2,midY=(minY+maxY)/2,midZ=(minZ+maxZ)/2;
+  let rMin=0;
+  const near=(lo,hi)=>lo>0?lo:(hi<0?-hi:0);
+  const nx=near(minX,maxX),ny=near(minY,maxY),nz=near(minZ,maxZ);
+  rMin=Math.hypot(nx,ny,nz);
+  let rMax=0,minSurface=Infinity,maxSurface=-Infinity;
+  for(let point=0;point<9;point++){
+   let px=midX,py=midY,pz=midZ;
+   if(point>0){
+    const bits=point-1;
+    px=bits&1?maxX:minX;
+    py=bits&2?maxY:minY;
+    pz=bits&4?maxZ:minZ;
+   }
+   const d=Math.hypot(px,py,pz);
+   if(d>rMax)rMax=d;
+   if(d<1e-9)continue;
+   const surface=this.height.radius({x:px/d,y:py/d,z:pz/d},this.radius);
+   if(surface<minSurface)minSurface=surface;
+   if(surface>maxSurface)maxSurface=surface;
+  }
+  if(rMax<=minSurface)return 1;
+  if(rMin>=maxSurface)return 0;
+  return -1;
+ }
+ // Is the centre point of this boxel under the heightmap?
+ solidAtCentre(level,x,y,z){
+  const half=2**(level-1);
+  const px=(x+half)/PLANCKS_PER_METRE,py=(y+half)/PLANCKS_PER_METRE,pz=(z+half)/PLANCKS_PER_METRE;
+  const d=Math.hypot(px,py,pz);
+  if(d<1e-9)return true;
+  return d<=this.height.radius({x:px/d,y:py/d,z:pz/d},this.radius);
+ }
+ // Put heightmap boxels for the cube at this address. Cubes wholly below the
+ // surface are one boxel; cubes the surface crosses split until the fill level.
+ fillCube(level,x,y,z){
+  if(level<=this.fillLevel){
+   if(this.solidAtCentre(level,x,y,z))this.occupancy.putBoxel({level,x,y,z},this.body);
+   return;
+  }
+  const side=this.classify(level,x,y,z);
+  if(side===0)return;
+  if(side===1){
+   this.occupancy.putBoxel({level,x,y,z},this.body);
+   return;
+  }
+  const e=2**(level-1);
+  for(let i=0;i<8;i++)
+   this.fillCube(level-1,x+(i&1)*e,y+((i>>1)&1)*e,z+((i>>2)&1)*e);
+ }
+ // Fill one 4 m chunk: whole chunk below the surface, vacant above it, and
+ // boxels under the heightmap where the surface crosses the chunk.
  fillChunk(ix,iy,iz){
   const half=CHUNK_METRES/2,edge=CHUNK_METRES;
   const cx=ix*edge+half,cy=iy*edge+half,cz=iz*edge+half;
@@ -96,22 +146,14 @@ export class BoxelTerrain {
    return;
   }
   if(distance-halfDiagonal>=maxSurface+CHUNK_MARGIN)return;
-  // Surface chunk: the 4 m layer plus the difference, as 1 m boxels.
-  for(let dx=0;dx<SUB;dx++)
-   for(let dy=0;dy<SUB;dy++)
-    for(let dz=0;dz<SUB;dz++){
-     const x=ix*edge+dx*DETAIL_METRES+DETAIL_METRES/2;
-     const y=iy*edge+dy*DETAIL_METRES+DETAIL_METRES/2;
-     const z=iz*edge+dz*DETAIL_METRES+DETAIL_METRES/2;
-     const d=Math.hypot(x,y,z);
-     if(d<1e-9)continue;
-     if(d<=this.height.radius({x:x/d,y:y/d,z:z/d},this.radius))this.occupancy.putBoxel({
-      level:DETAIL_LEVEL,
-      x:ix*CHUNK_PLANCKS+dx*DETAIL_PLANCKS,
-      y:iy*CHUNK_PLANCKS+dy*DETAIL_PLANCKS,
-      z:iz*CHUNK_PLANCKS+dz*DETAIL_PLANCKS
-     },this.body);
-    }
+  // The surface crosses this chunk: fill boxels up to the heightmap.
+  const halfChunk=CHUNK_PLANCKS/2;
+  for(const ox of [0,halfChunk])for(const oy of [0,halfChunk])for(const oz of [0,halfChunk]){
+   const fx=ox===0?ix*CHUNK_PLANCKS:ix*CHUNK_PLANCKS+halfChunk;
+   const fy=oy===0?iy*CHUNK_PLANCKS:iy*CHUNK_PLANCKS+halfChunk;
+   const fz=oz===0?iz*CHUNK_PLANCKS:iz*CHUNK_PLANCKS+halfChunk;
+   this.fillCube(CHUNK_LEVEL-1,fx,fy,fz);
+  }
  }
  // Fill the 4 m chunks around the player and vacate chunks that left the range.
  // Returns true when the occupancy changed.

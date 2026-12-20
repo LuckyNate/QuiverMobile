@@ -1,12 +1,13 @@
 import * as THREE from 'three';
-import {DETAIL_LEVEL} from '../space/terrain.js';
+import {FILL_LEVEL} from '../space/terrain.js';
 
 // Draws solid terrain boxels as cubes. Every cube is one leaf in the nested
-// octree: 1 m surface detail inside 4 m chunks, larger merged boxels underground.
+// octree: heightmap boxels at the surface, larger merged boxels underground.
 const LEVEL_COLORS=[
- 0x6fa24f, // 1 m surface detail
- 0x76aa52, // 2 m
- 0x7fb35a, // 4 m chunk
+ 0x6fa24f, // 0.5 m heightmap boxel
+ 0x74a850, // 1 m
+ 0x7fb35a, // 2 m
+ 0x8ab961, // 4 m chunk
  0x95bd66, // 8 m
  0xaec574, // 16 m
  0xc4bd7a, // 32 m
@@ -28,7 +29,7 @@ export class BoxelView {
   this.visible=true;
  }
  colorFor(level,x,y,z,target){
-  const index=Math.max(0,Math.min(LEVEL_COLORS.length-1,level-DETAIL_LEVEL));
+  const index=Math.max(0,Math.min(LEVEL_COLORS.length-1,level-FILL_LEVEL));
   target.setHex(LEVEL_COLORS[index]);
   // Small shade change per boxel so neighbours read as separate solid cubes.
   const hash=((x*73856093)^(y*19349663)^(z*83492791))>>>0;
