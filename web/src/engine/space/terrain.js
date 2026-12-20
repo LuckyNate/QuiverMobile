@@ -1,8 +1,9 @@
-// Solid terrain occupancy made of 4 m chunks (level-12 boxels).
-// A chunk is one boxel in the 36-level nested octree. A chunk is solid when its
-// centre is inside the procedural terrain surface, and vacant when outside.
-// Filled chunks merge in the octree as far as they fit, so the surface stays
-// 4 m cubes and the interior becomes larger solid boxels.
+// Solid terrain occupancy made of 4 m chunks (level-12 boxels) with a refined
+// surface. The chunk is the 4 m layer: chunks clearly below the surface become
+// one 4 m boxel and merge as far as they fit. Chunks near the surface refine
+// into 1 m boxels (level 10, one span) for the difference between the chunk
+// layer and the terrain surface. Solid boxels merge in the octree as far as
+// they fit.
 // QuiverMobile measures the world in metres; one span is one metre.
 
 import {Occupancy} from './occupancy.js';
@@ -12,7 +13,12 @@ import {TERRAIN_AMPLITUDE_RATIO} from '../world/terrain-height.js';
 export const PLANCKS_PER_METRE=PLANCKS_PER_SPAN; // 1024 plancks = 1 span = 1 m
 export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans = 4 m
 export const CHUNK_METRES=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 m
+export const DETAIL_LEVEL=SPAN_LEVEL; // 2^10 pl = 1024 pl = 1 span = 1 m
+export const DETAIL_METRES=2**(DETAIL_LEVEL-SPAN_LEVEL); // 1 m
 const CHUNK_PLANCKS=2**CHUNK_LEVEL;
+const DETAIL_PLANCKS=2**DETAIL_LEVEL;
+const SUB=2**(CHUNK_LEVEL-DETAIL_LEVEL); // 4 x 4 x 4 one-metre boxels per chunk
+const CHUNK_MARGIN=2; // metres kept clear when one 4 m classification is used
 const CLEAR_TOLERANCE=.025; // metres of contact penetration allowed before blocked
 
 function segmentBoxDistanceSquared(a,b,min,max){
@@ -34,7 +40,7 @@ function segmentBoxDistanceSquared(a,b,min,max){
 }
 
 export class BoxelTerrain {
- constructor({radius,height,reachMetres=20,body=1}={}){
+ constructor({radius,height,reachMetres=16,body=1}={}){
   if(!(radius>0))throw new RangeError('Invalid terrain radius');
   this.radius=radius;
   this.height=height;
@@ -51,20 +57,61 @@ export class BoxelTerrain {
  address(ix,iy,iz){
   return {level:CHUNK_LEVEL,x:ix*CHUNK_PLANCKS,y:iy*CHUNK_PLANCKS,z:iz*CHUNK_PLANCKS};
  }
- // A chunk is solid when its centre lies inside the surface, or fully inside
- // the guaranteed solid core. It is vacant when fully outside the outer bound.
- solidChunk(ix,iy,iz){
-  const half=CHUNK_METRES/2;
-  const cx=ix*CHUNK_METRES+half,cy=iy*CHUNK_METRES+half,cz=iz*CHUNK_METRES+half;
+ // Fill one 4 m chunk.
+ // - Clearly inside the guaranteed solid core: one 4 m boxel.
+ // - Clearly outside the outer bound: vacant.
+ // - Near the surface: refine into 1 m boxels and keep each one whose centre
+ //   is inside the surface.
+ fillChunk(ix,iy,iz){
+  const half=CHUNK_METRES/2,edge=CHUNK_METRES;
+  const cx=ix*edge+half,cy=iy*edge+half,cz=iz*edge+half;
   const distance=Math.hypot(cx,cy,cz);
   const halfDiagonal=Math.sqrt(3)*half;
   const inner=this.radius*(1-TERRAIN_AMPLITUDE_RATIO);
   const outer=this.radius*(1+TERRAIN_AMPLITUDE_RATIO);
-  if(distance+halfDiagonal<=inner)return true;
-  if(distance-halfDiagonal>=outer)return false;
-  if(distance<1e-9)return true;
-  const direction={x:cx/distance,y:cy/distance,z:cz/distance};
-  return distance<=this.height.radius(direction,this.radius);
+  if(distance+halfDiagonal<=inner){
+   this.occupancy.putBoxel(this.address(ix,iy,iz),this.body);
+   return;
+  }
+  if(distance-halfDiagonal>=outer)return;
+  // Sample the chunk centre and its eight corners to bracket the surface.
+  let minSurface=Infinity,maxSurface=-Infinity;
+  for(let point=0;point<9;point++){
+   let x=cx,y=cy,z=cz;
+   if(point>0){
+    const bits=point-1;
+    x+=bits&1?half:-half;
+    y+=bits&2?half:-half;
+    z+=bits&4?half:-half;
+   }
+   const d=Math.hypot(x,y,z);
+   if(d<1e-9)continue;
+   const surface=this.height.radius({x:x/d,y:y/d,z:z/d},this.radius);
+   if(surface<minSurface)minSurface=surface;
+   if(surface>maxSurface)maxSurface=surface;
+  }
+  // One 4 m boxel when the whole chunk is safely below or above the surface.
+  if(distance+halfDiagonal<=minSurface-CHUNK_MARGIN){
+   this.occupancy.putBoxel(this.address(ix,iy,iz),this.body);
+   return;
+  }
+  if(distance-halfDiagonal>=maxSurface+CHUNK_MARGIN)return;
+  // Surface chunk: the 4 m layer plus the difference, as 1 m boxels.
+  for(let dx=0;dx<SUB;dx++)
+   for(let dy=0;dy<SUB;dy++)
+    for(let dz=0;dz<SUB;dz++){
+     const x=ix*edge+dx*DETAIL_METRES+DETAIL_METRES/2;
+     const y=iy*edge+dy*DETAIL_METRES+DETAIL_METRES/2;
+     const z=iz*edge+dz*DETAIL_METRES+DETAIL_METRES/2;
+     const d=Math.hypot(x,y,z);
+     if(d<1e-9)continue;
+     if(d<=this.height.radius({x:x/d,y:y/d,z:z/d},this.radius))this.occupancy.putBoxel({
+      level:DETAIL_LEVEL,
+      x:ix*CHUNK_PLANCKS+dx*DETAIL_PLANCKS,
+      y:iy*CHUNK_PLANCKS+dy*DETAIL_PLANCKS,
+      z:iz*CHUNK_PLANCKS+dz*DETAIL_PLANCKS
+     },this.body);
+    }
  }
  // Fill the 4 m chunks around the player and vacate chunks that left the range.
  // Returns true when the occupancy changed.
@@ -84,7 +131,7 @@ export class BoxelTerrain {
      if(this.chunks.has(key))continue;
      const address=this.address(ix,iy,iz);
      this.chunks.set(key,address);
-     if(this.solidChunk(ix,iy,iz))this.occupancy.putBoxel(address,this.body);
+     this.fillChunk(ix,iy,iz);
      changed=true;
     }
   for(const [key,address] of this.chunks){

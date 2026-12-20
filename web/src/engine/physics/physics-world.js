@@ -126,7 +126,10 @@ export class PhysicsWorld {
   };
   const currentGround=groundAt(p);
   const foot=Math.hypot(p.x,p.y,p.z)-(body.size.halfHeight+body.size.radius);
-  const grounded=foot-currentGround<.4&&foot-currentGround>-.3;
+  // Boxel terrain is stepped: the capsule can rest on a 1 m boxel edge while the
+  // centre ray reads the ground below it. Keep the walker grounded across that
+  // band and climb boxel steps with the steep-ground branch.
+  const grounded=foot-currentGround<.75&&foot-currentGround>-.3;
   // Sixteen one-meter samples in a tangent-plane ring, recomputed each frame.
   // The ring spans every walking direction, not just forward.
   const ref=Math.abs(up.z)<.9?{x:0,y:0,z:1}:{x:0,y:1,z:0};
@@ -145,7 +148,7 @@ export class PhysicsWorld {
   const forwardGround=heights[i0]*(1-(index-Math.floor(index)))+
    heights[(i0+1)%16]*(index-Math.floor(index));
   const slope=forwardGround-currentGround;
-  const climbing=grounded&&slope>1&&slope<=2.5;
+  const climbing=grounded&&slope>.4&&slope<=2.5;
   const walkable=slope>=-1&&slope<=1;
   // Ground falling away ahead is not an obstacle. Only a sheer climb blocks, so
   // a descent always keeps its horizontal control instead of freezing.
@@ -156,7 +159,7 @@ export class PhysicsWorld {
   // so a step down never becomes a teleport. Past that it is a ledge: gravity
   // takes the fall and horizontal control stays with the player.
   const follow=grounded&&(walkable||climbing||(descending&&slope>-3));
-  const vertical=follow?(climbing?slope*horizontal+.18:Math.max(-2,slope)*horizontal):radial;
+  const vertical=follow?(climbing?Math.max(slope,.6)*horizontal+.6:Math.max(-2,slope)*horizontal):radial;
   body.setLinearVelocity({
    x:dir.x*horizontal+up.x*vertical+(knock?.x||0)*kick,
    y:dir.y*horizontal+up.y*vertical+(knock?.y||0)*kick,

@@ -1,17 +1,18 @@
 import * as THREE from 'three';
-import {CHUNK_LEVEL} from '../space/terrain.js';
+import {DETAIL_LEVEL} from '../space/terrain.js';
 
 // Draws solid terrain boxels as cubes. Every cube is one leaf in the nested
-// octree: 4 m chunks at the surface, larger merged boxels underground.
+// octree: 1 m surface detail inside 4 m chunks, larger merged boxels underground.
 const LEVEL_COLORS=[
- 0x6fa24f, // 4 m chunk
- 0x7fb35a, // 8 m
- 0x95bd66, // 16 m
- 0xaec574, // 32 m
- 0xc4bd7a, // 64 m
- 0xb9a273, // 128 m
- 0xa98d74, // 256 m
- 0x98847a, // 512 m
+ 0x6fa24f, // 1 m surface detail
+ 0x76aa52, // 2 m
+ 0x7fb35a, // 4 m chunk
+ 0x95bd66, // 8 m
+ 0xaec574, // 16 m
+ 0xc4bd7a, // 32 m
+ 0xb9a273, // 64 m
+ 0xa98d74, // 128 m
+ 0x98847a, // 256 m
  0x8a8688
 ];
 const IDENTITY_QUATERNION=new THREE.Quaternion();
@@ -27,7 +28,7 @@ export class BoxelView {
   this.visible=true;
  }
  colorFor(level,x,y,z,target){
-  const index=Math.max(0,Math.min(LEVEL_COLORS.length-1,level-CHUNK_LEVEL));
+  const index=Math.max(0,Math.min(LEVEL_COLORS.length-1,level-DETAIL_LEVEL));
   target.setHex(LEVEL_COLORS[index]);
   // Small shade change per boxel so neighbours read as separate solid cubes.
   const hash=((x*73856093)^(y*19349663)^(z*83492791))>>>0;
