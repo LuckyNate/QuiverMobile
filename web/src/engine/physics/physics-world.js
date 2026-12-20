@@ -43,9 +43,20 @@ export class PhysicsWorld {
   // The procedural surface provides Box3D's real contacts.
   // Octree occupancy remains separate and never becomes a Box3D collision cube.
   for(const [id,entry] of wanted)if(!this.staticBodies.has(id)){
-   const body=this.world.createBody({type:'static',position:{x:0,y:0,z:0}});
-   body.createHull({points:entry.points.map(([x,y,z])=>({x,y,z})),friction:.7});
-   this.staticBodies.set(id,body);
+   if(entry.shape==='box'){
+    const {min,max}=entry.box;
+    const body=this.world.createBody({type:'static',position:{
+     x:(min[0]+max[0])/2,y:(min[1]+max[1])/2,z:(min[2]+max[2])/2
+    }});
+    body.createBox({halfExtents:{
+     x:(max[0]-min[0])/2,y:(max[1]-min[1])/2,z:(max[2]-min[2])/2
+    },friction:.7});
+    this.staticBodies.set(id,body);
+   }else{
+    const body=this.world.createBody({type:'static',position:{x:0,y:0,z:0}});
+    body.createHull({points:entry.points.map(([x,y,z])=>({x,y,z})),friction:.7});
+    this.staticBodies.set(id,body);
+   }
   }
   // Keep replacement support present before removing stale patches.
   for(const [id,body] of this.staticBodies)if(!wanted.has(id)){
@@ -108,6 +119,7 @@ export class PhysicsWorld {
   }
   const dir={x:tangent.x/magnitude,y:tangent.y/magnitude,z:tangent.z/magnitude};
   const groundAt=q=>{
+   if(typeof body.solidity.groundRadius==='function')return body.solidity.groundRadius(q);
    const length=Math.hypot(q.x,q.y,q.z);
    const n={x:q.x/length,y:q.y/length,z:q.z/length};
    return body.solidity.height?body.solidity.height.radius(n,body.solidity.radius):body.solidity.radius;
