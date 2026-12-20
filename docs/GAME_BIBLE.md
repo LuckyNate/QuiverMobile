@@ -24,6 +24,7 @@ QuiverMobile is a survival-crafting game of free exploration on **one continuous
 - Twenty D20 root faces, each recursively subdivided for detail. **Implemented.**
 - Each face **is** a biome: its own ground, vegetation, resources, hazards, mobs and atmosphere.
 - The planet is a **solid volume**, not a hollow shell: a permanent spherical bedrock core surrounded by a substantial crust, with caves, tunnels, overhangs and craters possible inside the crust. **Digging and deformable terrain are not committed features.**
+- **Ground continuity.** A player standing on solid ground must retain support when a chunk streams, terrain is repacked or the camera zooms. Biome boundaries must never introduce gaps. The [terrain design](DESIGN.md#4-world-scale-and-fixed-addresses) describes how the engine represents that ground.
 - Water occupies open space that is actually supported or enclosed by terrain — ocean, lakes, rivers, crater pools and underground water may sit at different elevations. Water is never solid ground.
 - World-wide settings (planet size, gravity, world age, celestial system) belong to the planet. Local terrain, climate, ecology and mob roster belong to a biome. Live conditions (today's weather, current mob positions) are simulated state, not a frozen biome property.
 
@@ -143,7 +144,7 @@ The world is hostile and genuinely safe places are scarce. Bonfire protection is
 - Two matching collapsible panels: **Admin** across the top and **Inventory** across the bottom. One expands to half the screen at a time; the gameplay canvas resizes to the clear middle.
 - The **Admin panel** is the owner console. Commands are **registered handlers** — never arbitrary evaluation — and only the world owner may run them.
 - The Inventory is the equipment screen; tools are chosen by tapping a slot. Axe, hammer and scythe select the active tool.
-- **Startup:** the game initialises behind a `QUIVER MOBILE` title that reports live readiness. `START GAME` appears only when rendering, world, LOD, scenery, physics and a first frame are all ready and nothing has failed. Input stays locked until then. **Implemented.**
+- **Startup:** the `QUIVER MOBILE` title reports readiness as the game loads. The `START GAME` button requires the renderer, a world with solid terrain, player physics, the avatar, a first rendered frame and no reported failures. Input stays locked until then. **Implemented.**
 - **Console commands that exist today:** `help`, `clear`, `renderon` / `renderoff [layer]`, `reset`, `wipe confirm`, `stuck`, `suicide`, `die`.
 
 ## 15. The starter slice (what you can play now)

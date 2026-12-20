@@ -2,7 +2,7 @@
 // A dynamic body owns its placement, swept broad-phase and spatial registration.
 // World solidity is queried; it does not reposition actors.
 // Dynamic objects own placement, octree queries and collision-safe movement.
-// The world heightfield is the sole static-ground authority.
+// Streamed terrain supplies the static contact geometry.
 import Box3D from 'box3d-wasm';
 import {takeCampTeleport} from '../camp/camp-respawn.js';
 import {DynamicSolidBody} from './physics-body.js';
@@ -25,7 +25,18 @@ export class PhysicsWorld {
  // cached region margin, and incrementally add/remove changed Box3D proxies.
  syncStatic(surface,queryBounds,solidity=null){
   const areas=Array.isArray(queryBounds)?queryBounds:[queryBounds];
-  const margin=2; // Retain support across several meters of player travel.
+  if(this.staticVersion!==surface.version){
+   // Ignore distant arrivals. Re-query every cached area if a paused frame
+   // skipped a publication or if the provider has no change list.
+   const changes=surface.changes;
+   const missed=!changes||this.staticVersion+changes.length!==surface.version;
+   if(missed||this.staticRegionCache.some(({bounds})=>changes.some(r=>
+    r.min.every((v,k)=>v<=bounds.max[k]&&r.max[k]>=bounds.min[k])))){
+    this.staticRegionCache.length=0;
+   }
+   this.staticVersion=surface.version;
+  }
+  const margin=1; // Player query plus margin fits the 3 m ready region.
   let dirty=this.staticRegionCache.length!==areas.length;
   if(dirty)this.staticRegionCache.length=areas.length;
   for(let i=0;i<areas.length;i++){
@@ -40,8 +51,7 @@ export class PhysicsWorld {
   if(!dirty)return;
   const wanted=new Map();
   for(const region of this.staticRegionCache)for(const entry of region.boxes)wanted.set(entry.id,entry);
-  // The procedural surface provides Box3D's real contacts.
-  // Octree occupancy remains separate and never becomes a Box3D collision cube.
+  // Each MIXEL supplies its own exact box. Install new support before retiring old IDs.
   for(const [id,entry] of wanted)if(!this.staticBodies.has(id)){
    if(entry.shape==='box'){
     const {min,max}=entry.box;
@@ -126,9 +136,7 @@ export class PhysicsWorld {
   };
   const currentGround=groundAt(p);
   const foot=Math.hypot(p.x,p.y,p.z)-(body.size.halfHeight+body.size.radius);
-  // Boxel terrain is stepped: the capsule can rest on a 1 m boxel edge while the
-  // centre ray reads the ground below it. Keep the walker grounded across that
-  // band and climb boxel steps with the steep-ground branch.
+  // The capsule can rest on an edge beyond the centre ray.
   const grounded=foot-currentGround<.75&&foot-currentGround>-.3;
   // Sixteen one-meter samples in a tangent-plane ring, recomputed each frame.
   // The ring spans every walking direction, not just forward.

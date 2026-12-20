@@ -19,7 +19,7 @@ import {Profiler} from '../gui/profiler.js';
 import {GameView} from '../engine/render/game-view.js';
 import {SpawnPoint} from '../engine/biome/spawn-point.js';
 import {DebugAabb} from '../engine/render/debug-aabb.js';
-import {BoxelView} from '../engine/render/boxel-view.js';
+import {MixelView} from '../engine/render/boxel-view.js';
 import {TapController} from './input/tap-controller.js';
 import {ConsoleCommands} from '../console/commands.js';
 import {gameRuntime} from './game-runtime.js';
@@ -57,7 +57,7 @@ export class Game {
   // Initialize visual LOD from the actual deterministic spawn, not a placeholder pole.
   try{
    this.terrain=new WorldTerrain(this.scene,this.height,this.player,this.camera.far);
-   this.terrain.setRenderEnabled(false); // Boxel view is the drawn terrain.
+   this.terrain.setRenderEnabled(false); // MIXEL view is the drawn terrain.
    report('terrain setup','READY');
   }catch(error){report('terrain setup','FAILED',error.message);}
   this.sharedWorld=new SharedWorld({ownerId:'local-owner',seed:TERRAIN_SEED});
@@ -126,7 +126,7 @@ export class Game {
   for(const [name,value] of this.status.stages)if(value.state==='FAILED')this.status.report(name,value.state,value.detail);
   this.lastLogCount=-1;
   report('biome resources','READY','Player-centered seeded resource zones (20 D20 biomes)');
-  // Permanent solidity is the terrain boxel occupancy.
+  // Permanent solidity is the terrain MIXEL occupancy.
   this.physics=null;this.fallingCubes=[];this.playerCollider=null;
   this.physicsLoading=false;this.simulationReady=false;
   this.debugAabb=new DebugAabb(this.scene);
@@ -135,12 +135,14 @@ export class Game {
   this.octree=this.worldSystem.octree;
   this.solidity=this.worldSystem.solidity;
   this.surface=this.worldSystem.surface;
-  this.boxelView=new BoxelView(this.scene);
-  this.boxelView.update(this.solidity);
+  this.playerSystem.cameraCollision.terrain=this.solidity;
+  this.playerSystem.visual.setTerrain({radius:dir=>this.solidity.groundRadius(dir)},RADIUS);
+  this.mixelView=new MixelView(this.scene);
+  this.mixelView.update(this.solidity);
   this.terrain.setCollisionSurface(this.surface);
   this.terrain.updateCollisionSurface(this.player);
-  report('terrain geometry','READY',this.solidity.boxels().length+' solid boxels');
-  report('octree solidity','READY','Solid 4 span boxel terrain chunks');
+  report('terrain geometry','LOADING','Packing terrain around spawn');
+  report('octree solidity','LOADING','4 m chunks / 10 cm Plancks');
   report('Box3D','WAITING','Physics initialization');
   window.addEventListener('resize',()=>this.panels.layout());
   this.profiler=new Profiler(this.panels.top.profiler);

@@ -7,6 +7,16 @@ export class CameraCollision {
    [1,-1,-1],[1,-1,1],[1,1,-1],[1,1,1]];
  }
  clear(position){
+  if(this.terrain?.covers(position,this.half+this.skin)){
+   const r=this.half+this.skin;
+   const lo=[position.x-r,position.y-r,position.z-r];
+   const hi=[position.x+r,position.y+r,position.z+r];
+   for(const b of this.terrain.solids(lo,hi)){
+    if(b.min[0]<hi[0]&&b.max[0]>lo[0]&&b.min[1]<hi[1]&&b.max[1]>lo[1]&&
+       b.min[2]<hi[2]&&b.max[2]>lo[2])return false;
+   }
+   return true;
+  }
   for(const [x,y,z] of this.corners){
    const px=position.x+x*this.half,py=position.y+y*this.half,pz=position.z+z*this.half;
    const d=Math.hypot(px,py,pz);

@@ -47,7 +47,7 @@
 - Keep engine systems modular: world representation, spatial queries, physics, renderer, input, and Android platform integration.
 - Do not replace core design decisions without discussion and approval.
 - Android is the first target; VR is a later target of the same engine core.
-- Treat open questions in `spec.md` as undecided, not as permission to choose an implementation unilaterally.
+- Treat open questions in [the engine design](docs/DESIGN.md) and [the Game Bible](docs/GAME_BIBLE.md) as undecided, not as permission to choose an implementation unilaterally.
 - Update specifications and repository rules only with explicit approval.
 
 ## 7. Communication

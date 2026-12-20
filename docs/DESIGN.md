@@ -2,7 +2,7 @@
 
 How the game is built: architecture, world systems, file map, build and verification. What the game *is* lives in [GAME_BIBLE.md](GAME_BIBLE.md).
 
-**Status:** experimental working prototype. Sections 4–6 describe the target terrain design and standalone measurements. Section 6.2 records the current runtime. Values in that runtime summary are current configuration, not permanent engine contracts — several have changed size before (root edge 8192 → 4096 → 256 m) and will again. Verify against `web/src/engine/world/world-config.js` and the source before treating any number as fixed. Where a feature is described as implemented, it has been built and compiled but **in-game device behaviour is not verified** unless stated.
+**Status.** QuiverMobile is an experimental prototype. Sections 4 and 5 describe the terrain model and the standalone field measurements. Section 6.2 describes the spherical MIXEL runtime. The web build has reached gameplay in desktop Chromium. Android performance and long-distance streaming remain unverified.
 
 ---
 
@@ -23,9 +23,9 @@ The same Vite bundle runs on desktop browsers and in the Android WebView. Androi
 
 Five authorities, and they must not be confused with each other:
 
-- **`TerrainHeight.height(direction)`** — the mathematical terrain. One seeded radial function. It is the authority for visible geometry, for implicit solidity, and for local collision hulls. Rendered triangles are *samples* of it and are never the source of truth.
-- **`WorldSystem`** — spatial index (octree), implicit solid occupancy, and the 1 m local collision-hull source.
-- **`PhysicsWorld`** — Box3D dynamic bodies, radial gravity, and a bounded set of static contact hulls near the player.
+- **`TerrainHeight`** supplies seeded radial surface samples. The game uses these samples to classify solid terrain.
+- **`WorldSystem`** constructs `WorldOctree` for spatial queries and a separate `MixelTerrain` for terrain occupancy. Both `surface` and `solidity` refer to that terrain.
+- **`PhysicsWorld`** handles Box3D dynamic bodies, radial gravity and nearby static contact shapes drawn from terrain queries.
 - **`PlayerSystem`** — input, player-local heading, chase camera, movement.
 - **`Game`** — construction and the frame loop. It owns the systems; it does not implement them.
 
@@ -71,8 +71,8 @@ engine/world/           the planet: shape, solidity, water
   terrain-height.js     seeded layered radial height authority
   d20-address.js        stable face/cell/chunk addressing
   world.js              WorldTerrain: D20 LOD, seams, atomic generation swap
-  world-system.js       owns the octree, implicit solidity and surface chunks
-  world-octree.js       unified spatial index (standalone, not wired in yet)
+  world-system.js       constructs WorldOctree and MixelTerrain
+  world-octree.js       spatial index passed to dynamic bodies
   implicit-sphere.js    analytical static occupancy
   world-solidity.js     static solidity from convex icosphere triangles
   solidity.js           disjoint maximal solid AABBs, merge pass, octree
@@ -97,7 +97,16 @@ engine/physics/
   camera-collision.js   camera pull-in against terrain
   physics.js            re-export barrel for the two modules above
 
+engine/space/
+  units.js              legacy span units for aligned-cube callers
+  boxel.js              aligned cube addresses and parent/child arithmetic
+  occupancy.js          legacy aligned-cube occupancy tree
+  mixel.js              units, occupancy trees, radial sampling and volume packing
+  mixel-worker.js       region generation off the main thread
+  terrain.js            MixelTerrain streaming, ownership and contact queries
+
 engine/render/
+  boxel-view.js         MixelView, instanced prisms per region
   game-view.js          renderer, scene, camera, resize
   scenery-visibility.js player-centered visibility budget for scenery
   debug-aabb.js         hidden AABB debug view
@@ -156,11 +165,11 @@ engine/fx/
   voxel-fire-emitter.js    voxel fire emission
 ```
 
-`web/test` mirrors the source it covers: `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`.
+`web/test/space` covers the legacy aligned-cube partition and terrain. Elsewhere, `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`.
 
 ## 4. World scale and fixed addresses
 
-**Target design.** Plancks describe space. Occupants describe matter. A Planck is the smallest volume in which occupancy can change independently. Every packed terrain occupant is a MIXEL. Its three integer extents determine its shape. A MIXEL can span octree nodes and chunks. Moving matter changes the occupied addresses. It never moves the address system.
+**Terrain model.** Plancks describe space. Occupants describe matter. A Planck is the smallest volume in which occupancy can change independently. Every packed terrain occupant is a MIXEL. Its three integer extents determine its shape. A MIXEL can span octree nodes and chunks. Moving matter changes the occupied addresses. It never moves the address system.
 
 The reference field uses these units.
 
@@ -190,7 +199,31 @@ For a square demo field of width N Plancks, the local array offset is `x + N * (
 
 The octree recursively addresses eight subvolumes per internal node. A uniform region can answer an occupancy query without descending to individual Plancks. The reference chunk divides 40 → 20 → 10 → 5. A mixed terminal region of side 5 uses 125 occupancy bits in four 32-bit words. Its local bit index is `x + 5*z + 25*y`. Uniform regions collapse to true or false. This preserves the exact 4 m boundary and 10 cm resolution without rounding the chunk to a power of two.
 
-The procedural definition takes integer sample addresses and a seed. Its successive scales supply detail down to the chosen minimum. Spatial subdivision locates samples and compresses uniform answers. The terrain function determines which samples are occupied. These are separate operations. The prototype builds the tree from a sampled height field and still allocates dense scratch arrays. Skipping whole uniform regions during construction is future work.
+The procedural definition takes integer sample addresses and a seed. Its successive scales supply detail down to the chosen minimum. Spatial subdivision locates samples and compresses uniform answers. The terrain function determines which samples are occupied. These are separate operations. The prototype builds the tree from a sampled height field and still allocates dense scratch arrays. The spherical runtime can skip uniform subtrees using the bounds in §6.2.
+
+### 4.3 Recursive address math
+
+For a chunk-local coordinate triple **p** with components 0 through 39, decompose each coordinate as `p = 5q + r`. The brick coordinate `q = floor(p / 5)` ranges from 0 to 7. The remainder `r = p mod 5` ranges from 0 to 4. There are eight bricks along each axis. Only the brick coordinates participate in the three binary splits.
+
+At bit position i, take the corresponding bit of each brick coordinate. X contributes 1, Y contributes 2 and Z contributes 4. Traversal consumes the most significant digit first.
+
+```text
+digit(i) = bit(qx,i) + 2·bit(qy,i) + 4·bit(qz,i)
+M = 64·digit(2) + 8·digit(1) + digit(0)
+b = rx + 5·rz + 25·ry
+```
+
+M is the Morton code of the 5 × 5 × 5 brick. The demo evaluates the same digits by comparing local coordinates against 20, 10 and 5 and keeping the remainder at each step. It does not store M. Within the brick, bit b uses word `floor(b / 32)` and bit offset `b mod 32`. Four words leave three unused bits. Uniform nodes can answer occupancy before traversal reaches a brick.
+
+For a path prefix P, appending child c gives `8P + c`. Taking the parent gives `floor(P / 8)` and the last child is `P mod 8`. Retain the depth so that leading zero digits survive. At the fixed terminal depth the tuple (chunk XYZ, M, b) uniquely identifies a Planck. To invert it, deinterleave M into q, recover `rx = b mod 5`, `rz = floor(b / 5) mod 5` and `ry = floor(b / 25)`, then compute `40·chunk + 5q + r` component by component.
+
+**Example.** World address (53, 16, 27) lies in chunk (1, 0, 0) at local (13, 16, 27). Its brick is (2, 3, 5) and its remainder is (3, 1, 2). The path is 4 → 3 → 6, giving M = 286 and b = 38, word 1, bit 6. The actual occupancy at this address depends on the terrain seed and any world changes.
+
+### 4.4 Address and occupant lookup
+
+The reference generator supplies one height field to both the occupancy tree and the volume packer. The packer reads the heights directly. For a material query, the tree first resolves occupancy. When occupied, the dense owner array maps the field offset from §4.1 to the current MIXEL. That occupant supplies the material. A single MIXEL can cover many Morton paths, and a uniform occupied node may contain several MIXELs.
+
+The chunk address, Morton path, terminal bit, dense owner offset and six-bound search key in §5.4 serve different purposes. The D20 face hierarchy describes the planet and its biomes. Its four-child surface subdivisions do not encode eight-child volume addresses.
 
 ## 5. Terrain generation and packing
 
@@ -232,7 +265,7 @@ Scan a popped candidate in increasing Y, Z, X order. Accept it if no address has
 
 These alternatives may overlap. They are search regions only. Any legal remaining axis-aligned prism must be disjoint from B on at least one axis. Consequently one of these six alternatives contains it. Repeating this operation preserves all possible fits even when several previous picks intersect the same candidate. This is why the largest unobstructed heap entry is a maximum-volume pick. Deduplication is safe because occupied claims only accumulate during a packing run.
 
-The height-mask shortcut applies only to solid columns with a common floor. For caves, overhangs or separate material strata, candidate generation must respect both lower and upper bounds. One exact reference method enumerates vertical intervals and finds rectangles in masks where every address in the interval is occupied and compatible. The same heap and clipping rule then apply. This generalization has not been benchmarked in the demo.
+The height-mask shortcut applies only to solid columns with a common floor. For caves, overhangs or separate material strata, candidate generation must respect both lower and upper bounds. One exact reference method enumerates vertical intervals and finds rectangles in masks where every address in the interval is occupied and compatible. The same heap and clipping rule then apply. The spherical runtime uses this interval search inside bounded regions (§6.2).
 
 ### 5.6 Materials and rendering
 
@@ -257,17 +290,17 @@ The terrain seed is 71, resolution is 10 cm, and the field is one chunk tall. Th
 
 The first 6 × 6 pick starts at (82, 0, 0) and spans (133, 10, 240). Its 319,200 Plancks cover approximately 28.9% of all occupied volume. A blanket layer across the field could reach only three Plancks high, or 172,800 Plancks. The narrower, taller prism wins by volume.
 
-The reference checks compared ownership, filled volume and descending pick order on all six fields. For 120 additional small height fields, every accepted volume matched an independent exhaustive maximum over the remaining cells. These checks apply to the standalone packer. No QuiverMobile runtime integration is implied.
+The reference checks compared ownership, filled volume and descending pick order on all six fields. For 120 additional small height fields, every accepted volume matched an independent exhaustive maximum over the remaining cells. These checks apply to the standalone packer. The counts apply to this seed and flat packing domain only.
 
 ## 6. Solidity, rendering and planetary integration
 
 The target terrain query resolves fixed addresses independently of camera position, visible detail and mesh lifetime. For packed terrain, a MIXEL fills its exact integer bounds. A bounding box around an arbitrary object is only a broad-phase candidate. Its actual geometry determines intersection. Occupancy never requires turning an arbitrary object into a collection of independent cubes.
 
-The demo's XZ plane and positive Y height apply to its test field. QuiverMobile retains a spherical planet, radial gravity and twenty D20 biome faces. A planetary integration must define how it samples the crust into fixed addresses, resolves ownership across face boundaries and proves solid intervals along a chosen packing axis. A flat slab across the planet would fill exterior space. The planet-wide addressing transform and the collision representation at the surface remain open.
+The demo's XZ plane and positive Y height apply to its test field. QuiverMobile retains its spherical planet, radial gravity and twenty D20 biome faces. The planet centre is the origin of one Cartesian grid. D20 face boundaries never reset the grid or duplicate ownership. Each address has one radial sample direction independent of camera and player position.
 
 A chunk can reference an occupant whose minimum corner lies in another chunk. The spatial lookup must resolve it once even when several chunks return candidates. Unloading one chunk must preserve support for occupied addresses still in use. When a region changes, include intersecting cross-boundary occupants, preserve unaffected volume and publish replacement ownership and contact data together. Visibility changes cannot create or remove collision support.
 
-The demo's dense four-byte owner array requires 9,216,000 bytes at 6 × 6. The heap, deduplication set, occupancy tree, heights and rendering buffers require additional memory. The reference search queued 498,800 distinct candidates for that field. Lower final instance counts alone do not imply a faster build or lower peak memory. Streaming, sparse lookup, retained object identity, edits, and Box3D contact generation require separate integration work.
+The demo's dense four-byte owner array requires 9,216,000 bytes at 6 × 6. The heap, deduplication set, occupancy tree, heights and rendering buffers require additional memory. The reference search queued 498,800 distinct candidates for that field. Lower final instance counts alone do not imply a faster build or lower peak memory. The game bounds scratch data by region and retains the smaller structures described below.
 
 ### 6.1 Acceptance criteria for integration
 
@@ -275,30 +308,61 @@ The demo's dense four-byte owner array requires 9,216,000 bytes at 6 × 6. The h
 - Check all three axes, unit residues, chunk crossings, negative coordinates, uniform regions, holes, mixed materials and a completely empty field.
 - Repack the same input and compare ordered geometry and material answers. Change field size and compare overlapping world addresses. Occupant boundaries may change.
 - Verify surface contact, camera queries and water boundaries while rendering detail changes and chunks stream. Verify that a cavity remains empty beneath a solid roof.
-- Record input seed, physical dimensions, resolution, total occupants by type, occupied volume, peak memory, packing time and frame timing separately. Distinguish desktop measurements from Android results.
+- Record input seed, physical dimensions, resolution, total MIXEL count and distribution by volume, occupied volume, peak memory, packing time and frame timing separately. Distinguish desktop measurements from Android results.
+- Round-trip the address example in §4.3, the all-zero path, local 39 and the transition to the next chunk. Check that early exits at uniform nodes preserve owner lookup.
 
 ### 6.2 Current QuiverMobile implementation
 
-The following records the existing engine for migration. The standalone packing demo has not been integrated into these systems.
+#### World units and packing domains
 
-#### Runtime scale
+| Property | Game | Standalone field |
+| --- | --- | --- |
+| Resolution | 10 Plancks per metre | Same |
+| Chunk | 40³ Plancks, edge 4 m | Same |
+| Occupancy | Signed Cartesian world grid, spherical sampling | Nonnegative field, solid columns |
+| Packing domain | Two X-adjacent chunks, 80 × 40 × 40 Plancks | Entire selected field |
+| Candidate source | Maximal prisms from vertical intervals | Maximal rectangles above a common floor |
+| Owner lookup | Region, metre bin, exact integer containment | Dense owner index |
+| Rendering | One instanced batch per nonempty region | One batch for the field |
 
-Everything derives from `WORLD_SETUP` in `web/src/engine/world/world-config.js`:
+A MIXEL can cross the central X boundary in a pair. Region edges bound the search so the streamer can replace a complete domain without reassigning its neighbours. Maximum volume is local to each region. No ordering between separate regions is required. The old 1,024-Planck span and aligned level-12 boxels remain available to legacy callers. They do not set gameplay resolution.
+
+#### Radial classification
+
+For signed integer address p, sample the world point `c = (p + 0.5) / 10` component by component. The Planck is occupied when `length(c) < TerrainHeight.radius(normalize(c), planetRadius)`. Strict inequality assigns a centre exactly on the boundary to empty space. The half-step avoids a zero-length direction at the origin. The seam between negative and positive coordinates follows the floor rule in §4.1.
+
+Each chunk starts at side 40. For a node of side S the furthest Planck centre is at most `sqrt(3) × (S − 1) / 20` metres from the node centre. `classifyBall` first checks the global terrain amplitude envelope. It then bounds the broad and foothill layers over that ball and includes bounds on the remaining layers. The derivative of the interpolation curve is at most 1.5 and neighbouring noise samples differ by at most 2. This gives a noise gradient bound of 3√3 before frequency scaling. A ball entirely inside or outside can return immediately. Uncertain nodes subdivide, with individual centre evaluations in unresolved 5³ leaves. Changes to the terrain equation must update these bounds or disable the shortcut.
+
+#### Volume search and publication
+
+The same traversal produces the Boolean trees and the region's temporary occupancy mask. At each possible lower Y, compute consecutive occupied run lengths above each XZ address. A prism that cannot extend down has at least one column without a supporting cell immediately below. The longest run at such a column bounds the interval heights to consider. For each height, scan the qualifying XZ mask as in §5.4. Per-layer summed areas reject footprints that extend up or down, and the row scan rejects forward extensions. This also handles separated intervals in a column.
+
+The heap uses the six local bounds as base-128 digits. Each coordinate is at most 80. Expanding a domain to coordinate 128 or beyond requires a different key. Claims and six-way clipping follow §5.5. Uniform empty or full regions return zero or one record immediately. Each accepted record contains six bytes in local X, Y, Z, W, H, L order. The temporary claim array consumes 512,000 bytes per mixed region. The heap, deduplication set and other scratch buffers add to that peak.
+
+The main thread restores signed world addresses and derives minimum and maximum corners in metres. A region holds two compressed trees and references to MIXELs in the metre bins they intersect. `occupied` returns undefined outside loaded regions, false in known empty space and true in filled space. `occupantAt` first checks occupancy and then exact half-open containment. `materialAt` returns the occupant's shared earth material. The renderer uses radial face orientation for its visual grass tint.
+
+#### Streaming
+
+A change of 2 m scheduling cell refreshes the requested region list around the player, with a 16 m axis reach at selection time. Two module workers prioritize nearby missing regions. Each worker receives a signed origin, the seed and planet radius. The main thread can generate one region per update if workers are unavailable. Only requested, complete regions enter the active map. The mesh and collision provider consume the same published objects. The previous support stays available until a 3 m neighbourhood of the new position is loaded. Physics waits for this coverage at startup, after travel and during streaming delays.
+
+#### Planet configuration
+
+The following values come from `WORLD_SETUP` in `web/src/engine/world/world-config.js`. The collision settings below do not define the Planck size or chunk edge in `engine/space`.
 
 ```
 rootEdgeMeters            256        D20 root face edge
 finestTerrainMeters       1          nominal finest edge
 terrainLodBandMeters      20         horizontal LOD band width
 terrainLodRefreshMeters   4          re-selection threshold
-collisionResolutionMeters 1          octree cell / hull resolution
-collisionChunkMeters      32         surface query chunk
+collisionResolutionMeters 1          world index configuration
+collisionChunkMeters      32         surface query configuration
 resourceCellMeters        32         resource cell grid
 cameraMaxZoomDiameters    2
 cameraFarClipDiameters    6
 seaLevelOffsetMeters      -1
 ```
 
-Derived in `WORLD_SCALE`: `radius = rootEdge·√(10+2√5)/4`, `diameter`, `maxTerrainLod = round(log2(rootEdge/finest))` = 8, `octreeHalfSize` (next power of two above radius·(1+height ratio)+64), `octreeMaxDepth` = log2(2·halfSize), camera zoom/far, and `resourceStreamMeters = rootEdge·0.25`.
+Derived in `WORLD_SCALE`: `radius = rootEdge·√(10+2√5)/4`, `diameter`, `maxTerrainLod = round(log2(rootEdge/finest))` = 8, `octreeHalfSize` (next power of two above radius·(1+height ratio)+64), `octreeMaxDepth` = log2(2·halfSize), camera zoom/far, and `resourceStreamMeters = rootEdge·0.5`.
 
 **Changing the planet size is not one edit.** It requires auditing: radius-derived noise wavelengths and amplitudes, maximum relief bound, LOD depth, octree bounds and depth, resource stream radius, camera extents, and the shoreline spawn search.
 
@@ -308,6 +372,8 @@ Derived in `WORLD_SCALE`: `radius = rootEdge·√(10+2√5)/4`, `diameter`, `max
 
 **Sea level** is a fixed datum at `RADIUS − 1 m`. It is not recomputed from a water percentage.
 
+**D20 surface path.** The game constructs `WorldTerrain` and disables its terrain draw path. The LOD, seam and coverage notes below describe that path. The visible terrain comes from `MixelView`.
+
 **LOD.** Persistent D20 four-child hierarchy. Detail is selected player-centrally from horizontal distance in fixed 20 m bands (`terrainLodAtHorizontalDistance`), recomputed on a stable anchor rather than every frame. Geometry is cached per node address + detail, streamed at most one new mesh per frame, with bounded eviction. Older notes about 20% split hysteresis, zoom-specific caps, 12 m skirts, shader morphs and ghost fades are **historical, not current**.
 
 **Seams (implemented in source, device-validated: no).** The finer node touching a shared boundary is authoritative: its recursively normalized midpoint subdivision and its sampled heights define the boundary. The coarser neighbour inserts matching vertices using the same midpoint construction — **not** linear interpolation between endpoints — and locally retriangulates only the affected border, keeping its interior coarse. Mixed-LOD adjacency across D20 root faces counts too. Neighbour edge configuration must be part of geometry-cache identity or trigger targeted invalidation; stale seams are unacceptable.
@@ -316,13 +382,11 @@ Derived in `WORLD_SCALE`: `radius = rootEdge·√(10+2√5)/4`, `diameter`, `max
 
 #### Runtime solidity and physics
 
-- Terrain radial height is `RADIUS + height(direction)`. Visible meshes never define what is solid.
-- **`ImplicitSphere` / octree** answer "is this cell inside the planet" analytically against the shared solid boundary, without building cube objects. 1 m is broad-phase index resolution, not a voxelised surface.
-- **`SphereSurface`** generates outward-facing 1 m hull patches from the same height provider near the player; only nearby patches are registered with Box3D as static proxies. Never every triangle of the planet.
-- **`TerrainOccupancy`** caches physical surface queries in deterministic 32 m world-space chunks, independent of graphics LOD; chunks can be discarded and regenerated from the seed.
-- **`PhysicsWorld`** runs a fixed timestep, radial gravity toward the planet centre, a dynamic player capsule and demo falling boxes. Player movement target is 10 m/s. `syncStatic` adds support before retiring stale contact bodies so contact never vanishes for a frame.
-- **Unified octree module** (`engine/world/world-octree.js`): one spatial index for static world, terrain triangles, player and dynamic bodies, with stable ids, triangle-AABB broad phase (the AABB is never treated as solid), swept-AABB candidates, and `physicsCandidates(dynamicId, proposedBounds)` for the Box3D adapter. It is tested standalone (`node --test web/test/world/world-octree.test.js`) and **not yet wired into the runtime**.
-- **Camera** pull-in is done with physics-free queries (`camera-collision.js`).
+- `WorldSystem` exposes the same `MixelTerrain` through `surface` and `solidity`. Dynamic bodies retain the separate `WorldOctree` broad phase.
+- `MixelView` scales each instance by its three metric extents and positions it at the centre of the same bounds used by Box3D. A retired batch releases its instance buffers. Unchanged regions retain theirs.
+- The player requests static bodies within a 2 m half-width plus 1 m cache margin. A changed region intersecting a cached query invalidates it. Skipped publications invalidate the full cache. `syncStatic` installs replacement contacts before removing stale bodies. A stable ID includes the signed minimum corner and all three extents.
+- Walking, avatar supports and immersion use the local radial ground query. It intersects nearby solids around the analytic surface and falls back to the terrain equation when there is no loaded hit. The camera checks its expanded bounds against resident MIXELs and uses radial samples outside loaded coverage. Spawn selection retains the seeded Meadows search and validates the capsule against loaded terrain.
+- `ImplicitSphere`, `SphereSurface`, `TerrainOccupancy` and the legacy aligned-cube APIs do not supply the game's active terrain.
 
 ## 7. Water
 
@@ -342,7 +406,7 @@ Transparent animated sea-level icosphere at `RADIUS − 1 m`, no underwater fog.
 
 `gui/status-report.js` keeps a map of named stages with `WAITING` / `LOADING` / `READY` / `FAILED` plus a detail string: `document`, `terrain setup`, `terrain geometry`, `octree solidity`, `biome resources`, `GLB player`, `Box3D`, `first frame`, `frame loop`. It also catches `window` `error` and `unhandledrejection` as `script` / `promise` failures, and mirrors the current failure text to `localStorage` (`quiver-last-stages`). `Game` wires `status.onFailed` to print new failures into the owner console.
 
-`gui/loading-screen.js` renders the `QUIVER MOBILE` overlay: readiness lines, a scrolling tip strip, and `START GAME`. `Game.updateTitleReadiness()` evaluates readiness from live state each frame — renderer, world/water, full initial LOD generation, scenery, avatar, player physics, first rendered frame, and zero failures — and only then reveals Start. Starting removes the overlay, unlocks input and makes the Admin/Inventory panels visible. Failures stay on screen and block entry. This is a readiness gate, never a timer.
+`gui/loading-screen.js` displays readiness and the Start control. `Game.updateTitleReadiness()` checks the renderer, simulation, physics world, player collider, loaded 3 m coverage with at least one MIXEL, GLB player, first frame and absence of failures. Scenery is reported separately. The gate does not wait for a complete D20 LOD generation.
 
 ## 10. Console and panels
 
@@ -353,6 +417,8 @@ Degraded paths are deliberate: `hardReset(label)` blanks the window and reloads 
 ## 11. Build and run
 
 ```
+mkdir -p web/public/models/debug
+cp assets/models/debug/player_capsule.glb assets/models/debug/quiver_block_avatar.glb web/public/models/debug/
 cd web
 npm install
 npm run dev      # vite --host 0.0.0.0
@@ -375,19 +441,19 @@ Android: the workflow builds the web bundle, copies `web/dist` into the app's we
 
 1. Startup reaches Box3D `READY` and a first rendered frame; the title only offers Start when everything is ready.
 2. Spawn is dry Meadows ground with real water nearby.
-3. The player is supported by solid ground while moving at 10 m/s; contact-hull streaming does not stall frames.
+3. The player retains ground support at 6 m/s across MIXEL region updates and contact refreshes.
 4. Water stays occluded by dry ground through LOD changes; no underwater fog appears.
-5. Nearby LOD subdivides without cracks, T junctions, stale boundary variants, missing coverage or thrashing rebuilds.
+5. Check terrain coverage during chunk changes. When evaluating the D20 draw path separately, check LOD boundaries for cracks, stale variants and rebuild thrashing.
 6. Zoomed out: whole-globe coverage, acceptable depth precision, no z-fighting, player-relative map heading.
 7. Harvest, bonfire build (hammer + 12 logs), rest-to-set-respawn, fuel, `/die`, `/stuck`, `/wipe confirm`.
 8. Signed Android build succeeds, *and* the game is actually played on device.
 
 ## 13. Known limitations
 
-- Render geometry and Box3D contact surface are separate: a 1 m heightfield can never represent caves or overhangs, and the current hull patches do not implement the packed occupancy model in §6.
+- Regional packing can leave visible edges while distant regions stream. A slow producer can pause simulation while local coverage catches up. The current generator supplies one earth material and no authored caves or terrain edits.
 - Mixed-LOD seam conformance is implemented but **unverified** on device (cross-face and changing-neighbour cases especially).
 - Atomic LOD generation swap can delay new detail when many meshes are queued; memory and frame pacing are unmeasured on Android.
-- `world-octree.js` is standalone; runtime integration and global dynamic gravity are unverified.
+- Android WebView worker throughput, peak memory and sustained movement across biome seams need device verification.
 - Tree contact is velocity response, not physical tree bodies.
 - No native VR backend, no coordinate rebasing, no horizon-based frustum culling, no automated planet-scale benchmark.
 - Rocks, mineral deposits and structures have contracts but no live rendering or harvesting.
@@ -399,11 +465,11 @@ Android: the workflow builds the web bundle, copies `web/dist` into the app's we
 - **Per-biome parameter sets:** extend `world/world-config.js` from names/colours/densities/grass into terrain shaping, climate and variable weather, water and hazards, vegetation and mob rosters, atmosphere. Keep world-global settings separate from per-biome properties and from simulated dynamic state, and keep one authoritative terrain/solidity definition.
 - **Day/night:** derive world age from creation timestamp plus real elapsed time (including while the game is closed); compute shared sun/moon directions from it; drive sky shader, directional sunlight, ambient light and shadows from the same calculation; illumination must depend on surface normal and local horizon so the terminator is correct across the globe, not a uniform dimmer. One authoritative world clock.
 - **Render resolution control:** an Admin control for WebGL pixel ratio, independent of terrain LOD, persistent between launches, without touching touch coordinates, FOV or gameplay.
-- **Seam validation on device:** cross-face boundaries, adjacent-detail changes, cracks, sustained frame rate.
-- **LOD swap validation on device:** no exposed holes while walking, startup fallback, convergence time, cache/memory growth, frame pacing.
+- **D20 seam validation on device:** cross-face boundaries, adjacent-detail changes, cracks, sustained frame rate.
+- **D20 LOD swap validation on device:** no exposed holes while walking, startup fallback, convergence time, cache/memory growth, frame pacing.
 - **Mob population and behaviour:** reuse the resource population contract for face ownership, seeded candidates, density/tolerance, streaming, stable ids, persistence and hidden replenishment — no duplicate mob-only spawner. Separate behaviour controllers for senses (earshot sphere, eyeshot cone), Patrol/Alerted/Attacking, territories, movement, targeting, combat.
 - **Resource bounce-back feel:** replace the single-bounce response with a short physical backward step, responsive steering, no control lock, no repeat knockback inside foliage, keeping the capsule flash.
-- **Volumetric planet:** define planetary sampling and shared occupancy queries for rendering and Box3D, including outer and cavity boundaries. See §§4–6.
+- **Volumetric terrain:** extend occupancy generation to material boundaries and internal cavities. Preserve exact material answers and streaming continuity across regions.
 - **Multiplayer transport** on top of the `SharedWorld` event/snapshot model.
 
 ## 15. Working agreement

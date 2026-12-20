@@ -25,6 +25,36 @@ export class TerrainHeight {
   const v11=mix(this.lattice(i,j+1,k+1),this.lattice(i+1,j+1,k+1),a);
   return mix(mix(v00,v10,b),mix(v01,v11,b),c);
  }
+ // Bound the same noise layers used by height() over a ball of Planck centres.
+ // Smoothstep has slope <= 1.5, lattice samples differ by <= 2 per axis,
+ // and normalization changes direction by at most delta/(distance-delta).
+ // An inconclusive bound must recurse, never infer solidity from corners.
+ classifyBall(cx,cy,cz,distance,delta,base){
+  const r=this.planetRadius;
+  if(distance+delta<base-TERRAIN_AMPLITUDE_RATIO*r)return true;
+  if(distance-delta>base+TERRAIN_AMPLITUDE_RATIO*r)return false;
+  if(distance<=delta)return;
+  const x=cx/distance,y=cy/distance,z=cz/distance;
+  const slope=3*Math.sqrt(3)*delta/(distance-delta);
+  const sample=f=>this.noise(x*f,y*f,z*f);
+  const broad=.16*sample(3)+.065*sample(9);
+  const error=slope*(.16*3+.065*9)+1e-10;
+  const lo=broad-error,hi=broad+error;
+  const blend=(v,a,b)=>{
+   const t=Math.max(0,Math.min(1,(v-a)/(b-a)));
+   return t*t*(3-2*t);
+  };
+  const f0=blend(lo,.003,.035),f1=blend(hi,.003,.035);
+  const hills=f1?sample(27):0;
+  const minHill=Math.max(-1,hills-27*slope);
+  const maxHill=Math.min(1,hills+27*slope);
+  const mountain=blend(hi,.065,.15);
+  const rest=.0006+.001*blend(hi,.02,.095);
+  const min=lo+.018*minHill*(minHill<0?f1:f0)-.006*mountain-rest;
+  const max=hi+.018*maxHill*(maxHill>0?f1:f0)+.009*mountain+rest;
+  if(distance+delta<base+min*r)return true;
+  if(distance-delta>base+max*r)return false;
+ }
  height(direction){
   // Unit-sphere sample coordinates: every wavelength and amplitude scales with radius.
   // The broad baseline is sampled first so fine noise cannot change its own biome.

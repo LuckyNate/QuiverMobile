@@ -7,7 +7,7 @@ import {PLAYER_SPEED} from '../engine/world/world-config.js';
 export const gameRuntime={
  applyRenderLayers(){
   this.terrain.setRenderEnabled(false);
-  this.boxelView.setVisible(this.renderLayers.terrain);
+  this.mixelView.setVisible(this.renderLayers.terrain);
   this.water.mesh.visible=this.renderLayers.water;
   this.harvesting.renderEnabled=this.renderLayers.trees;
   this.harvesting.root.visible=this.renderLayers.trees;
@@ -46,7 +46,7 @@ export const gameRuntime={
  boundsAt(p,half){return {min:[p.x-half,p.y-half,p.z-half],max:[p.x+half,p.y+half,p.z+half]};}
 ,
  activeCollisionAreas(){
-  const areas=[this.boundsAt(this.player,5)];
+  const areas=[this.boundsAt(this.player,2)];
   for(const item of this.fallingCubes){
    const p=item.body.getPosition();
    areas.push(this.boundsAt(p,3));
@@ -61,7 +61,7 @@ export const gameRuntime={
    this.status.report('Box3D','LOADING');
    const world=await new PhysicsWorld().init();
    // The player is a dynamic capsule; the octree's AABB is only broad-phase occupancy.
-   world.syncStatic(this.surface,this.boundsAt(this.player,5),this.solidity);
+   world.syncStatic(this.surface,this.boundsAt(this.player,2),this.solidity);
    this.playerCollider=world.addPlayerCapsule(this.player,this.solidity,this.octree,'player');
    {const p=this.playerCollider.getPosition();this.player.set(p.x,p.y,p.z);}
    // A Meadows start must have dry ground and registered collision support.
@@ -87,14 +87,14 @@ export const gameRuntime={
   if(this.started)return;
   const terrain=this.terrain;
   const failed=this.status.failures();
-  const boxelCount=this.solidity?.boxels?this.solidity.boxels().length:0;
-  const terrainReady=Boolean(terrain&&boxelCount>0);
+  const mixelCount=this.solidity?.count||0;
+  const terrainReady=Boolean(terrain&&this.solidity.ready&&mixelCount>0);
   const ready=Boolean(this.renderer&&this.simulationReady&&this.physics&&this.playerCollider&&terrainReady&&
    this.status.state('GLB player')==='READY'&&this.status.state('first frame')==='READY'&&!failed.length);
   const lines=[
    'Renderer: '+(this.renderer?'ready':'waiting'),
    'World and water: '+(terrain?'ready':'waiting'),
-   'Terrain boxels: '+(terrainReady?'ready ('+boxelCount+' solid)':'waiting'),
+   'Terrain MIXELs: '+(terrainReady?'ready ('+mixelCount+' solid)':'waiting'),
    'Player and physics: '+(this.simulationReady&&this.physics&&this.playerCollider?'ready':'initializing'),
    'Scenery: '+(this.harvesting?'ready':'waiting'),
    'Avatar: '+(this.status.state('GLB player')==='READY'?'ready':'loading'),
@@ -151,19 +151,27 @@ export const gameRuntime={
    this.building.update();
    // Far clipping is world-scaled; near clip stays at one meter.
    this.water.update(this.scene,this.camera,this.renderer,this.elapsed);
-   // The immutable planet is queryable immediately. Player motion never rebuilds it.
+   // Publish complete regions before refreshing contacts and stepping physics.
    if(this.octree){
     try{
-     const boxelChanged=this.solidity.update(this.player);
-     if(boxelChanged&&this.boxelView)this.boxelView.update(this.solidity);
-     if(!this.simulationReady&&!this.physicsLoading)void this.initializePhysics();
+     // Camp travel may have moved the body since the previous frame.
+     if(this.playerCollider){
+      const pos=this.playerCollider.getPosition();
+      this.player.set(pos.x,pos.y,pos.z);
+     }
+     if(this.solidity.update(this.player))this.mixelView.update(this.solidity);
+     if(this.solidity.ready&&!this.simulationReady&&!this.physicsLoading){
+      this.status.report('terrain geometry','READY',this.solidity.count+' MIXELs');
+      this.status.report('octree solidity','READY','4 m chunks / 10 cm Plancks');
+      void this.initializePhysics();
+     }
      const up=this.player.clone().normalize();
-     if(this.simulationReady&&this.physics){
+     if(this.solidity.ready&&this.simulationReady&&this.physics){
       // World-space radial gravity; the frame never rotates independently.
       this.physics.setPlanetGravity(this.player);
       // Gravity remains active: submerged volume generates upward buoyancy and drag.
       if(this.playerCollider){
-       const groundRadius=this.height.radius(up,RADIUS);
+       const groundRadius=this.solidity.groundRadius(this.player);
        const immersion=this.water.immersion(this.player,groundRadius);
        const swimming=immersion>0;
        this.playerSystem.setSwimming(swimming);
