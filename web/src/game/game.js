@@ -140,7 +140,7 @@ export class Game {
   this.terrain.setCollisionSurface(this.surface);
   this.terrain.updateCollisionSurface(this.player);
   report('terrain geometry','READY',this.solidity.boxels().length+' solid boxels');
-  report('octree solidity','READY','Solid 4 m boxel terrain chunks');
+  report('octree solidity','READY','Solid 4 span boxel terrain chunks');
   report('Box3D','WAITING','Physics initialization');
   window.addEventListener('resize',()=>this.panels.layout());
   this.profiler=new Profiler(this.panels.top.profiler);

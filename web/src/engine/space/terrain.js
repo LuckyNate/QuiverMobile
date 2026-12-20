@@ -1,21 +1,20 @@
 // Solid terrain occupancy. The world is solid below the terrain heightmap.
-// The 4 m chunk (level-12 boxel) is the layer: a chunk below the surface is
+// The 4 span chunk (level-12 boxel) is the layer: a chunk below the surface is
 // that one boxel. Where the surface crosses a chunk, boxels fill the heightmap
 // from the solid chunk layer up to the surface; Occupancy merges them as far as
 // they fit. There is no separate cube size for terrain.
-// QuiverMobile measures the world in metres; one span is one metre.
+// QuiverMobile measures the grid in spans; one span is 1024 plancks.
 
 import {Occupancy} from './occupancy.js';
 import {PLANCKS_PER_SPAN,SPAN_LEVEL,TOP_LEVEL} from './units.js';
 import {TERRAIN_AMPLITUDE_RATIO} from '../world/terrain-height.js';
 
-export const PLANCKS_PER_METRE=PLANCKS_PER_SPAN; // 1024 plancks = 1 span = 1 m
-export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans = 4 m
-export const CHUNK_METRES=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 m
-export const FILL_LEVEL=SPAN_LEVEL-1; // heightmap boxels reach 0.5 m, then merge
+export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans
+export const CHUNK_SPANS=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 spans
+export const FILL_LEVEL=SPAN_LEVEL-1; // heightmap boxels reach 0.5 span, then merge
 const CHUNK_PLANCKS=2**CHUNK_LEVEL;
-const CHUNK_MARGIN=2; // metres kept clear when one 4 m chunk test is used
-const CLEAR_TOLERANCE=.025; // metres of contact penetration allowed before blocked
+const CHUNK_MARGIN=2; // spans kept clear when one 4 span chunk test is used
+const CLEAR_TOLERANCE=.025; // spans of contact penetration allowed before blocked
 
 function segmentBoxDistanceSquared(a,b,min,max){
  const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
@@ -36,11 +35,11 @@ function segmentBoxDistanceSquared(a,b,min,max){
 }
 
 export class BoxelTerrain {
- constructor({radius,height,reachMetres=16,body=1,fillLevel=FILL_LEVEL}={}){
+ constructor({radius,height,reachSpans=16,body=1,fillLevel=FILL_LEVEL}={}){
   if(!(radius>0))throw new RangeError('Invalid terrain radius');
   this.radius=radius;
   this.height=height;
-  this.reachMetres=reachMetres;
+  this.reachSpans=reachSpans;
   this.body=body;
   this.fillLevel=fillLevel;
   this.occupancy=new Occupancy({maxLevel:TOP_LEVEL});
@@ -58,8 +57,8 @@ export class BoxelTerrain {
  // 1 = the whole cube is below the surface, 0 = the whole cube is above it,
  // -1 = the surface crosses the cube.
  classify(level,x,y,z){
-  const edge=2**level,minX=x/PLANCKS_PER_METRE,minY=y/PLANCKS_PER_METRE,minZ=z/PLANCKS_PER_METRE;
-  const maxX=(x+edge)/PLANCKS_PER_METRE,maxY=(y+edge)/PLANCKS_PER_METRE,maxZ=(z+edge)/PLANCKS_PER_METRE;
+  const edge=2**level,minX=x/PLANCKS_PER_SPAN,minY=y/PLANCKS_PER_SPAN,minZ=z/PLANCKS_PER_SPAN;
+  const maxX=(x+edge)/PLANCKS_PER_SPAN,maxY=(y+edge)/PLANCKS_PER_SPAN,maxZ=(z+edge)/PLANCKS_PER_SPAN;
   const midX=(minX+maxX)/2,midY=(minY+maxY)/2,midZ=(minZ+maxZ)/2;
   let rMin=0;
   const near=(lo,hi)=>lo>0?lo:(hi<0?-hi:0);
@@ -88,7 +87,7 @@ export class BoxelTerrain {
  // Is the centre point of this boxel under the heightmap?
  solidAtCentre(level,x,y,z){
   const half=2**(level-1);
-  const px=(x+half)/PLANCKS_PER_METRE,py=(y+half)/PLANCKS_PER_METRE,pz=(z+half)/PLANCKS_PER_METRE;
+  const px=(x+half)/PLANCKS_PER_SPAN,py=(y+half)/PLANCKS_PER_SPAN,pz=(z+half)/PLANCKS_PER_SPAN;
   const d=Math.hypot(px,py,pz);
   if(d<1e-9)return true;
   return d<=this.height.radius({x:px/d,y:py/d,z:pz/d},this.radius);
@@ -110,10 +109,10 @@ export class BoxelTerrain {
   for(let i=0;i<8;i++)
    this.fillCube(level-1,x+(i&1)*e,y+((i>>1)&1)*e,z+((i>>2)&1)*e);
  }
- // Fill one 4 m chunk: whole chunk below the surface, vacant above it, and
+ // Fill one 4 span chunk: whole chunk below the surface, vacant above it, and
  // boxels under the heightmap where the surface crosses the chunk.
  fillChunk(ix,iy,iz){
-  const half=CHUNK_METRES/2,edge=CHUNK_METRES;
+  const half=CHUNK_SPANS/2,edge=CHUNK_SPANS;
   const cx=ix*edge+half,cy=iy*edge+half,cz=iz*edge+half;
   const distance=Math.hypot(cx,cy,cz);
   const halfDiagonal=Math.sqrt(3)*half;
@@ -140,7 +139,7 @@ export class BoxelTerrain {
    if(surface<minSurface)minSurface=surface;
    if(surface>maxSurface)maxSurface=surface;
   }
-  // One 4 m boxel when the whole chunk is safely below or above the surface.
+  // One 4 span boxel when the whole chunk is safely below or above the surface.
   if(distance+halfDiagonal<=minSurface-CHUNK_MARGIN){
    this.occupancy.putBoxel(this.address(ix,iy,iz),this.body);
    return;
@@ -155,12 +154,12 @@ export class BoxelTerrain {
    this.fillCube(CHUNK_LEVEL-1,fx,fy,fz);
   }
  }
- // Fill the 4 m chunks around the player and vacate chunks that left the range.
+ // Fill the 4 span chunks around the player and vacate chunks that left the range.
  // Returns true when the occupancy changed.
  update(player){
   const px=player.x??player[0],py=player.y??player[1],pz=player.z??player[2];
-  const half=Math.max(1,Math.ceil(this.reachMetres/CHUNK_METRES));
-  const cx=Math.floor(px/CHUNK_METRES),cy=Math.floor(py/CHUNK_METRES),cz=Math.floor(pz/CHUNK_METRES);
+  const half=Math.max(1,Math.ceil(this.reachSpans/CHUNK_SPANS));
+  const cx=Math.floor(px/CHUNK_SPANS),cy=Math.floor(py/CHUNK_SPANS),cz=Math.floor(pz/CHUNK_SPANS);
   if(this._center&&this._center[0]===cx&&this._center[1]===cy&&this._center[2]===cz&&this._half===half)return false;
   this._center=[cx,cy,cz];this._half=half;
   const wanted=new Set();
@@ -185,18 +184,18 @@ export class BoxelTerrain {
   if(changed){this.version++;this._boxels=null;}
   return changed;
  }
- // Solid boxels in metres, with their level and aligned planck corner.
+ // Solid boxels in spans, with their level and aligned planck corner.
  boxels(){
   if(this._boxels)return this._boxels;
   this._boxels=this.occupancy.boxels().map(b=>({
    id:'boxel:'+b.level+':'+b.x+':'+b.y+':'+b.z,
    level:b.level,x:b.x,y:b.y,z:b.z,body:b.body,
-   min:[b.extent.min[0]/PLANCKS_PER_METRE,b.extent.min[1]/PLANCKS_PER_METRE,b.extent.min[2]/PLANCKS_PER_METRE],
-   max:[b.extent.max[0]/PLANCKS_PER_METRE,b.extent.max[1]/PLANCKS_PER_METRE,b.extent.max[2]/PLANCKS_PER_METRE]
+   min:[b.extent.min[0]/PLANCKS_PER_SPAN,b.extent.min[1]/PLANCKS_PER_SPAN,b.extent.min[2]/PLANCKS_PER_SPAN],
+   max:[b.extent.max[0]/PLANCKS_PER_SPAN,b.extent.max[1]/PLANCKS_PER_SPAN,b.extent.max[2]/PLANCKS_PER_SPAN]
   }));
   return this._boxels;
  }
- // Static collision boxes for the boxels that overlap this bounds (metres).
+ // Static collision boxes for the boxels that overlap this bounds (spans).
  query(bounds){
   const out=[];
   for(const b of this.boxels()){

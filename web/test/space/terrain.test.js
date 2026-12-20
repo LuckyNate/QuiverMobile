@@ -2,32 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {PLANCKS_PER_SPAN,SPAN_LEVEL} from '../../src/engine/space/units.js';
-import {CHUNK_LEVEL,CHUNK_METRES,FILL_LEVEL,PLANCKS_PER_METRE,BoxelTerrain} from '../../src/engine/space/terrain.js';
+import {CHUNK_LEVEL,CHUNK_SPANS,FILL_LEVEL,BoxelTerrain} from '../../src/engine/space/terrain.js';
 import {TerrainHeight} from '../../src/engine/world/terrain-height.js';
 import {PhysicsWorld} from '../../src/engine/physics/physics.js';
 
 const flat=base=>({radius:(direction,b)=>b});
 const surface={x:0,y:0,z:100};
 
-test('a terrain chunk is a level-12 boxel of 4 m and heightmap boxels are smaller',()=>{
+test('a terrain chunk is a level-12 boxel of 4 spans and heightmap boxels are smaller',()=>{
  assert.equal(CHUNK_LEVEL,12);
  assert.equal(CHUNK_LEVEL-SPAN_LEVEL,2);
- assert.equal(CHUNK_METRES,4);
+ assert.equal(CHUNK_SPANS,4);
  assert.equal(FILL_LEVEL,SPAN_LEVEL-1);
- assert.equal(PLANCKS_PER_METRE,PLANCKS_PER_SPAN);
+ assert.equal(SPAN_LEVEL,10);
  assert.equal(2**CHUNK_LEVEL,4096);
 });
 
 test('chunks around the player fill solid boxels from the terrain surface',()=>{
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:8});
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:8});
  assert.equal(terrain.update(surface),true);
  assert.equal(terrain.update(surface),false);
  const boxes=terrain.boxels();
  assert.ok(boxes.length>0);
  for(const b of boxes){
-  assert.equal(b.max[0]-b.min[0],2**b.level/PLANCKS_PER_METRE);
-  assert.equal(b.max[1]-b.min[1],2**b.level/PLANCKS_PER_METRE);
-  assert.equal(b.max[2]-b.min[2],2**b.level/PLANCKS_PER_METRE);
+  assert.equal(b.max[0]-b.min[0],2**b.level/PLANCKS_PER_SPAN);
+  assert.equal(b.max[1]-b.min[1],2**b.level/PLANCKS_PER_SPAN);
+  assert.equal(b.max[2]-b.min[2],2**b.level/PLANCKS_PER_SPAN);
   assert.ok(b.level>=FILL_LEVEL);
   assert.equal(Number.isInteger(b.x),true);
  }
@@ -40,8 +40,8 @@ test('chunks around the player fill solid boxels from the terrain surface',()=>{
  assert.equal(solid.every(entry=>entry.kind==='static'),true);
 });
 
-test('flat solid chunks merge into boxels larger than one 4 m chunk',()=>{
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:12});
+test('flat solid chunks merge into boxels larger than one 4 span chunk',()=>{
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:12});
  terrain.update(surface);
  const levels=new Set(terrain.boxels().map(b=>b.level));
  assert.equal(levels.has(CHUNK_LEVEL),true);
@@ -49,19 +49,19 @@ test('flat solid chunks merge into boxels larger than one 4 m chunk',()=>{
 });
 
 test('the highest full chunks are filled and boxels fill the heightmap above them',()=>{
- // A sloped surface: radius grows with z. Chunks below stay whole 4 m boxels;
+ // A sloped surface: radius grows with z. Chunks below stay whole 4 span boxels;
  // the chunk the surface crosses gets boxels from the solid layer to the surface.
  const height={radius:(direction,b)=>b+4*direction.z};
- const terrain=new BoxelTerrain({radius:100,height,reachMetres:12});
+ const terrain=new BoxelTerrain({radius:100,height,reachSpans:12});
  terrain.update({x:0,y:0,z:104});
  const boxes=terrain.boxels();
  const levels=new Set(boxes.map(b=>b.level));
  assert.equal(levels.has(FILL_LEVEL),true);
  assert.equal(levels.has(CHUNK_LEVEL),true);
  const detail=boxes.find(b=>b.level===FILL_LEVEL);
- assert.equal(detail.max[0]-detail.min[0],2**FILL_LEVEL/PLANCKS_PER_METRE);
- // Every point 1 m under the surface at the pole is solid, and nothing is solid
- // more than 1 m above it.
+ assert.equal(detail.max[0]-detail.min[0],2**FILL_LEVEL/PLANCKS_PER_SPAN);
+ // Every point 1 span under the surface at the pole is solid, and nothing is solid
+ // more than 1 span above it.
  const inside=(p)=>boxes.some(b=>p.z>b.min[2]&&p.z<b.max[2]&&
   p.x>b.min[0]&&p.x<b.max[0]&&p.y>b.min[1]&&p.y<b.max[1]);
  for(let z=96;z<=103;z++)assert.equal(inside({x:0.25,y:0.25,z:z+.5}),true,'solid at '+z);
@@ -70,7 +70,7 @@ test('the highest full chunks are filled and boxels fill the heightmap above the
 });
 
 test('the ground radius is the top of the solid boxels along the ray',()=>{
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:8});
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:8});
  terrain.update(surface);
  // Solid boxels end at the plane z = 100 over the pole.
  const top=terrain.groundRadius({x:0.5,y:0.5,z:100});
@@ -78,7 +78,7 @@ test('the ground radius is the top of the solid boxels along the ray',()=>{
 });
 
 test('spheres and capsules are clear only when they do not overlap solid boxels',()=>{
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:8});
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:8});
  terrain.update(surface);
  // Top face of the solid boxel is the plane z = 100.
  assert.equal(terrain.clearSphere({x:0,y:0,z:100.5},.3),true);
@@ -91,7 +91,7 @@ test('spheres and capsules are clear only when they do not overlap solid boxels'
 });
 
 test('chunks stream out as the player moves and rebuild the same when the player returns',()=>{
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:8});
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:8});
  terrain.update(surface);
  const first=terrain.boxels().map(b=>b.id).sort();
  const away={x:0,y:100,z:0};
@@ -106,7 +106,7 @@ test('chunks stream out as the player moves and rebuild the same when the player
 test('the real terrain seed fills heightmap boxels and larger merged boxels',()=>{
  const radius=256*Math.sqrt(10+2*Math.sqrt(5))/4;
  const height=new TerrainHeight('QuiverGL',radius);
- const terrain=new BoxelTerrain({radius,height,reachMetres:16});
+ const terrain=new BoxelTerrain({radius,height,reachSpans:16});
  const heightAt=height.radius({x:0,y:0,z:1},radius);
  terrain.update({x:0,y:0,z:heightAt});
  const boxes=terrain.boxels();
@@ -129,7 +129,7 @@ test('the real terrain seed fills heightmap boxels and larger merged boxels',()=
 
 test('Box3D holds a dynamic box on the static boxel boxes',async()=>{
  const physics=await new PhysicsWorld().init();
- const terrain=new BoxelTerrain({radius:100,height:flat(),reachMetres:8});
+ const terrain=new BoxelTerrain({radius:100,height:flat(),reachSpans:8});
  terrain.update(surface);
  physics.setPlanetGravity({x:0,y:0,z:103});
  physics.syncStatic(terrain,{min:[-5,-5,95],max:[5,5,105]},terrain);

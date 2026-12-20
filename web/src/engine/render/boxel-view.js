@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import {FILL_LEVEL,PLANCKS_PER_METRE} from '../space/terrain.js';
+import {FILL_LEVEL} from '../space/terrain.js';
+import {PLANCKS_PER_SPAN} from '../space/units.js';
 
 // Draws the terrain boxel occupancy the way the engine describes: every drawn
 // face is the exposed face of a boxel (the face touches vacant space), and
@@ -12,7 +13,7 @@ export function buildTerrainGeometry(boxes){
  if(!boxes.length)return new THREE.BufferGeometry();
  let cellLevel=FILL_LEVEL;
  for(const b of boxes)if(b.level<cellLevel)cellLevel=b.level;
- const cell=2**cellLevel/PLANCKS_PER_METRE;
+ const cell=2**cellLevel/PLANCKS_PER_SPAN;
  let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
  for(const b of boxes){
   if(b.min[0]<x0)x0=b.min[0];if(b.min[1]<y0)y0=b.min[1];if(b.min[2]<z0)z0=b.min[2];
