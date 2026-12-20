@@ -6,12 +6,12 @@
 // QuiverMobile measures the grid in spans; one span is 1024 plancks.
 
 import {Occupancy} from './occupancy.js';
-import {PLANCKS_PER_SPAN,SPAN_LEVEL,TOP_LEVEL} from './units.js';
+import {PLANCK_LEVEL,PLANCKS_PER_SPAN,SPAN_LEVEL,TOP_LEVEL} from './units.js';
 import {TERRAIN_AMPLITUDE_RATIO} from '../world/terrain-height.js';
 
 export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans
 export const CHUNK_SPANS=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 spans
-export const FILL_LEVEL=SPAN_LEVEL-1; // coarsest surface boxel: 0.5 span, then merge
+export const FILL_LEVEL=PLANCK_LEVEL; // finest surface boxel: 1 planck
 const CHUNK_PLANCKS=2**CHUNK_LEVEL;
 const CHUNK_MARGIN=2; // spans kept clear when one 4 span chunk test is used
 const CLEAR_TOLERANCE=.025; // spans of contact penetration allowed before blocked
@@ -35,21 +35,18 @@ function segmentBoxDistanceSquared(a,b,min,max){
 }
 
 export class BoxelTerrain {
- constructor({radius,height,reachSpans=16,body=1,fillLevel=FILL_LEVEL,resolution=16}={}){
+ constructor({radius,height,reachSpans=16,body=1}={}){
   if(!(radius>0))throw new RangeError('Invalid terrain radius');
   this.radius=radius;
   this.height=height;
   this.reachSpans=reachSpans;
   this.body=body;
-  this.fillLevel=fillLevel;
-  this.resolution=resolution;
   this.occupancy=new Occupancy({maxLevel:TOP_LEVEL});
   this.chunks=new Map(); // chunk key -> level-12 address in plancks
   this.version=0;
   this._boxels=null;
   this._center=null;
   this._half=null;
-  this._player=null;
  }
  key(ix,iy,iz){return ix+','+iy+','+iz;}
  address(ix,iy,iz){
@@ -94,24 +91,12 @@ export class BoxelTerrain {
   if(d<1e-9)return true;
   return d<=this.height.radius({x:px/d,y:py/d,z:pz/d},this.radius);
  }
- // Put heightmap boxels for the cube at this address. Cubes wholly below the
- // surface are one boxel; cubes the surface crosses split until the fill level.
+ // Put heightmap boxels for the cube at this address. Test the largest cube
+ // first: cubes wholly below the surface become one boxel; cubes the surface
+ // crosses split one level at a time, down to level 0 only where needed.
  fillCube(level,x,y,z){
-  // Surface boxels refine to one planck at the player and coarsen with
-  // distance. The occupancy and the drawn boxel faces use the same levels.
-  const edge=2**level;
-  const player=this._player;
-  let targetLevel=this.fillLevel;
-  if(player){
-   const cx=(x+edge/2)/PLANCKS_PER_SPAN-player.x;
-   const cy=(y+edge/2)/PLANCKS_PER_SPAN-player.y;
-   const cz=(z+edge/2)/PLANCKS_PER_SPAN-player.z;
-   const d=Math.hypot(cx,cy,cz);
-   const targetPl=Math.max(1,d*PLANCKS_PER_SPAN/this.resolution);
-   targetLevel=Math.max(0,Math.min(this.fillLevel,Math.floor(Math.log2(targetPl))));
-  }
-  if(level<=targetLevel){
-   if(this.solidAtCentre(level,x,y,z))this.occupancy.putBoxel({level,x,y,z},this.body);
+  if(level===0){
+   if(this.solidAtCentre(0,x,y,z))this.occupancy.putBoxel({level,x,y,z},this.body);
    return;
   }
   const side=this.classify(level,x,y,z);
@@ -176,7 +161,7 @@ export class BoxelTerrain {
   const half=Math.max(1,Math.ceil(this.reachSpans/CHUNK_SPANS));
   const cx=Math.floor(px/CHUNK_SPANS),cy=Math.floor(py/CHUNK_SPANS),cz=Math.floor(pz/CHUNK_SPANS);
   if(this._center&&this._center[0]===cx&&this._center[1]===cy&&this._center[2]===cz&&this._half===half)return false;
-  this._center=[cx,cy,cz];this._half=half;this._player={x:px,y:py,z:pz};
+  this._center=[cx,cy,cz];this._half=half;
   const wanted=new Set();
   let changed=false;
   for(let ix=cx-half;ix<=cx+half;ix++)
