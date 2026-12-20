@@ -57,7 +57,7 @@ test('the highest full chunks are filled and boxels fill the heightmap above the
  const boxes=terrain.boxels();
  const levels=new Set(boxes.map(b=>b.level));
  assert.equal(levels.has(FILL_LEVEL),true);
- assert.ok([...levels].some(level=>level>CHUNK_LEVEL));
+ assert.equal(levels.has(CHUNK_LEVEL),true);
  const detail=boxes.find(b=>b.level===FILL_LEVEL);
  assert.equal(detail.max[0]-detail.min[0],2**FILL_LEVEL/PLANCKS_PER_METRE);
  // Every point 1 m under the surface at the pole is solid, and nothing is solid
@@ -135,7 +135,6 @@ test('Box3D holds a dynamic box on the static boxel boxes',async()=>{
  physics.syncStatic(terrain,{min:[-5,-5,95],max:[5,5,105]},terrain);
  assert.ok(physics.staticBodies.size>0);
  const body=physics.world.createBody({type:'dynamic',position:{x:0,y:0,z:103}});
- const body2=body;
  body.createBox({halfExtents:{x:.3,y:.3,z:.3},density:1,friction:.5});
  for(let i=0;i<180;i++)physics.world.step(1/60,4);
  const p=body.getPosition();
