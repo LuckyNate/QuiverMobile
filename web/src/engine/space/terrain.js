@@ -11,7 +11,7 @@ import {TERRAIN_AMPLITUDE_RATIO} from '../world/terrain-height.js';
 
 export const CHUNK_LEVEL=SPAN_LEVEL+2; // 2^12 pl = 4096 pl = 4 spans
 export const CHUNK_SPANS=2**(CHUNK_LEVEL-SPAN_LEVEL); // 4 spans
-export const FILL_LEVEL=SPAN_LEVEL-1; // heightmap boxels reach 0.5 span, then merge
+export const FILL_LEVEL=SPAN_LEVEL-1; // coarsest surface boxel: 0.5 span, then merge
 const CHUNK_PLANCKS=2**CHUNK_LEVEL;
 const CHUNK_MARGIN=2; // spans kept clear when one 4 span chunk test is used
 const CLEAR_TOLERANCE=.025; // spans of contact penetration allowed before blocked
@@ -35,20 +35,21 @@ function segmentBoxDistanceSquared(a,b,min,max){
 }
 
 export class BoxelTerrain {
- constructor({radius,height,reachSpans=16,body=1,fillLevel=FILL_LEVEL}={}){
+ constructor({radius,height,reachSpans=16,body=1,fillLevel=FILL_LEVEL,resolution=16}={}){
   if(!(radius>0))throw new RangeError('Invalid terrain radius');
   this.radius=radius;
   this.height=height;
   this.reachSpans=reachSpans;
   this.body=body;
   this.fillLevel=fillLevel;
+  this.resolution=resolution;
   this.occupancy=new Occupancy({maxLevel:TOP_LEVEL});
   this.chunks=new Map(); // chunk key -> level-12 address in plancks
   this.version=0;
   this._boxels=null;
   this._center=null;
   this._half=null;
-  this.center=null; // player position of the current chunk set, in spans
+  this._player=null;
  }
  key(ix,iy,iz){return ix+','+iy+','+iz;}
  address(ix,iy,iz){
@@ -81,7 +82,7 @@ export class BoxelTerrain {
    if(surface<minSurface)minSurface=surface;
    if(surface>maxSurface)maxSurface=surface;
   }
-  if(rMax<=minSurface+.01)return 1; // under the surface to within 0.01 span
+  if(rMax<=minSurface)return 1;
   if(rMin>=maxSurface)return 0;
   return -1;
  }
@@ -96,10 +97,21 @@ export class BoxelTerrain {
  // Put heightmap boxels for the cube at this address. Cubes wholly below the
  // surface are one boxel; cubes the surface crosses split until the fill level.
  fillCube(level,x,y,z){
-  if(level<=this.fillLevel){
-   // Only put a boxel when the whole cube is under the heightmap, so no
-   // collision box sticks out above the drawn planck surface.
-   if(this.classify(level,x,y,z)===1)this.occupancy.putBoxel({level,x,y,z},this.body);
+  // Surface boxels refine to one planck at the player and coarsen with
+  // distance. The occupancy and the drawn boxel faces use the same levels.
+  const edge=2**level;
+  const player=this._player;
+  let targetLevel=this.fillLevel;
+  if(player){
+   const cx=(x+edge/2)/PLANCKS_PER_SPAN-player.x;
+   const cy=(y+edge/2)/PLANCKS_PER_SPAN-player.y;
+   const cz=(z+edge/2)/PLANCKS_PER_SPAN-player.z;
+   const d=Math.hypot(cx,cy,cz);
+   const targetPl=Math.max(1,d*PLANCKS_PER_SPAN/this.resolution);
+   targetLevel=Math.max(0,Math.min(this.fillLevel,Math.floor(Math.log2(targetPl))));
+  }
+  if(level<=targetLevel){
+   if(this.solidAtCentre(level,x,y,z))this.occupancy.putBoxel({level,x,y,z},this.body);
    return;
   }
   const side=this.classify(level,x,y,z);
@@ -164,7 +176,7 @@ export class BoxelTerrain {
   const half=Math.max(1,Math.ceil(this.reachSpans/CHUNK_SPANS));
   const cx=Math.floor(px/CHUNK_SPANS),cy=Math.floor(py/CHUNK_SPANS),cz=Math.floor(pz/CHUNK_SPANS);
   if(this._center&&this._center[0]===cx&&this._center[1]===cy&&this._center[2]===cz&&this._half===half)return false;
-  this._center=[cx,cy,cz];this._half=half;this.center=[px,py,pz];
+  this._center=[cx,cy,cz];this._half=half;this._player={x:px,y:py,z:pz};
   const wanted=new Set();
   let changed=false;
   for(let ix=cx-half;ix<=cx+half;ix++)
@@ -262,18 +274,13 @@ export class BoxelTerrain {
   }
   return true;
  }
- // Radial distance from the planet centre to the top of the terrain surface
- // along the ray through this point, on a planck boundary. Used by the
- // walking ground check so the player stands on the drawn planck surface.
+ // Radial distance from the planet centre to the top of the solid boxels along
+ // the ray through this point. Used by the walking ground check.
  groundRadius(p){
   const px=p.x??p[0],py=p.y??p[1],pz=p.z??p[2];
   const distance=Math.hypot(px,py,pz);
   if(distance<1e-9)return 0;
   const n=[px/distance,py/distance,pz/distance];
-  if(this.height){
-   const r=this.height.radius({x:n[0],y:n[1],z:n[2]},this.radius);
-   return Math.floor(r*PLANCKS_PER_SPAN)/PLANCKS_PER_SPAN;
-  }
   let best=0;
   for(const boxel of this.boxels()){
    let tmin=0,tmax=Infinity,hit=true;

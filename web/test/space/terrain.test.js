@@ -28,7 +28,7 @@ test('chunks around the player fill solid boxels from the terrain surface',()=>{
   assert.equal(b.max[0]-b.min[0],2**b.level/PLANCKS_PER_SPAN);
   assert.equal(b.max[1]-b.min[1],2**b.level/PLANCKS_PER_SPAN);
   assert.equal(b.max[2]-b.min[2],2**b.level/PLANCKS_PER_SPAN);
-  assert.ok(b.level>=FILL_LEVEL);
+  assert.ok(Number.isInteger(b.level)&&b.level>=0);
   assert.equal(Number.isInteger(b.x),true);
  }
  // Inside the solid planet.
