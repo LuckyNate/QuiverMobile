@@ -6,8 +6,7 @@ import {PLAYER_SPEED} from '../engine/world/world-config.js';
 // Composed onto Game.prototype; each method still uses the game as this.
 export const gameRuntime={
  applyRenderLayers(){
-  this.terrain.setRenderEnabled(false);
-  this.boxelView.setVisible(this.renderLayers.terrain);
+  this.terrain.setRenderEnabled(this.renderLayers.terrain);
   this.water.mesh.visible=this.renderLayers.water;
   this.harvesting.renderEnabled=this.renderLayers.trees;
   this.harvesting.root.visible=this.renderLayers.trees;
@@ -87,14 +86,14 @@ export const gameRuntime={
   if(this.started)return;
   const terrain=this.terrain;
   const failed=this.status.failures();
-  const boxelCount=this.solidity?.boxels?this.solidity.boxels().length:0;
-  const terrainReady=Boolean(terrain&&boxelCount>0);
+  const terrainReady=Boolean(terrain&&terrain.requested.size&&terrain.pending.length===0&&!terrain.staging&&
+   [...terrain.requested].every(key=>terrain.cache.has(key)));
   const ready=Boolean(this.renderer&&this.simulationReady&&this.physics&&this.playerCollider&&terrainReady&&
    this.status.state('GLB player')==='READY'&&this.status.state('first frame')==='READY'&&!failed.length);
   const lines=[
    'Renderer: '+(this.renderer?'ready':'waiting'),
    'World and water: '+(terrain?'ready':'waiting'),
-   'Terrain boxels: '+(terrainReady?'ready ('+boxelCount+' solid)':'waiting'),
+   'Terrain LOD: '+(terrainReady?'ready':terrain?'building '+terrain.pending.length+' meshes':'waiting'),
    'Player and physics: '+(this.simulationReady&&this.physics&&this.playerCollider?'ready':'initializing'),
    'Scenery: '+(this.harvesting?'ready':'waiting'),
    'Avatar: '+(this.status.state('GLB player')==='READY'?'ready':'loading'),
@@ -154,8 +153,7 @@ export const gameRuntime={
    // The immutable planet is queryable immediately. Player motion never rebuilds it.
    if(this.octree){
     try{
-     const boxelChanged=this.solidity.update(this.player);
-     if(boxelChanged&&this.boxelView)this.boxelView.update(this.solidity);
+     this.solidity.update(this.player);
      if(!this.simulationReady&&!this.physicsLoading)void this.initializePhysics();
      const up=this.player.clone().normalize();
      if(this.simulationReady&&this.physics){
@@ -196,6 +194,10 @@ export const gameRuntime={
        }
       }
      }
+     // Terrain detail follows the capsule, independent of camera and zoom.
+     const terrainStart=performance.now();
+     this.terrain.update(this.player,false,undefined,this.camera.far);
+     this.profiler.mark('lod',terrainStart);
     }catch(error){this.status.report('Box3D','FAILED',error.message);this.physics=null;}
    }
    if(this.renderer){
