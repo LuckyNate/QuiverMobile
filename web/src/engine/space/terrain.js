@@ -48,6 +48,7 @@ export class BoxelTerrain {
   this._boxels=null;
   this._center=null;
   this._half=null;
+  this.center=null; // player position of the current chunk set, in spans
  }
  key(ix,iy,iz){return ix+','+iy+','+iz;}
  address(ix,iy,iz){
@@ -80,7 +81,7 @@ export class BoxelTerrain {
    if(surface<minSurface)minSurface=surface;
    if(surface>maxSurface)maxSurface=surface;
   }
-  if(rMax<=minSurface)return 1;
+  if(rMax<=minSurface+.01)return 1; // under the surface to within 0.01 span
   if(rMin>=maxSurface)return 0;
   return -1;
  }
@@ -96,7 +97,9 @@ export class BoxelTerrain {
  // surface are one boxel; cubes the surface crosses split until the fill level.
  fillCube(level,x,y,z){
   if(level<=this.fillLevel){
-   if(this.solidAtCentre(level,x,y,z))this.occupancy.putBoxel({level,x,y,z},this.body);
+   // Only put a boxel when the whole cube is under the heightmap, so no
+   // collision box sticks out above the drawn planck surface.
+   if(this.classify(level,x,y,z)===1)this.occupancy.putBoxel({level,x,y,z},this.body);
    return;
   }
   const side=this.classify(level,x,y,z);
@@ -161,7 +164,7 @@ export class BoxelTerrain {
   const half=Math.max(1,Math.ceil(this.reachSpans/CHUNK_SPANS));
   const cx=Math.floor(px/CHUNK_SPANS),cy=Math.floor(py/CHUNK_SPANS),cz=Math.floor(pz/CHUNK_SPANS);
   if(this._center&&this._center[0]===cx&&this._center[1]===cy&&this._center[2]===cz&&this._half===half)return false;
-  this._center=[cx,cy,cz];this._half=half;
+  this._center=[cx,cy,cz];this._half=half;this.center=[px,py,pz];
   const wanted=new Set();
   let changed=false;
   for(let ix=cx-half;ix<=cx+half;ix++)
@@ -259,13 +262,18 @@ export class BoxelTerrain {
   }
   return true;
  }
- // Radial distance from the planet centre to the top of the solid boxels along
- // the ray through this point. Used by the walking ground check.
+ // Radial distance from the planet centre to the top of the terrain surface
+ // along the ray through this point, on a planck boundary. Used by the
+ // walking ground check so the player stands on the drawn planck surface.
  groundRadius(p){
   const px=p.x??p[0],py=p.y??p[1],pz=p.z??p[2];
   const distance=Math.hypot(px,py,pz);
   if(distance<1e-9)return 0;
   const n=[px/distance,py/distance,pz/distance];
+  if(this.height){
+   const r=this.height.radius({x:n[0],y:n[1],z:n[2]},this.radius);
+   return Math.floor(r*PLANCKS_PER_SPAN)/PLANCKS_PER_SPAN;
+  }
   let best=0;
   for(const boxel of this.boxels()){
    let tmin=0,tmax=Infinity,hit=true;

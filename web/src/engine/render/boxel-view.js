@@ -1,117 +1,71 @@
 import * as THREE from 'three';
-import {FILL_LEVEL} from '../space/terrain.js';
 import {PLANCKS_PER_SPAN} from '../space/units.js';
 
-// Draws the terrain boxel occupancy the way the engine describes: every drawn
-// face is the exposed face of a boxel (the face touches vacant space), and
-// coplanar faces of the same material merge into one planar quad. All terrain
-// boxels belong to the one terrain body, so they share its material.
+// Draws the exposed surface of the terrain plancks around the player.
+// A planck is occupied when it lies under the terrain heightmap surface.
+// Surface heights are whole plancks, so nothing is finer than a planck.
+// The surface is a heightfield over a tangent frame at the player: cells are
+// smallest next to the player (1/128 span = 8 plancks) and grow with distance,
+// so no terraces from a coarse cube size show. All terrain plancks hold the one
+// terrain body, so the whole surface shares one material.
 const TERRAIN_COLOR=0x71934b;
-const AXIS_U=[1,2,0], AXIS_V=[2,0,1];
+const EXTENT=16; // spans drawn around the player
+const FINEST=128; // grid cells per span at the finest level (1/128 span = 8 pl)
+const COARSEST=.5; // spans; largest drawn cell
+const GROWTH=24; // a cell is at most 1/GROWTH of its distance from the player
 
-export function buildTerrainGeometry(boxes){
- if(!boxes.length)return new THREE.BufferGeometry();
- let cellLevel=FILL_LEVEL;
- for(const b of boxes)if(b.level<cellLevel)cellLevel=b.level;
- const cell=2**cellLevel/PLANCKS_PER_SPAN;
- let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
- for(const b of boxes){
-  if(b.min[0]<x0)x0=b.min[0];if(b.min[1]<y0)y0=b.min[1];if(b.min[2]<z0)z0=b.min[2];
-  if(b.max[0]>x1)x1=b.max[0];if(b.max[1]>y1)y1=b.max[1];if(b.max[2]>z1)z1=b.max[2];
- }
- const ix0=Math.round(x0/cell),iy0=Math.round(y0/cell),iz0=Math.round(z0/cell);
- const nx=Math.round(x1/cell)-ix0,ny=Math.round(y1/cell)-iy0,nz=Math.round(z1/cell)-iz0;
- const solid=new Uint8Array(nx*ny*nz);
- for(const b of boxes){
-  const bx0=Math.round(b.min[0]/cell)-ix0,by0=Math.round(b.min[1]/cell)-iy0,bz0=Math.round(b.min[2]/cell)-iz0;
-  const bx1=Math.round(b.max[0]/cell)-ix0,by1=Math.round(b.max[1]/cell)-iy0,bz1=Math.round(b.max[2]/cell)-iz0;
-  for(let z=bz0;z<bz1;z++)for(let y=by0;y<by1;y++){
-   const row=(z*ny+y)*nx;
-   for(let x=bx0;x<bx1;x++)solid[row+x]=1;
-  }
- }
- const dims=[nx,ny,nz];
- const origin=[ix0*cell,iy0*cell,iz0*cell];
- const positions=[],normals=[],indices=[];
- for(let axis=0;axis<3;axis++){
-  const u=AXIS_U[axis],v=AXIS_V[axis];
-  const du=dims[u],dv=dims[v],da=dims[axis];
-  const mask=new Uint8Array(du*dv);
-  const c=[0,0,0];
-  for(let s=0;s<da;s++){
-   mask.fill(0);
-   const n=s+1;
-   for(let jv=0;jv<dv;jv++)for(let ju=0;ju<du;ju++){
-    c[axis]=s;c[u]=ju;c[v]=jv;
-    if(!solid[(c[2]*ny+c[1])*nx+c[0]])continue;
-    let exposed=true;
-    if(n<da){c[axis]=n;exposed=!solid[(c[2]*ny+c[1])*nx+c[0]];}
-    if(exposed)mask[jv*du+ju]=1;
-   }
-   for(let jv=0;jv<dv;jv++)for(let ju=0;ju<du;ju++){
-    if(!mask[jv*du+ju])continue;
-    let w=1;
-    while(ju+w<du&&mask[jv*du+ju+w])w++;
-    let h=1;
-    extend: while(jv+h<dv){
-     for(let k=0;k<w;k++)if(!mask[(jv+h)*du+ju+k])break extend;
-     h++;
-    }
-    for(let hh=0;hh<h;hh++)for(let k=0;k<w;k++)mask[(jv+hh)*du+ju+k]=0;
-    emitQuad(positions,normals,indices,axis,u,v,s+1,ju,ju+w,jv,jv+h,cell,origin,1);
-   }
-  }
-  // Low-side faces (normal -axis): expose solid cells whose -axis neighbour is vacant.
-  for(let s=0;s<da;s++){
-   mask.fill(0);
-   const n=s-1;
-   for(let jv=0;jv<dv;jv++)for(let ju=0;ju<du;ju++){
-    c[axis]=s;c[u]=ju;c[v]=jv;
-    if(!solid[(c[2]*ny+c[1])*nx+c[0]])continue;
-    let exposed=true;
-    if(n>=0){c[axis]=n;exposed=!solid[(c[2]*ny+c[1])*nx+c[0]];}
-    if(exposed)mask[jv*du+ju]=1;
-   }
-   for(let jv=0;jv<dv;jv++)for(let ju=0;ju<du;ju++){
-    if(!mask[jv*du+ju])continue;
-    let w=1;
-    while(ju+w<du&&mask[jv*du+ju+w])w++;
-    let h=1;
-    extend: while(jv+h<dv){
-     for(let k=0;k<w;k++)if(!mask[(jv+h)*du+ju+k])break extend;
-     h++;
-    }
-    for(let hh=0;hh<h;hh++)for(let k=0;k<w;k++)mask[(jv+hh)*du+ju+k]=0;
-    emitQuad(positions,normals,indices,axis,u,v,s,ju,ju+w,jv,jv+h,cell,origin,-1);
-   }
-  }
- }
- const g=new THREE.BufferGeometry();
- g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
- g.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
- g.setIndex(indices);
- g.computeBoundingSphere();
- return g;
-}
-
-function emitQuad(positions,normals,indices,axis,u,v,plane,ju0,ju1,jv0,jv1,cell,origin,sign){
- const p=[0,0,0],a=origin.slice();
- a[axis]=origin[axis]+plane*cell;
- const corner=(uu,vv)=>{
-  const out=[0,0,0];
-  out[axis]=a[axis];
-  out[u]=origin[u]+uu*cell;
-  out[v]=origin[v]+vv*cell;
-  return out;
+export function buildTerrainGeometry({height,radius,center,extent=EXTENT}={}){
+ const geometry=new THREE.BufferGeometry();
+ if(!height||!radius||!center)return geometry;
+ const cx=center.x??center[0],cy=center.y??center[1],cz=center.z??center[2];
+ const length=Math.hypot(cx,cy,cz);
+ if(length<1e-9)return geometry;
+ const up={x:cx/length,y:cy/length,z:cz/length};
+ const ref=Math.abs(up.z)<.9?{x:0,y:0,z:1}:{x:0,y:1,z:0};
+ const cross=(a,b)=>({x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x});
+ const axisA=cross(up,ref),al=Math.hypot(axisA.x,axisA.y,axisA.z);
+ const east={x:axisA.x/al,y:axisA.y/al,z:axisA.z/al},north=cross(up,east);
+ const g=1/FINEST,N=Math.round(extent*FINEST);
+ const side=2*N+1;
+ const vertexOf=new Map();
+ const positions=[];
+ const plancks=PLANCKS_PER_SPAN;
+ const vertexAt=(ix,iy)=>{
+  const key=ix*side+iy;
+  if(vertexOf.has(key))return vertexOf.get(key);
+  const u=(ix-N)*g,v=(iy-N)*g;
+  let dx=up.x*radius+east.x*u+north.x*v;
+  let dy=up.y*radius+east.y*u+north.y*v;
+  let dz=up.z*radius+east.z*u+north.z*v;
+  const d=Math.hypot(dx,dy,dz);
+  dx/=d;dy/=d;dz/=d;
+  // The surface sits on a planck boundary: no detail finer than one planck.
+  const top=Math.floor(height.radius({x:dx,y:dy,z:dz},radius)*plancks)/plancks;
+  const index=positions.length/3;
+  positions.push(dx*top,dy*top,dz*top);
+  vertexOf.set(key,index);
+  return index;
  };
- const verts=sign>0
-  ?[corner(ju0,jv0),corner(ju1,jv0),corner(ju1,jv1),corner(ju0,jv1)]
-  :[corner(ju0,jv0),corner(ju0,jv1),corner(ju1,jv1),corner(ju1,jv0)];
- const base=positions.length/3;
- for(const q of verts)positions.push(q[0],q[1],q[2]);
- p[axis]=sign;
- for(let i=0;i<4;i++)normals.push(p[0],p[1],p[2]);
- indices.push(base,base+1,base+2,base,base+2,base+3);
+ const indices=[];
+ const target=distance=>Math.min(COARSEST,Math.max(g,distance/GROWTH));
+ const emit=(ix,iy,size)=>{
+  const u=(ix+size/2-N)*g,v=(iy+size/2-N)*g;
+  const distance=Math.hypot(u,v);
+  if(size>1&&size*g>target(distance)){
+   const half=size/2;
+   emit(ix,iy,half);emit(ix+half,iy,half);emit(ix,iy+half,half);emit(ix+half,iy+half,half);
+   return;
+  }
+  const a=vertexAt(ix,iy),b=vertexAt(ix+size,iy),c=vertexAt(ix+size,iy+size),d=vertexAt(ix,iy+size);
+  indices.push(a,b,c,a,c,d);
+ };
+ const root=Math.round(COARSEST*FINEST);
+ for(let iy=0;iy<2*N;iy+=root)for(let ix=0;ix<2*N;ix+=root)emit(ix,iy,root);
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+ geometry.setIndex(indices);
+ geometry.computeVertexNormals();
+ geometry.computeBoundingSphere();
+ return geometry;
 }
 
 export class BoxelView {
@@ -125,9 +79,9 @@ export class BoxelView {
  }
  update(terrain){
   this.clear();
-  const boxes=terrain?.boxels?terrain.boxels():[];
-  if(!boxes.length)return;
-  const geometry=buildTerrainGeometry(boxes);
+  if(!terrain?.height||!terrain?.center)return;
+  const geometry=buildTerrainGeometry({height:terrain.height,radius:terrain.radius,center:terrain.center});
+  if(!geometry.getAttribute('position'))return;
   const mesh=new THREE.Mesh(geometry,this.material);
   mesh.frustumCulled=false;
   this.mesh=mesh;

@@ -112,11 +112,6 @@ export class PhysicsWorld {
   const magnitude=Math.hypot(tangent.x,tangent.y,tangent.z);
   const radial=velocity.x*up.x+velocity.y*up.y+velocity.z*up.z;
   const kick=body.knockback?body.knockback.remaining/.18:0;
-  if(magnitude<.001){
-   body.setLinearVelocity({x:up.x*radial+(knock?.x||0)*kick,
-    y:up.y*radial+(knock?.y||0)*kick,z:up.z*radial+(knock?.z||0)*kick});
-   return;
-  }
   const dir={x:tangent.x/magnitude,y:tangent.y/magnitude,z:tangent.z/magnitude};
   const groundAt=q=>{
    if(typeof body.solidity.groundRadius==='function')return body.solidity.groundRadius(q);
@@ -126,10 +121,17 @@ export class PhysicsWorld {
   };
   const currentGround=groundAt(p);
   const foot=Math.hypot(p.x,p.y,p.z)-(body.size.halfHeight+body.size.radius);
-  // Boxel terrain is stepped: the capsule can rest on a 1 m boxel edge while the
-  // centre ray reads the ground below it. Keep the walker grounded across that
-  // band and climb boxel steps with the steep-ground branch.
-  const grounded=foot-currentGround<.75&&foot-currentGround>-.3;
+  // Collision boxels sit under the drawn planck surface, so keep the walker
+  // grounded across the whole gap down to the boxel layer.
+  const grounded=foot-currentGround<.75&&foot-currentGround>-1.5;
+  if(magnitude<.001){
+   // Hold the feet on the planck surface. Collision boxes lie under the drawn
+   // surface, so a small radial velocity keeps the walker on the surface.
+   const hold=grounded?Math.max(-2,Math.min(2,(currentGround-foot)*8)):radial;
+   body.setLinearVelocity({x:up.x*hold+(knock?.x||0)*kick,
+    y:up.y*hold+(knock?.y||0)*kick,z:up.z*hold+(knock?.z||0)*kick});
+   return;
+  }
   // Sixteen one-meter samples in a tangent-plane ring, recomputed each frame.
   // The ring spans every walking direction, not just forward.
   const ref=Math.abs(up.z)<.9?{x:0,y:0,z:1}:{x:0,y:1,z:0};
@@ -159,7 +161,8 @@ export class PhysicsWorld {
   // so a step down never becomes a teleport. Past that it is a ledge: gravity
   // takes the fall and horizontal control stays with the player.
   const follow=grounded&&(walkable||climbing||(descending&&slope>-3));
-  const vertical=follow?(climbing?Math.max(slope,.6)*horizontal+.6:Math.max(-2,slope)*horizontal):radial;
+  const vertical=follow?(climbing?Math.max(slope,.6)*horizontal+.6:Math.max(-2,slope)*horizontal)+
+   Math.max(-1.5,Math.min(1.5,(currentGround-foot)*6)):radial;
   body.setLinearVelocity({
    x:dir.x*horizontal+up.x*vertical+(knock?.x||0)*kick,
    y:dir.y*horizontal+up.y*vertical+(knock?.y||0)*kick,
