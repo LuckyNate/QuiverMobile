@@ -11,6 +11,10 @@ export const PLANCK_LEVEL=0;
 export const SPAN_LEVEL=10; // 2^10 pl = 1024 pl = 1 span
 export const KILOSPAN_LEVEL=20; // 2^20 pl = 1024 span = 1 kilospan
 
+// 36 levels: level 0 (planck) through level 35 (top cube).
+export const LEVEL_COUNT=36;
+export const TOP_LEVEL=LEVEL_COUNT-1;
+
 export function planckToSpan(pl){return pl/PLANCKS_PER_SPAN;}
 export function spanToPlanck(sp){return sp*PLANCKS_PER_SPAN;}
 export function spanToKilospan(sp){return sp/SPANS_PER_KILOSPAN;}

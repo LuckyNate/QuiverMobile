@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
  PLANCKS_PER_SPAN,SPANS_PER_KILOSPAN,PLANCKS_PER_KILOSPAN,
- SPAN_LEVEL,KILOSPAN_LEVEL,
+ SPAN_LEVEL,KILOSPAN_LEVEL,LEVEL_COUNT,TOP_LEVEL,
  planckToSpan,spanToPlanck,spanToKilospan,kilospanToSpan
 } from '../../src/engine/space/units.js';
 import {
@@ -12,6 +12,7 @@ import {
 import {Occupancy,VACANT} from '../../src/engine/space/occupancy.js';
 
 const span=(x=0,y=0,z=0)=>({level:SPAN_LEVEL,x,y,z});
+const kilospan=(x=0,y=0,z=0)=>({level:KILOSPAN_LEVEL,x,y,z});
 
 test('1024 planck is one span and 1024 span is one kilospan',()=>{
  assert.equal(PLANCKS_PER_SPAN,1024);
@@ -25,11 +26,14 @@ test('1024 planck is one span and 1024 span is one kilospan',()=>{
  assert.equal(boxelEdge(KILOSPAN_LEVEL),PLANCKS_PER_KILOSPAN);
 });
 
-test('boxel edge doubles each level from a planck to a span',()=>{
+test('the partition has 36 levels from a planck to the top cube',()=>{
+ assert.equal(LEVEL_COUNT,36);
+ assert.equal(TOP_LEVEL,35);
  assert.equal(boxelEdge(0),1);
- for(let level=1;level<=SPAN_LEVEL;level++)
+ for(let level=1;level<=TOP_LEVEL;level++)
   assert.equal(boxelEdge(level),boxelEdge(level-1)*2);
  assert.equal(boxelEdge(SPAN_LEVEL),1024);
+ assert.equal(boxelEdge(TOP_LEVEL),2**35);
 });
 
 test('addresses align down to their level, including negative corners',()=>{
@@ -72,6 +76,19 @@ test('a span boxel occupies every planck in it and reports address and extent',(
  }]);
 });
 
+test('a kilospan boxel is one cube of 1024 spans on an edge',()=>{
+ const occ=new Occupancy();
+ occ.putBoxel(kilospan(),8);
+ assert.equal(occ.getPlanck(0,0,0),8);
+ assert.equal(occ.getPlanck(1048575,500,7),8);
+ assert.equal(occ.getPlanck(1048576,0,0),VACANT);
+ assert.equal(occ.boxelCount(),1);
+ assert.deepEqual(occ.boxels(),[{
+  level:KILOSPAN_LEVEL,x:0,y:0,z:0,body:8,
+  extent:{min:[0,0,0],max:[1048576,1048576,1048576]}
+ }]);
+});
+
 test('unaligned addresses align down to the boxel that contains them',()=>{
  const occ=new Occupancy();
  occ.putBoxel({level:SPAN_LEVEL,x:500,y:-300,z:1700},6);
@@ -88,19 +105,52 @@ test('eight sibling boxels of one body merge into their parent and cascade to a 
  assert.equal(occ.getPlanck(512,512,512),7);
 });
 
-test('different bodies do not merge and merging stops at level ten',()=>{
+test('different bodies do not merge',()=>{
  const occ=new Occupancy();
- const whole=span();
+ const whole=kilospan();
  for(let i=0;i<8;i++)occ.putBoxel(boxelChild(whole,i),i+1);
  assert.equal(occ.boxelCount(),8);
-
- const same=new Occupancy();
- const above={level:SPAN_LEVEL+1,x:0,y:0,z:0};
- for(let i=0;i<8;i++)same.putBoxel(boxelChild(above,i),4);
- assert.equal(same.boxelCount(),8); // eight spans stay eight spans
 });
 
-test('a finer body splits the coarser entry instead of erasing it',()=>{
+test('eight top-level children of one body merge into the top cube',()=>{
+ const occ=new Occupancy();
+ const top={level:TOP_LEVEL,x:0,y:0,z:0};
+ for(let i=0;i<8;i++)occ.putBoxel(boxelChild(top,i),4);
+ assert.equal(occ.boxelCount(),1);
+ const only=occ.boxels()[0];
+ assert.equal(only.level,TOP_LEVEL);
+ assert.deepEqual(only.extent,{min:[0,0,0],max:[2**35,2**35,2**35]});
+ assert.equal(occ.getPlanck(2**35-1,123,456),4);
+});
+
+test('a top-level cube splits dawn to a single planck and merges back',()=>{
+ const occ=new Occupancy();
+ occ.putBoxel(kilospan(),1);
+ assert.equal(occ.getPlanck(0,0,0),1);
+ assert.equal(occ.boxelCount(),1);
+
+ const px=2**34+123,py=2**34-5,pz=7;
+ occ.putBoxel({level:TOP_LEVEL,x:0,y:0,z:0},6);
+ assert.equal(occ.getPlanck(0,0,0),6);
+ assert.equal(occ.getPlanck(2**35-1,2**35-1,2**35-1),6);
+ assert.equal(occ.getPlanck(2**35,0,0),VACANT);
+ assert.equal(occ.getPlanck(px,py,pz),6);
+
+ occ.putBoxel({level:0,x:px,y:py,z:pz},2);
+ assert.equal(occ.getPlanck(px,py,pz),2);
+ assert.equal(occ.getPlanck(px+1,py,pz),6);
+ assert.equal(occ.getPlanck(px-1,py,pz),6);
+ assert.ok(occ.boxelCount()>1);
+
+ occ.putBoxel({level:0,x:px,y:py,z:pz},6);
+ assert.equal(occ.boxelCount(),1);
+ const only=occ.boxels()[0];
+ assert.equal(only.level,TOP_LEVEL);
+ assert.equal(only.body,6);
+ assert.equal(occ.getPlanck(px,py,pz),6);
+});
+
+test('a finer body splits the coarser leaf instead of erasing it',()=>{
  const occ=new Occupancy();
  occ.putBoxel(span(),1);
  occ.putBoxel({level:0,x:3,y:4,z:5},2);
@@ -135,10 +185,19 @@ test('vacating part of a coarser boxel splits it and keeps the rest occupied',()
  assert.equal(occ.getPlanck(1,2,3),VACANT);
 });
 
-test('levels beyond the first ten and bad addresses are rejected',()=>{
+test('vacating a whole top-level cube removes it from the hash',()=>{
  const occ=new Occupancy();
- assert.throws(()=>occ.putBoxel({level:SPAN_LEVEL+1,x:0,y:0,z:0},1),RangeError);
+ occ.putBoxel({level:TOP_LEVEL,x:0,y:0,z:0},3);
+ occ.vacateBoxel({level:TOP_LEVEL,x:0,y:0,z:0});
+ assert.equal(occ.boxelCount(),0);
+ assert.equal(occ.getPlanck(0,0,0),VACANT);
+});
+
+test('levels beyond the 36-layer tree and bad addresses are rejected',()=>{
+ const occ=new Occupancy();
+ assert.throws(()=>occ.putBoxel({level:TOP_LEVEL+1,x:0,y:0,z:0},1),RangeError);
  assert.throws(()=>occ.putBoxel({level:-1,x:0,y:0,z:0},1),RangeError);
  assert.throws(()=>occ.putBoxel({level:0,x:.5,y:0,z:0},1),TypeError);
- assert.throws(()=>occ.vacateBoxel({level:SPAN_LEVEL+1,x:0,y:0,z:0}),RangeError);
+ assert.throws(()=>occ.vacateBoxel({level:TOP_LEVEL+1,x:0,y:0,z:0}),RangeError);
+ assert.throws(()=>new Occupancy({maxLevel:TOP_LEVEL+1}),RangeError);
 });
