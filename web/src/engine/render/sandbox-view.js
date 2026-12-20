@@ -1,6 +1,6 @@
 import * as T from 'three';
 import {PER_METER} from '../space/mixel.js';
-import {SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest} from '../space/sandbox.js';
+import {SIZE,TILE_X,TILE_Z,elevation,tileId,nearest} from '../space/sandbox.js';
 
 const palette=`
 vec3 ground(float h){
@@ -12,7 +12,7 @@ vec3 ground(float h){
 `;
 export class SandboxView {
  constructor(canvas){
-  this.renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
+  this.renderer=new T.WebGLRenderer({canvas,antialias:true,stencil:true,powerPreference:'high-performance'});
   this.renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
   this.camera=new T.PerspectiveCamera(68,1,.035,420);
   this.scene=new T.Scene();
@@ -40,7 +40,10 @@ export class SandboxView {
   this.grid={value:0};
   this.mode={value:0};
   this.unit=new T.BoxGeometry();
-  this.material=new T.MeshLambertMaterial();
+  // Mark only samples actually covered by surviving MIXEL fragments.
+  this.material=new T.MeshLambertMaterial({
+   stencilWrite:true,stencilRef:1,stencilZPass:T.ReplaceStencilOp
+  });
   this.material.onBeforeCompile=p=>{
    p.uniforms.showGrid=this.grid;p.uniforms.showVolume=this.mode;
    p.vertexShader='varying vec3 wp; varying float face; varying float volume;\n'+p.vertexShader.replace('#include <begin_vertex>',`
@@ -51,6 +54,10 @@ export class SandboxView {
    `);
    p.fragmentShader=palette+'varying vec3 wp;varying float face;varying float volume;uniform float showGrid;uniform float showVolume;\n'+p.fragmentShader.replace('#include <color_fragment>',`
     #include <color_fragment>
+    // Stable screen-space interleaved gradient noise across one chunk.
+    float fade=smoothstep(12.,16.,length(wp.xz-cameraPosition.xz));
+    float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
+    if(threshold<fade)discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
     vec2 tile=floor(mod(wp.xz,256.)*2.);
     float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
@@ -69,27 +76,24 @@ export class SandboxView {
  }
  buildDistanceField(){
   // Periodic one-metre visual samples fill the horizon and cover pending jobs.
-  // The nearest exact region replaces its whole footprint in a single frame.
   const n=SIZE,heights=new Float32Array(n*n);
   for(let z=0;z<n;z++)for(let x=0;x<n;x++)heights[x+z*n]=elevation(x*PER_METER,z*PER_METER)/PER_METER;
   const field=new T.DataTexture(heights,n,n,T.RedFormat,T.FloatType);
   field.wrapS=field.wrapT=T.RepeatWrapping;field.needsUpdate=true;
-  const mask=new T.DataTexture(new Uint8Array(SIDE*SIDE/2),SIDE/2,SIDE,T.RedFormat);
-  mask.needsUpdate=true;this.mask=mask;
   const geo=new T.PlaneGeometry(384,384,192,192);
   geo.rotateX(-Math.PI/2);
   const mat=new T.ShaderMaterial({
-   uniforms:{field:{value:field},mask:{value:mask},haze:{value:this.scene.fog.color},range:{value:116}},
+   // Use the actual coverage so different surface heights cannot leave gaps.
+   stencilWrite:true,stencilFunc:T.EqualStencilFunc,stencilRef:0,
+   uniforms:{field:{value:field},haze:{value:this.scene.fog.color},range:{value:116}},
    vertexShader:`uniform sampler2D field;varying vec3 w;
     void main(){
      w=position+vec3(floor(cameraPosition.x/2.)*2.,0.,floor(cameraPosition.z/2.)*2.);
      w.y=texture2D(field,(w.xz+.5)/256.).r;
      gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);
     }`,
-   fragmentShader:palette+`uniform sampler2D mask;uniform vec3 haze;uniform float range;varying vec3 w;
+   fragmentShader:palette+`uniform vec3 haze;uniform float range;varying vec3 w;
     void main(){
-     vec2 delta=abs(cameraPosition.xz-w.xz);
-     if(max(delta.x,delta.y)<100.&&texture2D(mask,fract(w.xz/256.)).r>.5)discard;
      vec3 normal=normalize(cross(dFdx(w),dFdy(w)));
      float light=.55+.59*max(0.,dot(normal,normalize(vec3(-7.,11.,3.))));
      float fog=smoothstep(range*.21,range,length(w-cameraPosition));
@@ -97,7 +101,8 @@ export class SandboxView {
      #include <colorspace_fragment>
     }`
   });
-  this.far=new T.Mesh(geo,mat);this.far.frustumCulled=false;this.scene.add(this.far);
+  this.far=new T.Mesh(geo,mat);this.far.renderOrder=1;
+  this.far.frustumCulled=false;this.scene.add(this.far);
  }
  install(tile){
   const id=tileId(tile.i,tile.k);
@@ -113,12 +118,10 @@ export class SandboxView {
   }
   this.scene.add(mesh);
   this.batches.set(id,{tile,mesh});
-  this.mask.image.data[id]=255;this.mask.needsUpdate=true;
  }
  remove(id){
   const {mesh}=this.batches.get(id);
   this.scene.remove(mesh);mesh.dispose();this.batches.delete(id);
-  this.mask.image.data[id]=0;this.mask.needsUpdate=true;
  }
  render(position,yaw,pitch){
   const c=this.camera;
