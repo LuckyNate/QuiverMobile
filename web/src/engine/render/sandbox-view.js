@@ -1,6 +1,8 @@
 import * as T from 'three';
 import {PER_METER} from '../space/mixel.js';
-import {SIZE,TILE_X,TILE_Z,elevation,tileId,nearest} from '../space/sandbox.js';
+import {SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
+
+const HAZE=160, RANGE=256, PATCH=64, STEP=2;
 
 const palette=`
 vec3 ground(float h){
@@ -14,10 +16,10 @@ export class SandboxView {
  constructor(canvas){
   this.renderer=new T.WebGLRenderer({canvas,antialias:true,stencil:true,powerPreference:'high-performance'});
   this.renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
-  this.camera=new T.PerspectiveCamera(68,1,.035,420);
+  this.camera=new T.PerspectiveCamera(68,1,.035,660);
   this.scene=new T.Scene();
   this.scene.background=new T.Color(0xc4e2ed);
-  this.scene.fog=new T.Fog(0xc4e2ed,24,116);
+  this.scene.fog=new T.Fog(0xc4e2ed,HAZE,RANGE);
   this.scene.add(new T.HemisphereLight(0xfff8ec,0xaba3a4,1.7));
   const sun=new T.DirectionalLight(0xffefd3,2.05);
   sun.position.set(-7,11,3);this.scene.add(sun);
@@ -32,17 +34,29 @@ export class SandboxView {
     #include <colorspace_fragment>
    }`
   }));
-  this.sky=sky;this.scene.add(sky);
+  sky.renderOrder=-1;this.sky=sky;this.scene.add(sky);
   this.water=new T.Mesh(new T.PlaneGeometry(600,600),new T.MeshPhongMaterial({
    color:0x3396aa,shininess:45,transparent:true,opacity:.78,side:T.DoubleSide,depthWrite:false
   }));
+  // Use the same horizontal radius at the shoreline and in flight.
+  this.water.material.onBeforeCompile=p=>{
+   p.vertexShader='varying vec2 waterXZ;\n'+p.vertexShader.replace('#include <begin_vertex>',`
+    #include <begin_vertex>
+    waterXZ=(modelMatrix*vec4(position,1.)).xz-cameraPosition.xz;
+   `);
+   p.fragmentShader='varying vec2 waterXZ;\n'+p.fragmentShader.replace('#include <fog_fragment>',`
+    float radius=length(waterXZ);
+    if(radius>=fogFar)discard;
+    gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
+   `);
+  };
   this.water.rotation.x=-Math.PI/2;this.scene.add(this.water);
   this.grid={value:0};
   this.mode={value:0};
   this.unit=new T.BoxGeometry();
   // Mark only samples actually covered by surviving MIXEL fragments.
   this.material=new T.MeshLambertMaterial({
-   stencilWrite:true,stencilRef:1,stencilZPass:T.ReplaceStencilOp
+   fog:false,stencilWrite:true,stencilRef:1,stencilZPass:T.ReplaceStencilOp
   });
   this.material.onBeforeCompile=p=>{
    p.uniforms.showGrid=this.grid;p.uniforms.showVolume=this.mode;
@@ -59,14 +73,14 @@ export class SandboxView {
     float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     if(threshold<fade)discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
-    vec2 tile=floor(mod(wp.xz,256.)*2.);
+    vec2 tile=floor(mod(wp.xz,${SIZE}.)*2.);
     float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
     diffuseColor.rgb=face>.5?ground(wp.y)*tint:mix(soil,ground(wp.y),.24);
     if(showVolume>.5)diffuseColor.rgb=mix(vec3(.048,.37,.59),vec3(.97,.42,.09),log2(volume+1.)/17.);
     if(showGrid>.5&&face>.5){
       vec2 d=abs(fract(wp.xz/4.+.5)-.5)*4.;
       float g=1.-smoothstep(.012,.036,min(d.x,d.y));
-      vec2 seam=abs(fract(wp.xz/256.+.5)-.5)*256.;
+      vec2 seam=abs(fract(wp.xz/${SIZE}.+.5)-.5)*${SIZE}.;
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.80,1.,.94),g*.84);
       if(min(seam.x,seam.y)<.075)diffuseColor.rgb=vec3(1.,.4,.02);
     }`);
@@ -75,34 +89,62 @@ export class SandboxView {
   this.buildDistanceField();
  }
  buildDistanceField(){
-  // Periodic one-metre visual samples fill the horizon and cover pending jobs.
-  const n=SIZE,heights=new Float32Array(n*n);
-  for(let z=0;z<n;z++)for(let x=0;x<n;x++)heights[x+z*n]=elevation(x*PER_METER,z*PER_METER)/PER_METER;
-  const field=new T.DataTexture(heights,n,n,T.RedFormat,T.FloatType);
-  field.wrapS=field.wrapT=T.RepeatWrapping;field.needsUpdate=true;
-  const geo=new T.PlaneGeometry(384,384,192,192);
-  geo.rotateX(-Math.PI/2);
-  const mat=new T.ShaderMaterial({
-   // Use the actual coverage so different surface heights cannot leave gaps.
+  this.patches=new Map();
+  this.farMaterial=new T.ShaderMaterial({
+   // The stencil reserves samples already covered by detailed terrain.
    stencilWrite:true,stencilFunc:T.EqualStencilFunc,stencilRef:0,
-   uniforms:{field:{value:field},haze:{value:this.scene.fog.color},range:{value:116}},
-   vertexShader:`uniform sampler2D field;varying vec3 w;
+   uniforms:{haze:{value:this.scene.fog.color}},
+   vertexShader:`varying vec3 w;
     void main(){
-     w=position+vec3(floor(cameraPosition.x/2.)*2.,0.,floor(cameraPosition.z/2.)*2.);
-     w.y=texture2D(field,(w.xz+.5)/256.).r;
+     w=(modelMatrix*vec4(position,1.)).xyz;
      gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);
     }`,
-   fragmentShader:palette+`uniform vec3 haze;uniform float range;varying vec3 w;
+   fragmentShader:palette+`uniform vec3 haze;varying vec3 w;
     void main(){
      vec3 normal=normalize(cross(dFdx(w),dFdy(w)));
+     float radius=length(w.xz-cameraPosition.xz);
+     if(radius>=${RANGE}.)discard;
      float light=.55+.59*max(0.,dot(normal,normalize(vec3(-7.,11.,3.))));
-     float fog=smoothstep(range*.21,range,length(w-cameraPosition));
+     float fog=smoothstep(${HAZE}.,${RANGE}.,radius);
      gl_FragColor=vec4(mix(ground(w.y)*light,haze,fog),1.);
      #include <colorspace_fragment>
     }`
   });
-  this.far=new T.Mesh(geo,mat);this.far.renderOrder=1;
-  this.far.frustumCulled=false;this.scene.add(this.far);
+ }
+ makePatch(x,z){
+  const geo=new T.PlaneGeometry(PATCH,PATCH,PATCH/STEP,PATCH/STEP);
+  geo.rotateX(-Math.PI/2);
+  const points=geo.attributes.position;
+  for(let i=0;i<points.count;i++){
+   const px=(x+points.getX(i))*PER_METER,pz=(z+points.getZ(i))*PER_METER;
+   points.setY(i,elevation(px,pz)/PER_METER);
+  }
+  const mesh=new T.Mesh(geo,this.farMaterial);
+  mesh.renderOrder=1;
+  this.scene.add(mesh);
+  return mesh;
+ }
+ streamDistanceField({x,z}){
+  // Cache by wrapped address, draw in the nearest unwrapped copy.
+  const half=PATCH/2,span=SIZE/PATCH;
+  for(const mesh of this.patches.values())mesh.visible=false;
+  for(let i=Math.floor((x-RANGE)/PATCH);i<=Math.floor((x+RANGE)/PATCH);i++)
+   for(let k=Math.floor((z-RANGE)/PATCH);k<=Math.floor((z+RANGE)/PATCH);k++){
+    const cx=i*PATCH+half,cz=k*PATCH+half;
+    const dx=Math.max(0,Math.abs(cx-x)-half),dz=Math.max(0,Math.abs(cz-z)-half);
+    if(dx*dx+dz*dz>=RANGE*RANGE)continue;
+    const id=wrap(i,span)+span*wrap(k,span);
+    let mesh=this.patches.get(id);
+    if(!mesh){
+     mesh=this.makePatch(cx,cz);
+     this.patches.set(id,mesh);
+    }
+    mesh.position.set(cx,0,cz);
+    mesh.visible=true;
+   }
+  for(const [id,mesh] of this.patches)if(!mesh.visible){
+   this.scene.remove(mesh);mesh.geometry.dispose();this.patches.delete(id);
+  }
  }
  install(tile){
   const id=tileId(tile.i,tile.k);
@@ -128,9 +170,7 @@ export class SandboxView {
   c.position.copy(position);c.rotation.set(pitch,yaw,0,'YXZ');
   this.sky.position.copy(position);
   this.water.position.set(position.x,0,position.z);
-  this.scene.fog.far=Math.min(191,165+Math.max(0,position.y-18)*.33);
-  this.scene.fog.near=this.scene.fog.far*.21;
-  this.far.material.uniforms.range.value=this.scene.fog.far;
+  this.streamDistanceField(position);
   let count=0;
   for(const {tile,mesh} of this.batches.values()){
    mesh.position.set(nearest(tile.i*TILE_X,position.x),0,nearest(tile.k*TILE_Z,position.z));

@@ -1,6 +1,6 @@
 import {CHUNK,WIDTH,PER_METER,AREA,pack,offset,occupied} from './mixel.js';
 
-export const SIDE=64, PERIOD=SIDE*CHUNK, SIZE=PERIOD/PER_METER;
+export const SIDE=256, PERIOD=SIDE*CHUNK, SIZE=PERIOD/PER_METER;
 export const LIMIT=PERIOD/2, TILE_X=WIDTH/PER_METER, TILE_Z=CHUNK/PER_METER;
 export const wrap=(v,n=SIZE)=>v-n*Math.floor(v/n);
 export const nearest=(v,reference)=>reference+wrap(v-reference+SIZE/2)-SIZE/2;
@@ -27,7 +27,7 @@ export function elevation(px,pz){
  return Math.round(h*PER_METER);
 }
 
-// A column index spans all 64 vertical chunks. Uniform layers have an
+// A column index spans all 256 vertical chunks. Uniform layers have an
 // implicit root. Only layers intersecting the surface need occupancy masks.
 function layer(heights,base){
  const solid=new Uint8Array(AREA*CHUNK);

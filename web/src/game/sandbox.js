@@ -66,7 +66,7 @@ class Field {
  }
  floor(x,z){
   // Continuous solid columns let us evaluate the swept footprint without
-  // expanding the entire 256 m vertical stack. Use the identical sample
+  // expanding the entire 1024 m vertical stack. Use the identical sample
   // during streaming so transitions never change collision height.
   let top=-LIMIT;
   for(let i=Math.floor((x-radius)*PER_METER);i<=Math.floor((x+radius)*PER_METER);i++)
@@ -100,7 +100,7 @@ export function startSandbox(app){
  @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}}
  @media(max-height:450px){#hint{bottom:12px;max-width:45%}#stick{scale:.82;transform-origin:bottom left}}
  </style>
- <canvas></canvas><header><div class="plate"><b>QUIVER <em>64³</em></b><div id="pos"></div><div id="chunks"></div><div id="stats"></div></div>
+ <canvas></canvas><header><div class="plate"><b>QUIVER <em>${SIDE}³</em></b><div id="pos"></div><div id="chunks"></div><div id="stats"></div></div>
  <div id="actions"><button id="grid">Grid</button><button id="volume">Volume</button><button id="home">Home</button></div></header>
  <div id="target">+</div><div id="hint"></div>
  <footer><div id="stick" aria-label="Movement joystick"><i></i></div><div id="movement">
