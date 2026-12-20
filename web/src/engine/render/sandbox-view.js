@@ -1,6 +1,6 @@
 import * as T from 'three';
-import {PER_METER} from '../space/mixel.js';
-import {SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
+import {PER_METER,WIDTH,CHUNK} from '../space/mixel.js';
+import {WATER,SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
 
 const HAZE=160, RANGE=256, PATCH=64, STEP=2;
 
@@ -35,11 +35,9 @@ export class SandboxView {
    }`
   }));
   sky.renderOrder=-1;this.sky=sky;this.scene.add(sky);
-  this.water=new T.Mesh(new T.PlaneGeometry(600,600),new T.MeshPhongMaterial({
-   color:0x3396aa,shininess:45,transparent:true,opacity:.78,side:T.DoubleSide,depthWrite:false
-  }));
-  // Use the same horizontal radius at the shoreline and in flight.
-  this.water.material.onBeforeCompile=p=>{
+  this.waterMaterial=new T.MeshStandardMaterial({...WATER,side:T.DoubleSide});
+  // Match the terrain visibility cutoff on the occupied faces.
+  this.waterMaterial.onBeforeCompile=p=>{
    p.vertexShader='varying vec2 waterXZ;\n'+p.vertexShader.replace('#include <begin_vertex>',`
     #include <begin_vertex>
     waterXZ=(modelMatrix*vec4(position,1.)).xz-cameraPosition.xz;
@@ -50,7 +48,6 @@ export class SandboxView {
     gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
    `);
   };
-  this.water.rotation.x=-Math.PI/2;this.scene.add(this.water);
   this.grid={value:0};
   this.mode={value:0};
   this.unit=new T.BoxGeometry();
@@ -124,7 +121,83 @@ export class SandboxView {
   this.scene.add(mesh);
   return mesh;
  }
+ // Emit the boundary of packed water only. Interior faces stay invisible
+ // even when two adjacent MIXELs have different beds or cross a wrap.
+ updateWater(batch){
+  const {tile,mesh}=batch;
+  if(batch.surface){mesh.remove(batch.surface);batch.surface.geometry.dispose();batch.surface=null}
+  const {records,tops}=this.water.pack(tile);
+  batch.water=records;
+  if(!records.length)return;
+  const vertices=[],indices=[];
+  function quad(a,b,c,d){
+   const i=vertices.length/3;
+   vertices.push(...a,...b,...c,...d);
+   indices.push(i,i+1,i+2,i,i+2,i+3);
+  }
+  const height=(x,z)=>x>=0&&z>=0&&x<WIDTH&&z<CHUNK?tops[x+WIDTH*z]:
+   this.water.top(tile.i*WIDTH+x,tile.k*CHUNK+z);
+  for(const {x,y,z,w,h,l,falling} of records){
+   const X=x+w,Y=y+h,Z=z+l;
+   if(falling)quad([x,y,z],[X,y,z],[X,y,Z],[x,y,Z]);
+   quad([x,Y,z],[x,Y,Z],[X,Y,Z],[X,Y,z]);
+   for(let i=x;i<X;i++){
+    const a=Math.max(y,height(i,z-1)),b=Math.max(y,height(i,Z));
+    if(a<Y)quad([i,a,z],[i,Y,z],[i+1,Y,z],[i+1,a,z]);
+    if(b<Y)quad([i,b,Z],[i+1,b,Z],[i+1,Y,Z],[i,Y,Z]);
+   }
+   for(let j=z;j<Z;j++){
+    const a=Math.max(y,height(x-1,j)),b=Math.max(y,height(X,j));
+    if(a<Y)quad([x,a,j],[x,a,j+1],[x,Y,j+1],[x,Y,j]);
+    if(b<Y)quad([X,b,j],[X,Y,j],[X,Y,j+1],[X,b,j+1]);
+   }
+  }
+  const geo=new T.BufferGeometry();
+  geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+  geo.setIndex(indices);geo.computeVertexNormals();
+  const surface=new T.Mesh(geo,this.waterMaterial);
+  surface.scale.setScalar(1/PER_METER);
+  surface.renderOrder=2;batch.surface=surface;mesh.add(surface);
+ }
+ // Coarse occupancy samples share the terrain lattice. Dry triangles have
+ // no water. Loaded exact tiles take ownership of their entire footprint.
+ patchWater(mesh){
+  const old=mesh.userData.water;
+  if(old){mesh.remove(old);old.geometry.dispose();mesh.userData.water=null}
+  const points=mesh.geometry.attributes.position,side=PATCH/STEP;
+  const vertices=new Float32Array(points.count*3),wet=new Uint8Array(points.count);
+  const x0=mesh.position.x-PATCH/2,z0=mesh.position.z-PATCH/2;
+  const indices=[];
+  for(let i=0;i<points.count;i++){
+   const x=points.getX(i),z=points.getZ(i);
+   const bed=Math.round(points.getY(i)*PER_METER);
+   const top=this.water.top((mesh.position.x+x)*PER_METER,(mesh.position.z+z)*PER_METER,bed);
+   wet[i]=Number(top>bed);
+   vertices[3*i]=x;vertices[3*i+1]=wet[i]?top/PER_METER:0;vertices[3*i+2]=z;
+  }
+  for(let z=0;z<side;z++)for(let x=0;x<side;x++){
+   const a=z*(side+1)+x,b=a+side+1;
+   if(!(wet[a]||wet[b]||wet[a+1]||wet[b+1]))continue;
+   if(this.batches.has(tileId(Math.floor((x0+x*STEP)/TILE_X),Math.floor((z0+z*STEP)/TILE_Z))))continue;
+   if(wet[a]||wet[b]||wet[a+1])indices.push(a,b,a+1);
+   if(wet[b]||wet[b+1]||wet[a+1])indices.push(b,b+1,a+1);
+  }
+  if(!indices.length)return;
+  const geo=new T.BufferGeometry();
+  geo.setAttribute('position',new T.BufferAttribute(vertices,3));
+  geo.setIndex(indices);geo.computeVertexNormals();
+  const surface=new T.Mesh(geo,this.waterMaterial);
+  surface.renderOrder=2;mesh.userData.water=surface;mesh.add(surface);
+ }
  streamDistanceField({x,z}){
+  const changed=new Set();
+  for(const id of this.water.dirty){
+   const batch=this.batches.get(id);
+   if(batch)this.updateWater(batch);
+   const i=id%(SIDE/2),k=Math.floor(id/(SIDE/2));
+   changed.add(Math.floor(i*TILE_X/PATCH)+SIZE/PATCH*Math.floor(k*TILE_Z/PATCH));
+  }
+  this.water.dirty.clear();
   // Cache by wrapped address, draw in the nearest unwrapped copy.
   const half=PATCH/2,span=SIZE/PATCH;
   for(const mesh of this.patches.values())mesh.visible=false;
@@ -137,12 +210,14 @@ export class SandboxView {
     let mesh=this.patches.get(id);
     if(!mesh){
      mesh=this.makePatch(cx,cz);
-     this.patches.set(id,mesh);
+     this.patches.set(id,mesh);changed.add(id);
     }
     mesh.position.set(cx,0,cz);
+    if(changed.has(id))this.patchWater(mesh);
     mesh.visible=true;
    }
   for(const [id,mesh] of this.patches)if(!mesh.visible){
+   mesh.userData.water?.geometry.dispose();
    this.scene.remove(mesh);mesh.geometry.dispose();this.patches.delete(id);
   }
  }
@@ -159,22 +234,23 @@ export class SandboxView {
    mesh.setMatrixAt(i++,m);
   }
   this.scene.add(mesh);
-  this.batches.set(id,{tile,mesh});
+  this.batches.set(id,{tile,mesh});this.water.dirty.add(id);
  }
  remove(id){
-  const {mesh}=this.batches.get(id);
+  const {mesh,surface}=this.batches.get(id);
+  surface?.geometry.dispose();this.water.dirty.add(id);
   this.scene.remove(mesh);mesh.dispose();this.batches.delete(id);
  }
  render(position,yaw,pitch){
   const c=this.camera;
   c.position.copy(position);c.rotation.set(pitch,yaw,0,'YXZ');
   this.sky.position.copy(position);
-  this.water.position.set(position.x,0,position.z);
+
   this.streamDistanceField(position);
   let count=0;
-  for(const {tile,mesh} of this.batches.values()){
+  for(const {tile,mesh,water} of this.batches.values()){
    mesh.position.set(nearest(tile.i*TILE_X,position.x),0,nearest(tile.k*TILE_Z,position.z));
-   count+=mesh.count;
+   count+=mesh.count+water.length;
   }
   this.renderer.render(this.scene,c);
   return count;

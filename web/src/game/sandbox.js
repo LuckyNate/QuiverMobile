@@ -1,12 +1,14 @@
 import {SandboxView} from '../engine/render/sandbox-view.js';
 import {PER_METER,WIDTH,CHUNK} from '../engine/space/mixel.js';
-import {SIZE,SIDE,LIMIT,PERIOD,TILE_X,TILE_Z,wrap,tileId,makeTile,elevation,tileOccupied} from '../engine/space/sandbox.js';
+import {Water,SIZE,SIDE,LIMIT,PERIOD,TILE_X,TILE_Z,wrap,tileId,makeTile,elevation,tileOccupied} from '../engine/space/sandbox.js';
 
 const clamp=(n,a,b)=>Math.max(a,Math.min(n,b));
 const eye=1.65,head=.15,radius=.25,ceiling=LIMIT/PER_METER;
 class Field {
  constructor(view){
-  this.view=view;this.queue=[];this.workers=[];this.wanted=new Set();
+  this.view=view;
+  this.water=view.water=new Water((x,z)=>this.column(x,z));
+  this.queue=[];this.workers=[];this.wanted=new Set();
   try{
    for(let i=0;i<2;i++){
     const worker=new Worker(new URL('../engine/space/sandbox-worker.js',import.meta.url),{type:'module'});
@@ -151,6 +153,11 @@ export function startSandbox(app){
   for(let d=.04;d<24;d+=.035){
    const a=wrap(Math.floor((p.x+dir.x*d)*PER_METER),PERIOD),b=Math.floor((p.y+dir.y*d)*PER_METER);
    const c=wrap(Math.floor((p.z+dir.z*d)*PER_METER),PERIOD);
+   if(field.water.occupied(a,b,c)){
+    const floor=field.column(a,c),depth=field.water.top(a,c,floor)-floor;
+    message('Water ['+[a,b,c].join(', ')+'] · '+(b>=floor+depth?'Falling':depth+' P deep'),4400);
+    return;
+   }
    if(!field.occupied(a,b,c))continue;
    const tile=view.batches.get(tileId(Math.floor(a/WIDTH),Math.floor(c/CHUNK)))?.tile;
    const layer=tile?.layers.find(l=>b>=l.base&&b<l.base+CHUNK);
@@ -191,9 +198,16 @@ export function startSandbox(app){
   const beforeX=p.x,beforeZ=p.z;
   const n=Math.max(1,Math.ceil(Math.hypot(dx,dz)*PER_METER));
   for(let i=0;i<n;i++){
+   const x=Math.floor(p.x*PER_METER),z=Math.floor(p.z*PER_METER);
    const limit=p.y-eye+(!flying&&grounded ? .41 : .001);
    if(field.floor(p.x+dx/n,p.z)<=limit)p.x=wrap(p.x+dx/n);
    if(field.floor(p.x,p.z+dz/n)<=limit)p.z=wrap(p.z+dz/n);
+   const X=Math.floor(p.x*PER_METER),Z=Math.floor(p.z*PER_METER);
+   if(x!==X||z!==Z){
+    const feet=Math.floor((p.y-eye)*PER_METER);
+    if(feet<field.water.top(x,z)&&feet>=field.column(x,z))
+     field.water.displace([x,z],[x+Math.sign(dx)*Number(x!==X),z+Math.sign(dz)*Number(z!==Z)],feet,Math.floor(radius*PER_METER));
+   }
   }
   const seam=[Math.abs(beforeX-p.x)>SIZE/2?'X':'',Math.abs(beforeZ-p.z)>SIZE/2?'Z':''].filter(Boolean);
   if(seam.length)message('Wrapped '+seam.join(' + '),1300);
@@ -211,6 +225,7 @@ export function startSandbox(app){
   const n=Math.ceil(dt*60);
   for(let i=0;i<n;i++)step(dt/n);
   field.update(p.x,p.z);
+  field.water.advance(dt);
   const count=view.render(p,yaw,pitch);
   frames++;
   if(now>until)el('hint').hidden=true;
