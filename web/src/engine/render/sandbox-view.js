@@ -1,6 +1,6 @@
 import * as T from 'three';
-import {PER_METER} from '../space/mixel.js';
-import {WATER,SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
+import {PER_METER,WIDTH,CHUNK} from '../space/mixel.js';
+import {SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
 
 const HAZE=160, RANGE=256, PATCH=64, STEP=2;
 
@@ -36,49 +36,62 @@ export class SandboxView {
   }));
   sky.renderOrder=-1;this.sky=sky;this.scene.add(sky);
   this.waterTime={value:0};
-  this.waterMaterial=new T.MeshStandardMaterial({
-   ...WATER,transparent:true,opacity:WATER.opacity,depthWrite:true,side:T.DoubleSide
-  });
-  // Small animated ripples on exposed top faces; sides stay darker and stiller.
-  // The distance cutoff matches the terrain visibility cutoff.
-  this.waterMaterial.onBeforeCompile=p=>{
-   p.uniforms.waterTime=this.waterTime;
-   p.vertexShader='uniform float waterTime;\nvarying vec2 waterXZ;varying vec3 waterWorld;varying vec3 waterNormalW;\n'+p.vertexShader.replace('#include <begin_vertex>',`
-    #include <begin_vertex>
-    vec4 waterPos=vec4(position,1.);
-    #ifdef USE_INSTANCING
-      waterPos=instanceMatrix*waterPos;
-      waterNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);
-    #else
-      waterNormalW=normalize(mat3(modelMatrix)*normal);
-    #endif
-    waterWorld=(modelMatrix*waterPos).xyz;
-    waterXZ=waterWorld.xz-cameraPosition.xz;
-   `);
-   p.fragmentShader='uniform float waterTime;\nvarying vec2 waterXZ;varying vec3 waterWorld;varying vec3 waterNormalW;\n'+p.fragmentShader
-    .replace('#include <color_fragment>',`
-     #include <color_fragment>
-     float top=smoothstep(.45,.85,waterNormalW.y);
-     float wx=waterWorld.x*2.6+waterTime*1.9,wz=waterWorld.z*2.2-waterTime*1.5;
-     float wave=.5+.5*sin(wx)*sin(wz);
-     vec3 waterColor=mix(vec3(.025,.24,.38),vec3(.08,.50,.59),.35+.25*wave+.25*top);
-     diffuseColor.rgb=mix(waterColor,diffuseColor.rgb,.22)+vec3(.04,.07,.06)*pow(wave,4.)*top;
-     diffuseColor.a=mix(${(WATER.opacity+.08).toFixed(2)},${(WATER.opacity-.06).toFixed(2)},top);
-    `)
-    .replace('#include <normal_fragment_begin>',`
-     #include <normal_fragment_begin>
-     if(waterNormalW.y>.5){
-      float sx=cos(wx)*sin(wz),sz=sin(wx)*cos(wz);
-      vec3 wn=normalize(vec3(-sx*.2,1.,-sz*.2));
-      normal=normalize((viewMatrix*vec4(wn,0.)).xyz);
+  // Water is drawn as the outside of the full-Planck volume: one clean body,
+  // no inner faces and no repeating wave texture.
+  this.waterMaterial=new T.ShaderMaterial({
+   side:T.DoubleSide,
+   uniforms:{
+    time:this.waterTime,
+    sun:{value:new T.Vector3(-7,11,3).normalize()},
+    deep:{value:new T.Color(0x0a4a63)},
+    shallow:{value:new T.Color(0x2a9cbc)},
+    sky:{value:new T.Color(0xa8d8ec)},
+    fogColor:{value:this.scene.fog.color},
+    haze:{value:HAZE},
+    range:{value:RANGE}
+   },
+   vertexShader:`varying vec3 vWorld;varying vec3 vNormal;
+    void main(){
+     vec4 w=modelMatrix*vec4(position,1.);
+     vWorld=w.xyz;
+     vNormal=normalize(mat3(modelMatrix)*normal);
+     gl_Position=projectionMatrix*viewMatrix*w;
+    }`,
+   fragmentShader:`uniform float time,haze,range;
+    uniform vec3 sun,deep,shallow,sky,fogColor;
+    varying vec3 vWorld;varying vec3 vNormal;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){
+     vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+     return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);
+    }
+    void main(){
+     vec3 n=normalize(vNormal);
+     vec3 v=normalize(cameraPosition-vWorld);
+     // Slow swells cross the world in their own directions and bend with
+     // noise, so the light moves without ever forming a tile pattern.
+     if(n.y>.5){
+      vec2 p=vWorld.xz;
+      vec2 d1=normalize(vec2(.86,.51)),d2=normalize(vec2(-.42,.91)),d3=normalize(vec2(.71,-.70));
+      float bend=.55+.9*noise(p*.19+vec2(time*.045,-time*.03));
+      vec2 slope=d1*cos(dot(p,d1)*1.35+time*.95)*.085
+                +d2*cos(dot(p,d2)*2.3-time*1.35)*.06
+                +d3*cos(dot(p,d3)*4.4+time*2.1)*.035;
+      n=normalize(vec3(-slope.x*bend,1.,-slope.y*bend));
      }
-    `)
-    .replace('#include <fog_fragment>',`
-     float radius=length(waterXZ);
-     if(radius>=fogFar)discard;
-     gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
-    `);
-  };
+     float diff=max(dot(n,sun),0.);
+     float fres=pow(1.-max(dot(n,v),0.),3.);
+     vec3 h=normalize(sun+v);
+     float glint=pow(max(dot(n,h),0.),160.)*2.4;
+     vec3 col=mix(deep,shallow,.2+.32*diff);
+     col=mix(col,sky,fres*.5);
+     col+=vec3(1.,.93,.8)*glint;
+     float dist=length(vWorld-cameraPosition);
+     col=mix(col,fogColor,smoothstep(haze,range,dist));
+     gl_FragColor=vec4(col,1.);
+     #include <colorspace_fragment>
+    }`
+  });
   this.grid={value:0};
   this.mode={value:0};
   this.unit=new T.BoxGeometry();
@@ -152,27 +165,90 @@ export class SandboxView {
   this.scene.add(mesh);
   return mesh;
  }
- // Render packed water directly with the shared unit cube.
+ // A wet Planck is a full cube of water. Build only the faces of the
+ // full-Planck volume that touch air; faces between full Plancks or against
+ // solid terrain are never created.
+ buildWaterGeometry(tile){
+  const W=WIDTH,C=CHUNK,water=this.water,heights=tile.heights,devs=water.byTile.get(tileId(tile.i,tile.k));
+  let yLo=0,yHi=0;
+  for(let p=0;p<W*C;p++)if(heights[p]<yLo)yLo=heights[p];
+  if(devs)for(const d of devs.values()){if(d.y<yLo)yLo=d.y;if(d.y+1>yHi)yHi=d.y+1;}
+  const H=yHi-yLo;
+  if(H<=0)return null;
+  const stride=W*C,wet=new Uint8Array(stride*H);
+  for(let lz=0;lz<C;lz++)for(let lx=0;lx<W;lx++){
+   const bed=heights[lx+W*lz],start=Math.max(bed,yLo),end=Math.min(0,yHi),i0=lx+W*lz;
+   for(let y=start;y<end;y++)wet[i0+stride*(y-yLo)]=1;
+  }
+  if(devs)for(const d of devs.values()){
+   const lx=d.x-tile.i*W,lz=d.z-tile.k*C,y=d.y;
+   if(lx<0||lx>=W||lz<0||lz>=C||y<yLo||y>=yHi)continue;
+   wet[lx+W*lz+stride*(y-yLo)]=d.amount>1e-7?1:0;
+  }
+  const gx0=tile.i*W,gz0=tile.k*C;
+  const filled=(lx,y,lz)=>{
+   if(y<yLo||y>=yHi)return false;
+   if(lx>=0&&lx<W&&lz>=0&&lz<C)return wet[lx+W*lz+stride*(y-yLo)]===1;
+   return water.occupied(gx0+lx,y,gz0+lz);
+  };
+  const solid=(lx,y,lz)=>lx>=0&&lx<W&&lz>=0&&lz<C?y<heights[lx+W*lz]:y<water.floor(gx0+lx,gz0+lz);
+  const pos=[],nor=[],tri=[],S=1/PER_METER;
+  const quad=(a,b,c,d,nx,ny,nz)=>{
+   const base=pos.length/3;
+   pos.push(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],d[0],d[1],d[2]);
+   for(let i=0;i<4;i++)nor.push(nx,ny,nz);
+   tri.push(base,base+1,base+2,base,base+2,base+3);
+  };
+  const addFace=(lx,y,lz,nx,ny,nz,points)=>quad(...points.map(p=>[(lx+p[0])*S,(y+p[1])*S,(lz+p[2])*S]),nx,ny,nz);
+  // Side and bottom faces of a unit Planck, wound outward.
+  const faces=[[1,0,0,[[1,0,1],[1,0,0],[1,1,0],[1,1,1]]],
+   [-1,0,0,[[0,0,0],[0,0,1],[0,1,1],[0,1,0]]],
+   [0,0,1,[[0,0,1],[1,0,1],[1,1,1],[0,1,1]]],
+   [0,0,-1,[[1,0,0],[0,0,0],[0,1,0],[1,1,0]]],
+   [0,-1,0,[[0,0,0],[1,0,0],[1,0,1],[0,0,1]]]];
+  for(let ky=0;ky<H;ky++){
+   const y=yLo+ky,base=ky*stride;
+   // Merge flat top runs along X so calm water costs only a few quads.
+   for(let lz=0;lz<C;lz++){
+    let lx=0;
+    while(lx<W){
+     if(!wet[lx+W*lz+base]||filled(lx,y+1,lz)){lx++;continue}
+     const start=lx;
+     while(lx<W&&wet[lx+W*lz+base]&&!filled(lx,y+1,lz))lx++;
+     const run=lx-start;
+     addFace(start,y,lz,0,1,0,[[0,1,1],[run,1,1],[run,1,0],[0,1,0]]);
+    }
+   }
+   for(let lz=0;lz<C;lz++)for(let lx=0;lx<W;lx++){
+    if(!wet[lx+W*lz+base])continue;
+    for(const [dx,dy,dz,points] of faces){
+     const nx=lx+dx,ny=y+dy,nz=lz+dz;
+     if(filled(nx,ny,nz)||solid(nx,ny,nz))continue;
+     addFace(lx,y,lz,dx,dy,dz,points);
+    }
+   }
+  }
+  if(!tri.length)return null;
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('normal',new T.Float32BufferAttribute(nor,3));
+  geometry.setIndex(tri);
+  geometry.computeBoundingSphere();
+  return geometry;
+ }
  updateWater(batch){
   const {tile,mesh}=batch;
-  if(batch.surface){mesh.remove(batch.surface);batch.surface.dispose();batch.surface=null}
-  const {records}=this.water.pack(tile);
-  batch.water=records;
-  if(!records.length)return;
-  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,records.length),m=new T.Matrix4();
-  for(let i=0;i<records.length;i++){
-   const {x,y,z,w,h,l}=records[i];
-   m.makeScale(w/PER_METER,h/PER_METER,l/PER_METER);
-   m.setPosition((x+w/2)/PER_METER,(y+h/2)/PER_METER,(z+l/2)/PER_METER);
-   surface.setMatrixAt(i,m);
-  }
+  if(batch.surface){mesh.remove(batch.surface);batch.surface.geometry.dispose();batch.surface=null}
+  const geometry=this.buildWaterGeometry(tile);
+  if(!geometry)return;
+  const surface=new T.Mesh(geometry,this.waterMaterial);
   surface.renderOrder=2;batch.surface=surface;mesh.add(surface);
  }
- // Far LOD also draws shared cube instances. Greedily combine the
- // coarse wet samples into rectangular MIXELs; omit exact loaded tiles.
+ // Far LOD draws flat sea-level top faces over coarse wet samples. Loaded
+ // tiles are left to exact water geometry; no side or inner faces are made.
  patchWater(mesh){
   const old=mesh.userData.water;
-  if(old){mesh.remove(old);old.dispose();mesh.userData.water=null}
+  if(old){mesh.remove(old);old.geometry.dispose();mesh.userData.water=null}
   const side=PATCH/STEP,wet=new Uint8Array(side*side);
   const x0=mesh.position.x-PATCH/2,z0=mesh.position.z-PATCH/2;
   for(let z=0;z<side;z++)for(let x=0;x<side;x++){
@@ -180,7 +256,13 @@ export class SandboxView {
    if(this.batches.has(tileId(Math.floor(X/TILE_X),Math.floor(Z/TILE_Z))))continue;
    wet[x+z*side]=Number(this.water.occupied(X*PER_METER,-1,Z*PER_METER));
   }
-  const boxes=[];
+  const pos=[],nor=[],tri=[],half=PATCH/2;
+  const quad=(ax,az,bx,bz)=>{
+   const base=pos.length/3;
+   pos.push(ax-half,0,bz-half,bx-half,0,bz-half,bx-half,0,az-half,ax-half,0,az-half);
+   for(let i=0;i<4;i++)nor.push(0,1,0);
+   tri.push(base,base+1,base+2,base,base+2,base+3);
+  };
   for(let z=0;z<side;z++)for(let x=0;x<side;x++){
    const p=x+z*side;if(!wet[p])continue;
    let w=1,l=1;
@@ -190,16 +272,15 @@ export class SandboxView {
     l++;
    }
    for(let j=0;j<l;j++)wet.fill(0,p+j*side,p+j*side+w);
-   boxes.push([x,z,w,l]);
+   quad(x*STEP,z*STEP,(x+w)*STEP,(z+l)*STEP);
   }
-  if(!boxes.length)return;
-  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,boxes.length),m=new T.Matrix4();
-  for(let i=0;i<boxes.length;i++){
-   const [x,z,w,l]=boxes[i];
-   m.makeScale(w*STEP,1/PER_METER,l*STEP);
-   m.setPosition((x+w/2)*STEP-PATCH/2,-.5/PER_METER,(z+l/2)*STEP-PATCH/2);
-   surface.setMatrixAt(i,m);
-  }
+  if(!tri.length)return;
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('normal',new T.Float32BufferAttribute(nor,3));
+  geometry.setIndex(tri);
+  geometry.computeBoundingSphere();
+  const surface=new T.Mesh(geometry,this.waterMaterial);
   surface.renderOrder=2;mesh.userData.water=surface;mesh.add(surface);
  }
  streamDistanceField({x,z}){
@@ -230,7 +311,7 @@ export class SandboxView {
     mesh.visible=true;
    }
   for(const [id,mesh] of this.patches)if(!mesh.visible){
-   mesh.userData.water?.dispose();
+   if(mesh.userData.water){mesh.remove(mesh.userData.water);mesh.userData.water.geometry.dispose();mesh.userData.water=null}
    this.scene.remove(mesh);mesh.geometry.dispose();this.patches.delete(id);
   }
  }
@@ -251,7 +332,7 @@ export class SandboxView {
  }
  remove(id){
   const {mesh,surface}=this.batches.get(id);
-  surface?.dispose();this.water.dirty.add(id);
+  surface?.geometry.dispose();this.water.dirty.add(id);
   this.scene.remove(mesh);mesh.dispose();this.batches.delete(id);
  }
  render(position,yaw,pitch){
@@ -262,9 +343,9 @@ export class SandboxView {
 
   this.streamDistanceField(position);
   let count=0;
-  for(const {tile,mesh,water} of this.batches.values()){
+  for(const {tile,mesh} of this.batches.values()){
    mesh.position.set(nearest(tile.i*TILE_X,position.x),0,nearest(tile.k*TILE_Z,position.z));
-   count+=mesh.count+water.length;
+   count+=mesh.count;
   }
   this.renderer.render(this.scene,c);
   return count;

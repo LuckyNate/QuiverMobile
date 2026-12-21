@@ -33,7 +33,7 @@ const S=1/PER_METER,H=2,R=H*S,R2=H*H,GRAVITY=-9.81*PER_METER;
 const K2=15/(2*Math.PI*R**5),K3=15/(Math.PI*R**6);
 const D2=2*K2,D3=3*K3,POLY=315/(64*Math.PI*R**9);
 const PRESSURE=288,NEAR=2.25,VISCOSITY=.001;
-const DELTA=1/180,EPS=1e-9;
+const DELTA=1/60,EPS=1e-9;
 // Protection for weak devices and for a wake estimate that runs too hot.
 export const MAX_ACTIVE=12000;
 // Waking is limited to the near-surface band and to real compression. Deep
@@ -46,8 +46,16 @@ const seam=d=>d>PERIOD/2?d-PERIOD:d< -PERIOD/2?d+PERIOD:d;
 const make=(x,y,z,key)=>({x,y,z,key,px:x,py:y,pz:z,vx:0,vy:0,vz:0,d:0,n:0,ax:0,ay:0,az:0,calm:0});
 const kernel=(r)=>{const q=R-r*S;return K2*q*q};
 let TARGET=0;
-for(let z=-1;z<=1;z++)for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++)
- TARGET+=kernel(Math.hypot(x,y,z));
+// Nonzero kernel weights for the neighbours of one Planck centre. The
+// implicit ocean lattice and removed-cell splats both reuse this table.
+const NEIGHBOURS=[];
+for(let z=-1;z<=1;z++)for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++){
+ const q=R-Math.sqrt(x*x+y*y+z*z)*S;
+ if(q<=0)continue;
+ const d=K2*q*q;NEIGHBOURS.push([x,y,z,d,K3*q*q*q]);
+ if(x===0&&y===0&&z===0)TARGET+=d;
+}
+for(const [x,y,z,d] of NEIGHBOURS)if(x||y||z)TARGET+=d;
 
 export class Fluid {
  constructor(solid){
@@ -84,13 +92,20 @@ export class Fluid {
    let v=map.get(key);if(v){v[0]+=d;v[1]+=n}else map.set(key,[d,n]);
   }
  }
+ // Splat an implicit particle fixed at a Planck centre with the same weights.
+ splatCentre(map,x,y,z,sign){
+  for(const [dx,dy,dz,kd,kn] of NEIGHBOURS){
+   const Y=y+dy;if(Y< -LIMIT||Y>=LIMIT)continue;
+   const d=kd*sign,n=kn*sign,key=waterAddress(x+dx,Y,z+dz);
+   let v=map.get(key);if(v){v[0]+=d;v[1]+=n}else map.set(key,[d,n]);
+  }
+ }
  rest(x,y,z,key){
   let result=this.restDensity.get(key);if(result)return result;
   let d=0,n=0;
-  for(let Z=-1;Z<=1;Z++)for(let Y=-1;Y<=1;Y++)for(let X=-1;X<=1;X++){
-   if(!this.baseline(x+X,y+Y,z+Z))continue;
-   const q=R-Math.hypot(X,Y,Z)*S;
-   d+=K2*q*q;n+=K3*q*q*q;
+  for(const [dx,dy,dz,kd,kn] of NEIGHBOURS){
+   if(!this.baseline(x+dx,y+dy,z+dz))continue;
+   d+=kd;n+=kn;
   }
   result=[d,n];this.restDensity.set(key,result);return result;
  }
@@ -100,19 +115,23 @@ export class Fluid {
  }
  // A cell has no implicit particle while active water occupies it or the
  // player's body suppresses it. Everything else stays in the ocean background.
+ // Missing density is updated only for cells that enter or leave the set.
  updateRemoved(){
-  this.removed.clear();
+  const old=this.removed,next=new Set();
   const add=key=>{
    const x=key%PERIOD,yz=Math.floor(key/PERIOD),z=yz%PERIOD,y=Math.floor(yz/PERIOD)-LIMIT;
-   if(this.baseline(x,y,z))this.removed.add(key);
+   if(this.baseline(x,y,z))next.add(key);
   };
   for(const key of this.blocked)add(key);
   for(const p of this.particles)add(waterAddress(Math.floor(p.px),Math.floor(p.py),Math.floor(p.pz)));
-  this.missing.clear();
-  for(const key of this.removed){
+  const splat=(key,sign)=>{
    const x=key%PERIOD,yz=Math.floor(key/PERIOD),z=yz%PERIOD,y=Math.floor(yz/PERIOD)-LIMIT;
-   this.splat(this.missing,x+.5,y+.5,z+.5);
-  }
+   this.splatCentre(this.missing,x,y,z,sign);
+  };
+  for(const key of old)if(!next.has(key))splat(key,-1);
+  for(const key of next)if(!old.has(key))splat(key,1);
+  for(const [key,v] of this.missing)if(Math.abs(v[0])<1e-9&&Math.abs(v[1])<1e-11)this.missing.delete(key);
+  this.removed=next;
  }
  // The GPU receives the existing hash and its virtual, seeded particles.
  // Static seed density is a lattice sum, updated by the same SPH kernel

@@ -1,6 +1,6 @@
 // Sebastian Lague Fluid-Sim pressure/density kernels, MIT (notice in water-fluid.js).
 // Android WebView edition: WebGL2 / GLSL ES 3.00 fragment passes with explicit
-// highp samplers, immutable float textures, reusable CPU staging buffers,
+// highp samplers, mutable float textures, reusable CPU staging buffers,
 // bounded hash probes, sphere/AABB cell culling and one readback per substep.
 // The renderer never sees these textures.
 const VERT=`#version 300 es

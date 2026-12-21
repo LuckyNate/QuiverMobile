@@ -23,9 +23,9 @@ The same Vite bundle runs on desktop browsers and in the Android WebView. Androi
 
 The shipped sandbox has these authorities:
 
-- **`engine/space/sandbox.js`** — periodic X/Z elevation, terrain tile generation, MIXEL packing, and the `Water` bridge that stores wetness deviations and packs water MIXELs.
+- **`engine/space/sandbox.js`** — periodic X/Z elevation, terrain tile generation, MIXEL packing, and the `Water` bridge that stores wetness deviations and answers water occupancy.
 - **`game/sandbox.js`** — `startSandbox`, the `Field` world wrapper, movement and collision, controls, streaming workers, and the player water body.
-- **`engine/render/sandbox-view.js`** — Three.js scene, instanced terrain and water rendering, far LOD, and overlays.
+- **`engine/render/sandbox-view.js`** — Three.js scene, instanced terrain and outer-face water rendering, far LOD, and overlays.
 - **`engine/space/mixel.js`** — Planck units, occupancy trees, and greedy volume packing.
 - **`engine/space/water-fluid.js`, `water-gpu.js`, `water-worker.js`** — SPH water dynamics, WebGL2 solver passes, and the water worker bridge.
 
@@ -102,7 +102,7 @@ engine/space/
   boxel.js              legacy aligned cube addresses and parent/child arithmetic
   occupancy.js          legacy aligned-cube occupancy tree
   mixel.js              ACTIVE: units, occupancy trees and volume packing
-  sandbox.js            ACTIVE: periodic elevation, tile packing, WATER material, Water bridge
+  sandbox.js            ACTIVE: periodic elevation, tile packing, Water bridge
   sandbox-worker.js     ACTIVE: terrain tile generation worker
   water-fluid.js        ACTIVE: Lague SPH port, boundary and implicit-ocean bookkeeping
   water-gpu.js          ACTIVE: WebGL2 / GLSL ES 3.00 solver for Android WebView
@@ -111,7 +111,7 @@ engine/space/
   terrain.js            legacy MixelTerrain streaming, ownership and contact queries
 
 engine/render/
-  sandbox-view.js       ACTIVE: instanced terrain, MIXEL and water rendering, far LOD
+  sandbox-view.js       ACTIVE: instanced terrain, outer-face water rendering, far LOD
   boxel-view.js         legacy MixelView, instanced prisms per region
   game-view.js          legacy renderer, scene, camera, resize
   scenery-visibility.js player-centered visibility budget for scenery
@@ -407,13 +407,13 @@ The player is a cylinder of radius 0.25 m and height 1.7 m in Planck coordinates
 
 ## 7. Water
 
-The shipped sandbox simulates volumetric water on the same Planck grid as terrain. The solver is a JavaScript/WebGL2 port of Sebastian Lague's SPH Fluid-Sim, rewritten for the Android WebView: GLSL ES 3.00 fragment passes, high-precision samplers, immutable float textures, reusable staging buffers, bounded spatial-hash probes, sphere/AABB cell culling and one readback per substep. It runs in `water-worker.js` with an `OffscreenCanvas` WebGL2 context and needs `EXT_color_buffer_float`.
+The shipped sandbox simulates volumetric water on the same Planck grid as terrain. The solver is a JavaScript/WebGL2 port of Sebastian Lague's SPH Fluid-Sim, rewritten for the Android WebView: GLSL ES 3.00 fragment passes, high-precision samplers, mutable float textures, reusable staging buffers, bounded spatial-hash probes, sphere/AABB cell culling and one readback per substep. Substeps are fixed at 1/60 s. The implicit-ocean neighbour stencil is precomputed, and removed-cell density updates only when a Planck enters or leaves the active or player set. It runs in `water-worker.js` with an `OffscreenCanvas` WebGL2 context and needs `EXT_color_buffer_float`.
 
 The ocean below `y = 0` is implicit: unallocated water exists at Planck centres and supplies rest density to the SPH grid. Each step rebuilds the Planck cells held by active particles and by the player's body cylinder. Those cells are removed from the implicit ocean (`missing`), active particles are added (`added`), and every other cell remains background water. This keeps density continuous and lets a vacated cell refill immediately instead of leaving a permanent hole.
 
 A moving or stationary player displaces baseline water by activating the cells inside its cylinder and pushing them out radially to the nearest open surface cell. Displaced particles do not stack in one Planck. Ghost cells wake only under real compression above a threshold; rarefaction does not wake them. Calm particles in baseline cells below sea level return to the implicit ocean after a settle time, and active water is capped at 12,000 particles. Worker ticks are coalesced to at most 50 ms so a slow device drops backlog instead of growing a queue without bound.
 
-Wetness is sampled from solver density at Planck centres and published as changes from the baseline. `Water` stores only deviations and packs them into the same volume-first MIXEL format as terrain. `SandboxView` renders wet MIXELs with instanced cubes using a translucent teal material with animated top-face ripples and distance fog matching the terrain cutoff. Tap inspection reports the wet flag for a Planck.
+Wetness is sampled from solver density at Planck centres and published as changes from the baseline. `Water` stores only deviations from the baseline. A wet Planck is a full cube of water, not a container and not a mesh patch. `SandboxView` builds only the outer faces of the contiguous full-Planck volume: flat top faces are merged along X, and any face between two full Plancks or against solid terrain is omitted. The water material is opaque teal with slow world-space swells, fresnel sky tint, sun glint and distance fog; it has no tiled wave texture. Far LOD draws flat sea-level top faces over coarse wet samples. Tap inspection reports the wet flag for a Planck.
 
 The legacy spherical game path still contains `WorldWater`, an animated visual sea-level icosphere at `RADIUS − 1 m`. It is not used by the sandbox. On-device water performance, pressure stability and visual quality have not yet been verified.
 
@@ -474,7 +474,7 @@ CI runs all web tests on web changes. The Android release workflow runs the same
 - The shipped app is a sandbox, not the survival game. Inventory, crafting, combat, creatures, camps, persistence, resources and biome gameplay are not in the current build.
 - The legacy spherical Game/D20 modules remain in the repository, are not loaded by `main.js`, and their docs and tests are reference material for the rebuild.
 - The water solver requires WebGL2 with `EXT_color_buffer_float` in the Android WebView worker. Devices without it do not get simulation; performance and stability are unverified on device.
-- Water rendering uses translucent instanced cubes. Internal faces of adjacent cubes remain visible through the surface, and the far LOD shows only baseline sea-level wetness.
+- Water is opaque and drawn only as outer faces of the full-Planck volume. Water below the surface and below the far LOD is not shown; the far LOD draws flat sea-level top faces only.
 - The active water set is capped at 12,000 particles. Large disturbances may shed energy when the cap is reached.
 - Terrain generation runs on two workers and the water solver on a third. Worker throughput, peak memory and sustained frame pacing are unmeasured on Android.
 - No native renderer or C++ code is built; native VR/OpenXR remains a future direction.
