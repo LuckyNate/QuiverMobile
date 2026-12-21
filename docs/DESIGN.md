@@ -77,6 +77,8 @@ Files in `web/src/engine/core/`:
 - `mixel.js` — Mixel prism record: bounds, extents, volume, metres, `contains`, `intersects`, `occupantAt`.
 - `octree.js` — `buildChunk`, `chunkOccupied`, `setChunkOccupied`, `fillChunkBox`, `chunkKey`, and the hashed `Partition` (`addMixel`, `addMixels`, `occupiedAt`, `mixelAt`, `occupantAt`, `planck`, `chunk`, `clear`).
 - `packer.js` — `packMixels`: greedy maximal-volume disjoint Mixels over a rectangular occupancy mask.
+- `material.js` — frozen `Material` record (view palette and collision parameters) and the shared `MaterialRegistry`; built-in `earth` and `water` records.
+- `world.js` — `World`: owns one `Partition` and one `MaterialRegistry` and is the single query/insert surface for rendering, solidity and material collision.
 
 Constants in the core:
 
@@ -110,7 +112,7 @@ Sandbox tile hash for a fixed pair of horizontal chunk columns (streamer lookup 
 tileHash(i, k) = wrap(i, 80) + 80 * wrap(k, 160)
 ```
 
-Core tests in `web/test/core/` cover Planck addressing, Mixel bounds, the unit-Planck chunk octree, the hashed partition and greedy packing.
+Core tests in `web/test/core/` cover Planck addressing, Mixel bounds, the unit-Planck chunk octree, the hashed partition, greedy packing, the material registry and `World`. Parity tests check the built-in `earth`/`water` palette values against the working sandbox and check `World` occupancy against a working legacy terrain tile at sampled Plancks.
 
 ## 4. Simulations write occupancy
 
@@ -129,7 +131,7 @@ Water uses a Sebastian Lague SPH solver ported to JavaScript and WebGL2, running
 - Every Planck is an axis-aligned cube (AABB). All collision is performed axially.
 - Two adjacent occupied Plancks collide when their axial velocities converge along the axis of their shared face, like real contact. Solidity resolves that velocity component; material collision reads both occupants' material properties and decides the result.
 - Tests are interval overlaps on X, Y or Z against the face neighbour. Empty Plancks take no part; non-adjacent Plancks never collide. There are no separate hitboxes, polygon tests or triangle collision.
-- Each occupied Planck's occupant gives its material parameters. The core stores the occupant on the Mixel. Extracting a shared material registry is planned so the view palette and physics read the same material records.
+- Each occupied Planck's occupant gives its material parameters. The core stores the occupant on the Mixel, and `Material` records in `material.js` live in one shared `MaterialRegistry` on the `World`. The view palette, solidity and material collision read the same frozen records. Built-in `earth` and `water` records match the working sandbox palette values.
 
 ## 6. Working code and migration
 
@@ -145,10 +147,12 @@ These working modules are documented with comments at the top of each file. Old 
 
 Migration is bottom-up. New code goes into `web/src/engine/core/` and later adapters, with parity tests against the working path. Old working files are not deleted until their adapter works. Old game modules outside the sandbox path (`world/`, `avatar/`, `creature/`, `flora/`, `physics/`, and similar) stay untouched and are not loaded.
 
-Planned extraction order:
+The working sandbox stays on its legacy path until an adapter has parity. `World` and `Material` currently exist only in the core and are not wired into the live view.
 
-1. `World` (owns the `Partition`) and `Material` registry.
-2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer`.
+Extraction order:
+
+1. `World` (owns the `Partition`) and `Material` registry — done in the core; parity tests in `web/test/core/world-parity.test.js`.
+2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — next; builds full chunk roots and installs them in bulk.
 3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector`.
 4. Player, controls and HUD.
 5. Water adapters: settings, solver wrapper, `WaterVolume`, wet-Planck publication.
@@ -169,7 +173,7 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- Core octree/packer are not connected to the live view. The visible sandbox still uses 4 m chunks.
+- Core octree/packer, `World` and the `Material` registry are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
 - Water works better than no water, but its tests do not fully pass.
 - On-device APK performance has not been verified.
 - `Partition.addMixel` uses box fill (`fillChunkBox`) so large Mixels collapse subtrees quickly; terrain workers should still build full chunk roots in the worker and install them in bulk when the adapter is written.

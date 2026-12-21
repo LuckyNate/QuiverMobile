@@ -1,0 +1,98 @@
+/**
+ * World — the one shared volumetric world state.
+ *
+ * A World owns exactly two things:
+ *
+ *   materials   one MaterialRegistry shared by view, solidity and collision
+ *   partition   one fixed-location octree Partition of full Mixel records
+ *
+ * Rendering, physical solidity and material collision all query this same
+ * object. There is no second terrain copy, no water copy and no collider copy.
+ * Queries never build a mesh or a surface; a Planck is either full or empty.
+ *
+ * The partition stores every full Mixel and every full Planck, including
+ * matter the camera may skip as hidden. World never removes a record for
+ * visibility or level of detail. Simulations write occupancy through the same
+ * partition; addresses never move.
+ *
+ * The working sandbox still runs on its legacy path (engine/space/). World is
+ * the core for the new path and is not wired to the live view until the
+ * terrain adapter has parity. Parity tests live in test/core/world-parity.test.js.
+ */
+import {Partition} from './octree.js';
+import {createMaterialRegistry} from './material.js';
+
+export class World {
+  /**
+   * @param {object} [options]
+   * @param {object} [options.materials] shared material registry (get/has)
+   * @param {object} [options.partition] fixed octree partition
+   */
+  constructor({materials = createMaterialRegistry(), partition = new Partition()} = {}) {
+    if (!materials || typeof materials.get !== 'function' || typeof materials.has !== 'function')
+      throw new TypeError('World materials must be a MaterialRegistry');
+    if (!partition || typeof partition.occupiedAt !== 'function')
+      throw new TypeError('World partition must be an octree Partition');
+    this.materials = materials;
+    this.partition = partition;
+  }
+
+  /** Number of fixed chunks currently present in the partition hash. */
+  get chunkCount() { return this.partition.chunkCount; }
+
+  /** Number of stored full Mixel records, including hidden ones. */
+  get mixelCount() { return this.partition.mixelCount; }
+
+  /** Set of every stored full Mixel record. Read-only in practice. */
+  get mixels() { return this.partition.mixels; }
+
+  /** Fixed chunk entry (root octree and overlapping Mixels), or null. */
+  chunk(cx, cy, cz) { return this.partition.chunk(cx, cy, cz); }
+
+  /** Physical solidity query: true when the Planck holds matter. */
+  occupiedAt(x, y, z) { return this.partition.occupiedAt(x, y, z); }
+
+  /** Mixel record that owns this occupied Planck, or null. */
+  mixelAt(x, y, z) { return this.partition.mixelAt(x, y, z); }
+
+  /** Occupant stored on the owning Mixel, or null for empty space. */
+  occupantAt(x, y, z) { return this.partition.occupantAt(x, y, z); }
+
+  /**
+   * Resolve the material of an occupied Planck through the shared registry.
+   * A string occupant or a record with a registered id returns the canonical
+   * registry record. An unregistered occupant record is returned unchanged.
+   * Empty space returns null.
+   */
+  materialAt(x, y, z) {
+    const occupant = this.partition.occupantAt(x, y, z);
+    if (occupant == null) return null;
+    if (typeof occupant === 'string') return this.materials.get(occupant);
+    if (typeof occupant.id === 'string') {
+      const registered = this.materials.get(occupant.id);
+      if (registered) return registered;
+    }
+    return occupant;
+  }
+
+  /** A Planck address bound to this world's partition. */
+  planck(x, y, z) { return this.partition.planck(x, y, z); }
+
+  /** Store one full Mixel record and fill its Plancks in the fixed octree. */
+  addMixel(mixel) {
+    this.partition.addMixel(mixel);
+    return this;
+  }
+
+  /** Store several full Mixel records in order. */
+  addMixels(mixels) {
+    this.partition.addMixels(mixels);
+    return this;
+  }
+
+  /** Remove every chunk tree and Mixel record. */
+  clear() {
+    this.partition.clear();
+    return this;
+  }
+}
