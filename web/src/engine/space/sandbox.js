@@ -74,39 +74,42 @@ export function tileOccupied(tile,x,y,z){
  return occupied(level.trees[x<CHUNK?0:1],x%CHUNK,y-level.base,z);
 }
 
-// Rendering adapter. The fluid worker supplies continuous surface heights;
-// integer occupancy is derived locally, never sent back to the solver.
+// Wetness is sampled from the independent 3D fluid volume. Only deviations
+// from seeded liquid are stored, using canonical XYZ Planck addresses.
 export const WATER=Object.freeze({color:0x3396aa,roughness:.34,metalness:0});
-const address=(x,z)=>wrap(x,PERIOD)+PERIOD*wrap(z,PERIOD);
+export const waterAddress=(x,y,z)=>wrap(x,PERIOD)+PERIOD*(wrap(z,PERIOD)+PERIOD*(y+LIMIT));
+const wet=amount=>amount>1e-7;
 export class Water {
  constructor(floor,worker){
-  this.floor=floor;this.changes=new Map();this.dirty=new Set();
-  this.pending=0;this.busy=false;
-  this.worker=worker;
+  this.floor=floor;this.changes=new Map();this.byTile=new Map();this.dirty=new Set();
+  this.pending=0;this.busy=false;this.worker=worker;
   this.worker.onmessage=({data})=>{
    for(let i=0;i<data.length;i+=2){
-    const key=data[i],height=data[i+1],x=key%PERIOD,z=Math.floor(key/PERIOD);
-    const bed=this.floor(x,z),before=this.top(x,z,bed);
-    if(height===Math.max(bed,0))this.changes.delete(key);
-    else this.changes.set(key,height);
-    if(this.top(x,z,bed)!==before)this.invalidate(x,z);
+    const key=data[i],amount=data[i+1],x=key%PERIOD;
+    const yz=Math.floor(key/PERIOD),z=yz%PERIOD,y=Math.floor(yz/PERIOD)-LIMIT;
+    const rest=this.baseline(x,y,z),before=this.changes.get(key)??rest;
+    const id=tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK));
+    if(amount===rest){
+     this.changes.delete(key);this.byTile.get(id)?.delete(key);
+    }else{
+     this.changes.set(key,amount);
+     if(!this.byTile.has(id))this.byTile.set(id,new Map());
+     this.byTile.get(id).set(key,{x,y,z,amount});
+    }
+    if(wet(before)!==wet(amount))this.invalidate(x,z);
    }
    this.busy=false;
   };
   this.worker.onerror=e=>{console.error('Water solver:',e.message);this.busy=false};
  }
- surface(x,z,bed=this.floor(x,z)){
-  return this.changes.get(address(x,z))??Math.max(0,bed);
+ baseline(x,y,z,bed=this.floor(x,z)){
+  return Number(y>=bed&&y<0);
  }
- top(x,z,bed=this.floor(x,z)){
-  // Any positive intersection counts as wet. Ignore floating-point noise
-  // at integer boundaries (one ten-millionth of a Planck).
-  return Math.max(bed,Math.ceil(this.surface(x,z,bed)-1e-7));
+ amount(x,y,z,bed=this.floor(x,z)){
+  if(y<bed||y>=LIMIT||y< -LIMIT)return 0;
+  return this.changes.get(waterAddress(x,y,z))??this.baseline(x,y,z,bed);
  }
- occupied(x,y,z){
-  const bed=this.floor(x,z);
-  return y>=bed&&y<this.top(x,z,bed);
- }
+ occupied(x,y,z,bed=this.floor(x,z)){return wet(this.amount(x,y,z,bed))}
  advance(dt,body){
   this.pending=Math.min(.075,this.pending+dt);
   if(this.busy||this.pending<.025)return;
@@ -115,33 +118,42 @@ export class Water {
  }
  invalidate(x,z){
   const id=(a,b)=>tileId(Math.floor(a/WIDTH),Math.floor(b/CHUNK));
-  this.dirty.add(id(x,z));
-  this.dirty.add(id(x-1,z));this.dirty.add(id(x+1,z));
+  this.dirty.add(id(x,z));this.dirty.add(id(x-1,z));this.dirty.add(id(x+1,z));
   this.dirty.add(id(x,z-1));this.dirty.add(id(x,z+1));
  }
- // Pack equal vertical intervals into disjoint rectangular water MIXELs.
+ // Use the same volume-first MIXEL packer as terrain, with a wetness mask
+ // built for each bounded 3D region. No assumption about connected water.
  pack(tile){
   const x0=tile.i*WIDTH,z0=tile.k*CHUNK,bed=tile.heights;
-  const tops=new Int16Array(AREA),records=[];
-  let previous=new Map();
-  for(let z=0;z<CHUNK;z++){
-   const row=new Map();
-   for(let x=0;x<WIDTH;x++){
-    const i=z*WIDTH+x;
-    tops[i]=this.top(x0+x,z0+z,bed[i]);
+  const deviations=this.byTile.get(tileId(tile.i,tile.k));
+  let low=Math.min(0,...bed),high=0;
+  if(deviations)for(const {y} of deviations.values()){low=Math.min(low,y);high=Math.max(high,y+1)}
+  const records=[],layers=new Map();
+  for(let base=Math.floor(low/CHUNK)*CHUNK;base<high;base+=CHUNK){
+   const mask=new Uint8Array(AREA*CHUNK);
+   let count=0;
+   for(let i=0;i<AREA;i++){
+    const start=Math.max(0,bed[i]-base),end=Math.min(CHUNK,-base);
+    for(let y=start;y<end;y++){mask[y*AREA+i]=1;count++}
    }
-   for(let x=0;x<WIDTH;){
-    const i=z*WIDTH+x,y=bed[i],h=tops[i]-y;
-    if(!h){x++;continue}
-    let w=1;
-    while(x+w<WIDTH&&bed[i+w]===y&&tops[i+w]===tops[i])w++;
-    let m=previous.get(x);
-    if(m&&m.y===y&&m.h===h&&m.w===w)m.l++;
-    else{m={x,y,z,w,h,l:1};records.push(m)}
-    row.set(x,m);x+=w;
+   if(deviations)for(const {x,y,z,amount} of deviations.values()){
+    if(y<base||y>=base+CHUNK)continue;
+    const p=offset(x-x0,y-base,z-z0),value=Number(wet(amount));
+    count+=value-mask[p];mask[p]=value;
    }
-   previous=row;
+   if(!count)continue;
+   layers.set(base,mask);
+   const packed=pack(mask,count);
+   for(let p=0;p<packed.length;p+=6)records.push({
+    x:packed[p],y:base+packed[p+1],z:packed[p+2],
+    w:packed[p+3],h:packed[p+4],l:packed[p+5]
+   });
   }
-  return {records,tops};
+  const occupied=(x,y,z)=>{
+   if(x<0||z<0||x>=WIDTH||z>=CHUNK)return this.occupied(x0+x,y,z0+z);
+   const base=Math.floor(y/CHUNK)*CHUNK;
+   return !!layers.get(base)?.[offset(x,y-base,z)];
+  };
+  return {records,occupied};
  }
 }

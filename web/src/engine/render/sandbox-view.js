@@ -126,7 +126,7 @@ export class SandboxView {
  updateWater(batch){
   const {tile,mesh}=batch;
   if(batch.surface){mesh.remove(batch.surface);batch.surface.geometry.dispose();batch.surface=null}
-  const {records,tops}=this.water.pack(tile);
+  const {records,occupied}=this.water.pack(tile);
   batch.water=records;
   if(!records.length)return;
   const vertices=[],indices=[];
@@ -135,22 +135,28 @@ export class SandboxView {
    vertices.push(...a,...b,...c,...d);
    indices.push(i,i+1,i+2,i,i+2,i+3);
   }
-  const height=(x,z)=>x>=0&&z>=0&&x<WIDTH&&z<CHUNK?tops[x+WIDTH*z]:
-   this.water.top(tile.i*WIDTH+x,tile.k*CHUNK+z);
-  for(const {x,y,z,w,h,l,falling} of records){
+  // Extract only exposed faces from the actual three-dimensional
+  // occupied bounds. Dry gaps and detached water can exist at any Y.
+  const x0=tile.i*WIDTH,z0=tile.k*CHUNK;
+  const exposed=(x,y,z)=>!occupied(x,y,z)&&y>=(x>=0&&x<WIDTH&&z>=0&&z<CHUNK?tile.heights[x+WIDTH*z]:this.water.floor(x0+x,z0+z));
+  // Merge each rectangular face's visible cells into runs before emitting.
+  function face(u0,u1,v0,v1,visible,emit){
+   for(let v=v0;v<v1;v++){
+    for(let u=u0;u<u1;){
+     if(!visible(u,v)){u++;continue}
+     let end=u+1;while(end<u1&&visible(end,v))end++;
+     emit(u,end,v,v+1);u=end;
+    }
+   }
+  }
+  for(const {x,y,z,w,h,l} of records){
    const X=x+w,Y=y+h,Z=z+l;
-   if(falling)quad([x,y,z],[X,y,z],[X,y,Z],[x,y,Z]);
-   quad([x,Y,z],[x,Y,Z],[X,Y,Z],[X,Y,z]);
-   for(let i=x;i<X;i++){
-    const a=Math.max(y,height(i,z-1)),b=Math.max(y,height(i,Z));
-    if(a<Y)quad([i,a,z],[i,Y,z],[i+1,Y,z],[i+1,a,z]);
-    if(b<Y)quad([i,b,Z],[i+1,b,Z],[i+1,Y,Z],[i,Y,Z]);
-   }
-   for(let j=z;j<Z;j++){
-    const a=Math.max(y,height(x-1,j)),b=Math.max(y,height(X,j));
-    if(a<Y)quad([x,a,j],[x,a,j+1],[x,Y,j+1],[x,Y,j]);
-    if(b<Y)quad([X,b,j],[X,Y,j],[X,Y,j+1],[X,b,j+1]);
-   }
+   face(x,X,z,Z,(i,j)=>exposed(i,Y,j),(i,I,j,J)=>quad([i,Y,j],[i,Y,J],[I,Y,J],[I,Y,j]));
+   face(x,X,z,Z,(i,j)=>exposed(i,y-1,j),(i,I,j,J)=>quad([i,y,j],[I,y,j],[I,y,J],[i,y,J]));
+   face(x,X,y,Y,(i,j)=>exposed(i,j,z-1),(i,I,j,J)=>quad([i,j,z],[i,J,z],[I,J,z],[I,j,z]));
+   face(x,X,y,Y,(i,j)=>exposed(i,j,Z),(i,I,j,J)=>quad([i,j,Z],[I,j,Z],[I,J,Z],[i,J,Z]));
+   face(z,Z,y,Y,(i,j)=>exposed(x-1,j,i),(i,I,j,J)=>quad([x,j,i],[x,j,I],[x,J,I],[x,J,i]));
+   face(z,Z,y,Y,(i,j)=>exposed(X,j,i),(i,I,j,J)=>quad([X,j,i],[X,J,i],[X,J,I],[X,j,I]));
   }
   const geo=new T.BufferGeometry();
   geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
@@ -171,9 +177,8 @@ export class SandboxView {
   for(let i=0;i<points.count;i++){
    const x=points.getX(i),z=points.getZ(i);
    const bed=Math.round(points.getY(i)*PER_METER);
-   const top=this.water.top((mesh.position.x+x)*PER_METER,(mesh.position.z+z)*PER_METER,bed);
-   wet[i]=Number(top>bed);
-   vertices[3*i]=x;vertices[3*i+1]=wet[i]?top/PER_METER:0;vertices[3*i+2]=z;
+   wet[i]=Number(this.water.occupied((mesh.position.x+x)*PER_METER,-1,(mesh.position.z+z)*PER_METER,bed));
+   vertices[3*i]=x;vertices[3*i+1]=0;vertices[3*i+2]=z;
   }
   for(let z=0;z<side;z++)for(let x=0;x<side;x++){
    const a=z*(side+1)+x,b=a+side+1;

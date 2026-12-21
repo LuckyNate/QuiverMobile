@@ -1,207 +1,244 @@
-import {PERIOD,wrap,elevation} from './sandbox.js';
+import {PERIOD,LIMIT,wrap,elevation,waterAddress} from './sandbox.js';
 import {PER_METER} from './mixel.js';
 
-// Surface-band staggered MAC grid (10 cm cells), in Plancks and seconds.
-// The hydrostatic interior below this band remains implicit. The free surface
-// is tracked as volume per column; the solver retains fractional volume.
-const DT=1/40,G=9.81*PER_METER,DEEP=10,H=22;
-const MAX_COLUMNS=1800,ACTIVE_RADIUS=20;
-const keyOf=(x,z)=>wrap(x,PERIOD)+PERIOD*wrap(z,PERIOD);
-const field=()=>new Float32Array(H+1);
-const speed=v=>Math.max(-18,Math.min(18,v));
-const links=[[1,0,'right','left'],[-1,0,'left','right'],[0,1,'front','back'],[0,-1,'back','front']];
+// Finite-volume liquid on fixed XYZ addresses. Fill is fluid volume in
+// units of a Planck volume, solely a solver property. The three velocity
+// arrays represent the positive faces of each cell (a staggered MAC grid).
+const N=32, NY=24, SLICE=N*N, COUNT=SLICE*NY;
+const DT=.025,G=9.81*PER_METER,MAX_SPEED=11;
+const STRIDE=[1,SLICE,N];
+const signSpeed=v=>Math.max(-MAX_SPEED,Math.min(MAX_SPEED,v));
+const idx=(x,y,z)=>x+N*z+SLICE*y;
+const array=()=>new Float64Array(COUNT);
 
 export class Fluid {
- constructor(bed=elevation){
-  this.bed=bed;this.cells=new Map();this.state=new Map();this.changed=new Map();
-  this.time=0;
+ constructor(solid=(x,y,z)=>y<elevation(x,z)){
+  this.solid=solid;
+  this.state=new Map();this.changed=new Map();
+  this.fill=array();this.p=array();this.rhs=array();
+  this.u=[array(),array(),array()];this.pred=[array(),array(),array()];
+  this.q=[array(),array(),array()];this.inflow=array();this.outflow=array();
+  this.delta=array();this.terrain=new Uint8Array(COUNT);this.blocked=new Uint8Array(COUNT);
+  this.neighbors=STRIDE.map(()=>new Int32Array(COUNT).fill(-1));
+  this.prev=STRIDE.map(()=>new Int32Array(COUNT).fill(-1));
+  this.keys=array();this.time=0;this.origin=null;
  }
- column(x,z){
-  const key=keyOf(x,z);
-  let c=this.cells.get(key);
-  if(c)return c;
-  if(this.cells.size>=MAX_COLUMNS)return null;
-  if(this.center&&(Math.abs(wrap(x-this.center.x+PERIOD/2,PERIOD)-PERIOD/2)>ACTIVE_RADIUS||
-    Math.abs(wrap(z-this.center.z+PERIOD/2,PERIOD)-PERIOD/2)>ACTIVE_RADIUS))return null;
-  x=key%PERIOD;z=Math.floor(key/PERIOD);
-  const bed=this.bed(x,z),rest=Math.max(bed,0),saved=this.state.get(key);
-  if(bed>=H-DEEP)return null;
-  c={x,z,key,bed,rest,h:saved??rest,
-   bottom:Math.max(0,bed+DEEP),n:0,
-   u:field(),v:field(),w:field(),U:field(),V:field(),W:field(),
-   pressure:field(),rhs:field(),load:0,age:0,energy:1};
-  c.pressure.fill(G*DT*c.h);
-  this.cells.set(key,c);
-  for(const [dx,dz,side,back] of links){
-   const other=this.cells.get(keyOf(x+dx,z+dz));
-   if(other){c[side]=other;other[back]=c}
+ baseline(x,y,z){return y<0&&!this.solid(x,y,z)?1:0}
+ sample(x,y,z){
+  const key=waterAddress(x,y,z);
+  if(this.origin){
+   const [ox,oy,oz]=this.origin,dx=wrap(x-ox,PERIOD),dz=wrap(z-oz,PERIOD),dy=y-oy;
+   if(dx<N&&dy>=0&&dy<NY&&dz<N)return this.fill[idx(dx,dy,dz)];
   }
-  return c;
+  return this.state.get(key)?.fill??this.baseline(x,y,z);
  }
- // Body velocity and submerged draft impose local momentum and pressure.
- // Pressure, not a scripted wake, drives the subsequent flow.
- body({x,z,feet,radius,vx,vy,vz}){
-  // Query the physical surface, independently of rendered occupancy.
-  const r=Math.ceil(radius);
-  let immersed=false;
-  for(let j=-r;j<=r&&!immersed;j++)for(let i=-r;i<=r;i++){
-   if(i*i+j*j>radius*radius)continue;
-   const key=keyOf(x+i,z+j),bed=this.bed(x+i,z+j);
-   const h=this.cells.get(key)?.h??this.state.get(key)??Math.max(bed,0);
-   if(h>Math.max(bed,feet)){immersed=true;break}
-  }
-  if(!immersed)return;
-  this.center={x,z};
-  for(const [key,c] of this.cells){
-   const dx=wrap(c.x-x+PERIOD/2,PERIOD)-PERIOD/2,dz=wrap(c.z-z+PERIOD/2,PERIOD)-PERIOD/2;
-   if(Math.abs(dx)>ACTIVE_RADIUS||Math.abs(dz)>ACTIVE_RADIUS)this.retire(key,c);
-  }
+ submerged(body){
+  if(!body)return false;
+  const {x,z,feet,radius}=body,r=Math.ceil(radius+1);
   for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++){
-   const d2=i*i+j*j;
-   if(d2>radius*radius)continue;
-   const c=this.column(x+i,z+j);
-   if(!c)continue;
-   const draft=Math.min(18,c.h-Math.max(c.bed,feet));
-   if(draft<=0)continue;
-   c.age=0;
-   c.load=Math.min(12,draft)*(1-d2/(radius*radius+1));
-   const lo=Math.max(c.bottom,Math.floor(feet)+DEEP);
-   const hi=Math.min(H,Math.ceil(Math.min(c.h,feet+18))+DEEP);
-   for(let k=lo;k<hi;k++){
-    c.u[k]+=.5*(speed(vx)-c.u[k]);
-    c.w[k]+=.5*(speed(vz)-c.w[k]);
-    c.v[k]+=.5*(speed(vy)-c.v[k]);
+   if(i*i+j*j>(radius+1)**2)continue;
+   for(let y=Math.floor(feet);y<Math.ceil(feet+17);y++)
+    if(this.sample(x+i,y,z+j)>1e-6)return true;
+  }
+  return false;
+ }
+ save(persist=false){
+  const [ox,oy,oz]=this.origin;
+  for(let y=0;y<NY;y++)for(let z=0;z<N;z++)for(let x=0;x<N;x++){
+   const i=idx(x,y,z),key=this.keys[i],v=this.fill[i];
+   if(this.terrain[i])continue;
+   const rest=oy+y<0?1:0;
+   if(persist){
+    const velocity=this.u.map(a=>a[i]);
+    if(v!==rest||velocity.some(a=>Math.abs(a)>1e-5))this.state.set(key,{fill:v,velocity});
+    else this.state.delete(key);
+   }
+   if(v!==(this.last?.get(key)??rest)){
+    this.changed.set(key,v);
+    if(v===rest)this.last.delete(key);else this.last.set(key,v);
    }
   }
  }
- prepare(){
-  const front=[];
-  for(const c of this.cells.values()){
-   if((!c.left||!c.right||!c.back||!c.front)&&
-     (c.load||c.energy>.25||Math.abs(c.h-c.rest)>.08))front.push(c);
-  }
-  for(const c of front)for(const [dx,dz,side] of links)
-   if(!c[side])this.column(c.x+dx,c.z+dz);
-  for(const c of this.cells.values()){
-   c.n=c.h<=c.bed?c.bottom:Math.min(H,Math.max(c.bottom+1,DEEP+Math.ceil(c.h)));
-   c.pressure[c.n]=G*DT*(c.h+c.load);
-   c.energy=0;c.delta=0;c.out=0;
+ load(body){
+  if(this.origin)this.save(true);
+  const x=body.x,z=body.z,feet=Math.floor(body.feet);
+  // Active 3D window follows the disturbance, using the canonical world
+  // coordinates. All unmodified water and terrain outside it are implicit.
+  const cy=Math.abs(feet)<NY/2?0:feet+5;
+  this.origin=[x-(N>>1),Math.max(-LIMIT,Math.min(LIMIT-NY,cy-(NY>>1))),z-(N>>1)];
+  if(!this.last)this.last=new Map();
+  const [ox,oy,oz]=this.origin;
+  for(let j=0;j<NY;j++)for(let k=0;k<N;k++)for(let i=0;i<N;i++){
+   const a=idx(i,j,k),X=ox+i,Y=oy+j,Z=oz+k,key=waterAddress(X,Y,Z);
+   this.keys[a]=key;
+   this.terrain[a]=Number(this.solid(X,Y,Z));
+   const stored=this.state.get(key);
+   this.fill[a]=this.terrain[a]?0:stored?.fill??Number(Y<0);
+   this.p[a]=0;
+   for(let d=0;d<3;d++){
+    this.u[d][a]=stored?.velocity[d]??0;
+    const coord=[i,j,k][d],size=d===1?NY:N;
+    this.neighbors[d][a]=coord+1<size?a+STRIDE[d]:-1;
+    this.prev[d][a]=coord>0?a-STRIDE[d]:-1;
+   }
   }
  }
- // Upwind advection on the three staggered velocity fields.
- advect(){
-  for(const c of this.cells.values()){
-   const {left:l,right:r,back:b,front:f}=c,lo=c.bottom,hi=c.n;
-   c.U.fill(0);c.V.fill(0);c.W.fill(0);
-   for(let k=lo;k<hi;k++){
-    const u=.5*(c.u[k]+(l?.u[k]||0)),w=.5*(c.w[k]+(b?.w[k]||0));
-    const v=.5*(c.v[k]+(k>lo?c.v[k-1]:0));
-    const a=u>=0?l:r,d=w>=0?b:f,j=Math.max(lo,Math.min(hi-1,k+(v>=0?-1:1)));
-    const scale=DT/Math.max(1,DT*(Math.abs(u)+Math.abs(v)+Math.abs(w)));
-    const x=Math.abs(u)*scale,y=Math.abs(v)*scale,z=Math.abs(w)*scale,s=1-x-y-z;
-    c.U[k]=.985*(s*c.u[k]+x*(a?.u[k]||0)+y*c.u[j]+z*(d?.u[k]||0));
-    c.V[k]=.985*(s*c.v[k]+x*(a?.v[k]||0)+y*c.v[j]+z*(d?.v[k]||0));
-    c.W[k]=.985*(s*c.w[k]+x*(a?.w[k]||0)+y*c.w[j]+z*(d?.w[k]||0));
+ track(body){
+  if(!body)return;
+  // While active, read the current simulation, not a render-derived query.
+  if(!this.submerged(body))return;
+  if(!this.origin){this.load(body);return}
+  const [x,y,z]=this.origin;
+  const dx=wrap(body.x-x,PERIOD),dz=wrap(body.z-z,PERIOD);
+  if(dx<8||dx>=N-8||dz<8||dz>=N-8||body.feet<y-2||body.feet>=y+NY-4)this.load(body);
+ }
+ // A newly occupied solid cell cannot keep its water. Move its volume
+ // along connected open cells to the nearest available capacity. This is
+ // the conservative swept-volume boundary update for a moving occupant.
+ solidBoundary(body){
+  this.blocked.set(this.terrain);
+  if(!body)return;
+  const [ox,oy,oz]=this.origin,covered=[];
+  const r=Math.ceil(body.radius),bx=wrap(body.x-ox,PERIOD),bz=wrap(body.z-oz,PERIOD);
+  let displaced=0;
+  for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++){
+   if(i*i+j*j>body.radius*body.radius)continue;
+   const x=bx+i,z=bz+j;
+   if(x<0||z<0||x>=N||z>=N)continue;
+   for(let y=Math.max(0,Math.floor(body.feet)-oy);y<Math.min(NY,Math.ceil(body.feet+17)-oy);y++){
+    const a=idx(x,y,z);
+    if(this.terrain[a])continue;
+    this.blocked[a]=1;covered.push(a);displaced+=this.fill[a];
    }
-   // A face is shared by two columns, including wet-to-dry faces.
-   for(const [other,prev,next] of [[r,c.u,c.U],[f,c.w,c.W]]){
-    if(!other){next.fill(0);continue}
-    next.fill(0,0,Math.max(lo,other.bottom));
-    for(let k=Math.max(hi,other.bottom);k<other.n;k++)next[k]=.985*prev[k];
+  }
+  if(!displaced)return;
+  // Flood the connected fluid/air domain from the body's swept faces.
+  // Capacity is gathered before writing so a closed, full region cannot
+  // lose liquid when the moving boundary cannot make room.
+  const seen=new Uint8Array(COUNT),queue=[],destinations=[];
+  let capacity=0;
+  for(const a of covered){
+   seen[a]=1;
+   for(let d=0;d<3;d++)for(const b of [this.neighbors[d][a],this.prev[d][a]]){
+    if(b>=0&&!this.blocked[b]&&!seen[b]){seen[b]=1;queue.push(b)}
+   }
+  }
+  for(let i=0;i<queue.length&&capacity<displaced;i++){
+   const a=queue[i],free=1-this.fill[a];
+   if(free>0){destinations.push(a);capacity+=free}
+   for(let d=0;d<3;d++)for(const b of [this.neighbors[d][a],this.prev[d][a]]){
+    if(b>=0&&!this.blocked[b]&&!seen[b]){seen[b]=1;queue.push(b)}
+   }
+  }
+  if(capacity+1e-9<displaced){for(const a of covered)this.blocked[a]=0;return}
+  for(const a of covered)this.fill[a]=0;
+  for(const a of destinations){
+   const amount=Math.min(displaced,1-this.fill[a]);this.fill[a]+=amount;displaced-=amount;
+   if(displaced<=1e-12)break;
+  }
+ }
+ // Advection of the three velocity fields with a CFL-limited upwind step.
+ // Gravity acts on Y; a moving body transfers momentum into intersecting
+ // fluid faces. Pressure propagates this input through neighboring cells.
+ predict(body){
+  const [ox,oy,oz]=this.origin;
+  for(let a=0;a<COUNT;a++){
+   const x=a%N,y=Math.floor(a/SLICE),z=Math.floor(a/N)%N;
+   const X=ox+x,Y=oy+y,Z=oz+z;
+   for(let d=0;d<3;d++){
+    const b=this.neighbors[d][a],out=this.pred[d];
+    if(b<0||this.blocked[a]||this.blocked[b]||Math.max(this.fill[a],this.fill[b])<1e-8){out[a]=0;continue}
+    let value=this.u[d][a],total=0,adv=0;
+    for(let e=0;e<3;e++){
+     const v=this.u[e][a],from=v>=0?this.prev[e][a]:this.neighbors[e][a];
+     if(from<0||this.blocked[from])continue;
+     const t=Math.abs(v)*DT;total+=t;adv+=t*(this.u[d][from]-value);
+    }
+    value+=adv/Math.max(1,total);
+    // Gravity is included in the pressure potential below.
+    if(body){
+     const dx=wrap(X-body.x+PERIOD/2,PERIOD)-PERIOD/2,dz=wrap(Z-body.z+PERIOD/2,PERIOD)-PERIOD/2;
+     const distance=dx*dx+dz*dz;
+     if(distance<=(body.radius+2)**2&&Y>=body.feet-1&&Y<body.feet+18){
+      const weight=.75*(1-distance/(body.radius+2)**2);
+      value+=(signSpeed([body.vx,body.vy,body.vz][d])-value)*weight;
+     }
+    }
+    out[a]=signSpeed(value*.997);
    }
   }
  }
  project(){
-  // Solve for dt * (p/density + g*y). At the free surface p=0,
-  // so the Dirichlet boundary is g*h*dt. Hydrostatic water stays still.
-  for(const c of this.cells.values())for(let k=c.bottom;k<c.n;k++){
-   c.rhs[k]=c.U[k]-(c.left?.U[k]||0)+c.W[k]-(c.back?.W[k]||0)
-    +c.V[k]-(k>c.bottom?c.V[k-1]:0);
-  }
-  // Warm-started pressure projection. Solid faces have no normal flux.
-  for(let pass=0;pass<14;pass++)for(const c of this.cells.values()){
-   const {left:l,right:r,back:b,front:f,pressure:p}=c;
-   for(let k=c.n-1;k>=c.bottom;k--){
-    let sum=p[k+1]-c.rhs[k],count=1;
-    if(k>c.bottom){sum+=p[k-1];count++}
-    const air=(k-DEEP+.5)*G*DT;
-    if(l&&k>=l.bottom){sum+=k<l.n?l.pressure[k]:air;count++}
-    if(r&&k>=r.bottom){sum+=k<r.n?r.pressure[k]:air;count++}
-    if(b&&k>=b.bottom){sum+=k<b.n?b.pressure[k]:air;count++}
-    if(f&&k>=f.bottom){sum+=k<f.n?f.pressure[k]:air;count++}
-    p[k]+=1.45*(sum/count-p[k]);
+  const p=this.p,terrain=this.blocked,oy=this.origin[1],g=G*DT;
+  // Solve for dt*(pressure/density + g*y). This exactly balances the
+  // hydrostatic seed. Air pressure is zero at the local shared face.
+  // Gravity remains active on partially filled, freely moving cells.
+  for(let a=0;a<COUNT;a++){
+   if(terrain[a]||this.fill[a]<.99){p[a]=0;continue}
+   let div=0;
+   for(let d=0;d<3;d++){
+    const b=this.prev[d][a];
+    div+=this.pred[d][a]-(b>=0?this.pred[d][b]:0);
    }
+   this.rhs[a]=div;
   }
-  for(const c of this.cells.values()){
-   c.v.fill(0);
-   for(let k=c.bottom;k<c.n;k++){
-    c.v[k]=speed(c.V[k]+c.pressure[k]-c.pressure[k+1]);
-    c.energy=Math.max(c.energy,Math.abs(c.v[k]));
+  for(let pass=0;pass<18;pass++)for(let a=0;a<COUNT;a++){
+   if(terrain[a]||this.fill[a]<.99)continue;
+   const y=oy+Math.floor(a/SLICE)+.5;
+   let sum=-this.rhs[a],n=0;
+   for(let d=0;d<3;d++){
+    const b=this.neighbors[d][a],c=this.prev[d][a],half=d===1?.5:0;
+    if(b>=0&&!terrain[b]){sum+=this.fill[b]>=.99?p[b]:g*(y+half);n++}
+    if(c>=0&&!terrain[c]){sum+=this.fill[c]>=.99?p[c]:g*(y-half);n++}
    }
-   c.fx=projectFace(c,c.right,c.u,c.U);
-   c.fz=projectFace(c,c.front,c.w,c.W);
+   if(n)p[a]+=1.5*(sum/n-p[a]);
   }
+  for(let a=0;a<COUNT;a++)for(let d=0;d<3;d++){
+   const b=this.neighbors[d][a];
+   if(b<0||terrain[a]||terrain[b]||Math.max(this.fill[a],this.fill[b])<1e-8){this.u[d][a]=0;continue}
+   const A=this.fill[a]>=.99,B=this.fill[b]>=.99;
+   const face=g*(oy+Math.floor(a/SLICE)+.5+(d===1?.5:0));
+   const force=A||B?(A?p[a]:face)-(B?p[b]:face):(d===1?-g:0);
+   this.u[d][a]=signSpeed(this.pred[d][a]+force);
+  }
+ }
+ // Flux = axial velocity * open face area * dt. All three axes
+ // exchange mass simultaneously. No fill is created or deleted. The
+ // destination capacity and donor mass limit exchanges at free surfaces.
+ transport(){
+  const fill=this.fill;
+  this.inflow.fill(0);this.outflow.fill(0);this.delta.fill(0);
+  for(let a=0;a<COUNT;a++)for(let d=0;d<3;d++){
+   const b=this.neighbors[d][a],v=this.u[d][a];
+   let q=0;
+   if(b>=0&&v){
+    const donor=v>0?a:b,dest=v>0?b:a;
+    if(fill[donor]>0&&fill[dest]<1)q=v*DT*Math.min(1,fill[donor])*Math.min(1,1-fill[dest]);
+    this.outflow[donor]+=Math.abs(q);this.inflow[dest]+=Math.abs(q);
+   }
+   this.q[d][a]=q;
+  }
+  for(let a=0;a<COUNT;a++)for(let d=0;d<3;d++){
+   const q=this.q[d][a];
+   if(!q)continue;
+   const b=this.neighbors[d][a],donor=q>0?a:b,dest=q>0?b:a;
+   const moved=q*Math.min(1,fill[donor]/this.outflow[donor],(1-fill[dest])/this.inflow[dest]);
+   this.delta[a]-=moved;this.delta[b]+=moved;
+  }
+  for(let a=0;a<COUNT;a++)fill[a]=Math.max(0,Math.min(1,fill[a]+this.delta[a]));
  }
  step(body){
-  if(body)this.body(body);
-  if(!this.cells.size)return;
-  this.prepare();this.advect();this.project();
-  // Face area in wet Plancks times axial velocity times dt.
-  // Each signed flux is debited and credited exactly once.
-  for(const c of this.cells.values()){
-   if(c.fx)transfer(c,c.right,c.fx);
-   if(c.fz)transfer(c,c.front,c.fz);
-  }
-  for(const c of this.cells.values()){
-   const h=Math.max(c.bed,c.h+c.delta);
-   if(h!==c.h){c.h=h;this.changed.set(c.key,h)}
-
-   c.age=c.energy>.15||Math.abs(c.delta)>.004||c.load?0:c.age+1;
-   c.load=0;
-  }
- }
- // Publish physical surface elevations as floating-point values.
- // No occupancy, rounding, or graphics state is part of this solver.
- publish(){
-  const changes=new Float64Array(this.changed.size*2);
-  let i=0;
-  for(const [key,h] of this.changed){changes[i++]=key;changes[i++]=h}
-  this.changed.clear();
-  for(const [key,c] of this.cells){
-   if(c.age<40||c.left?.age<24||c.right?.age<24||c.front?.age<24||c.back?.age<24)continue;
-   this.retire(key,c);
-  }
-  return changes;
- }
- retire(key,c){
-  if(c.h!==c.rest)this.state.set(key,c.h);
-  else this.state.delete(key);
-  this.cells.delete(key);
-  for(const [,,side,back] of links)if(c[side])c[side][back]=null;
+  this.track(body);
+  if(!this.origin)return;
+  this.solidBoundary(body);this.predict(body);this.project();this.transport();
+  this.save();
  }
  advance(dt,body){
   this.time+=dt;
   while(this.time>=DT){this.time-=DT;this.step(body)}
-  return this.publish();
+  const result=new Float64Array(this.changed.size*2);
+  let i=0;
+  for(const [key,fill] of this.changed){result[i++]=key;result[i++]=fill}
+  this.changed.clear();return result;
  }
-}
-function projectFace(c,d,u,pred){
- u.fill(0);
- if(!d)return 0;
- let flux=0;
- for(let k=Math.max(c.bottom,d.bottom);k<Math.max(c.n,d.n);k++){
-  const air=(k-DEEP+.5)*G*DT;
-  const v=speed(pred[k]+(k<c.n?c.pressure[k]:air)-(k<d.n?d.pressure[k]:air));
-  const donor=v>0?c:d,wet=Math.min(1,Math.max(0,donor.h+DEEP-k));
-  if(!wet)continue;
-  u[k]=v;flux+=v*DT*wet;
-  c.energy=Math.max(c.energy,Math.abs(v));d.energy=Math.max(d.energy,Math.abs(v));
- }
- if(flux>0)c.out+=flux;else d.out-=flux;
- return flux;
-}
-function transfer(c,d,q){
- const donor=q>0?c:d;
- const moved=q*Math.min(1,Math.max(0,donor.h-donor.bed)/donor.out);
- c.delta-=moved;d.delta+=moved;
 }
