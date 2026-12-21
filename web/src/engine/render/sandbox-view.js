@@ -1,5 +1,4 @@
 import * as T from 'three';
-import {waterSurface} from './water-surface.js';
 import {PER_METER} from '../space/mixel.js';
 import {WATER,SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
 
@@ -41,7 +40,11 @@ export class SandboxView {
   this.waterMaterial.onBeforeCompile=p=>{
    p.vertexShader='varying vec2 waterXZ;\n'+p.vertexShader.replace('#include <begin_vertex>',`
     #include <begin_vertex>
-    waterXZ=(modelMatrix*vec4(position,1.)).xz-cameraPosition.xz;
+    vec4 waterPos=vec4(position,1.);
+    #ifdef USE_INSTANCING
+      waterPos=instanceMatrix*waterPos;
+    #endif
+    waterXZ=(modelMatrix*waterPos).xz-cameraPosition.xz;
    `);
    p.fragmentShader='varying vec2 waterXZ;\n'+p.fragmentShader.replace('#include <fog_fragment>',`
     float radius=length(waterXZ);
@@ -122,49 +125,54 @@ export class SandboxView {
   this.scene.add(mesh);
   return mesh;
  }
- // Extract the rounded external surface of the union of wet MIXELs.
+ // Render packed water directly with the shared unit cube.
  updateWater(batch){
   const {tile,mesh}=batch;
-  if(batch.surface){mesh.remove(batch.surface);batch.surface.geometry.dispose();batch.surface=null}
+  if(batch.surface){mesh.remove(batch.surface);batch.surface.dispose();batch.surface=null}
   const {records}=this.water.pack(tile);
   batch.water=records;
-  const {positions,normals,indices}=waterSurface(tile,this.water,records);
-  if(!indices.length)return;
-  const geo=new T.BufferGeometry();
-  geo.setAttribute('position',new T.BufferAttribute(positions,3));
-  geo.setAttribute('normal',new T.BufferAttribute(normals,3));
-  geo.setIndex(indices);
-  const surface=new T.Mesh(geo,this.waterMaterial);
-  surface.scale.setScalar(1/PER_METER);
+  if(!records.length)return;
+  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,records.length),m=new T.Matrix4();
+  for(let i=0;i<records.length;i++){
+   const {x,y,z,w,h,l}=records[i];
+   m.makeScale(w/PER_METER,h/PER_METER,l/PER_METER);
+   m.setPosition((x+w/2)/PER_METER,(y+h/2)/PER_METER,(z+l/2)/PER_METER);
+   surface.setMatrixAt(i,m);
+  }
   surface.renderOrder=2;batch.surface=surface;mesh.add(surface);
  }
- // Coarse occupancy samples share the terrain lattice. Dry triangles have
- // no water. Loaded exact tiles take ownership of their entire footprint.
+ // Far LOD also draws shared cube instances. Greedily combine the
+ // coarse wet samples into rectangular MIXELs; omit exact loaded tiles.
  patchWater(mesh){
   const old=mesh.userData.water;
-  if(old){mesh.remove(old);old.geometry.dispose();mesh.userData.water=null}
-  const points=mesh.geometry.attributes.position,side=PATCH/STEP;
-  const vertices=new Float32Array(points.count*3),wet=new Uint8Array(points.count);
+  if(old){mesh.remove(old);old.dispose();mesh.userData.water=null}
+  const side=PATCH/STEP,wet=new Uint8Array(side*side);
   const x0=mesh.position.x-PATCH/2,z0=mesh.position.z-PATCH/2;
-  const indices=[];
-  for(let i=0;i<points.count;i++){
-   const x=points.getX(i),z=points.getZ(i);
-   const bed=Math.round(points.getY(i)*PER_METER);
-   wet[i]=Number(this.water.occupied((mesh.position.x+x)*PER_METER,-1,(mesh.position.z+z)*PER_METER,bed));
-   vertices[3*i]=x;vertices[3*i+1]=0;vertices[3*i+2]=z;
-  }
   for(let z=0;z<side;z++)for(let x=0;x<side;x++){
-   const a=z*(side+1)+x,b=a+side+1;
-   if(!(wet[a]||wet[b]||wet[a+1]||wet[b+1]))continue;
-   if(this.batches.has(tileId(Math.floor((x0+x*STEP)/TILE_X),Math.floor((z0+z*STEP)/TILE_Z))))continue;
-   if(wet[a]||wet[b]||wet[a+1])indices.push(a,b,a+1);
-   if(wet[b]||wet[b+1]||wet[a+1])indices.push(b,b+1,a+1);
+   const X=x0+(x+.5)*STEP,Z=z0+(z+.5)*STEP;
+   if(this.batches.has(tileId(Math.floor(X/TILE_X),Math.floor(Z/TILE_Z))))continue;
+   wet[x+z*side]=Number(this.water.occupied(X*PER_METER,-1,Z*PER_METER));
   }
-  if(!indices.length)return;
-  const geo=new T.BufferGeometry();
-  geo.setAttribute('position',new T.BufferAttribute(vertices,3));
-  geo.setIndex(indices);geo.computeVertexNormals();
-  const surface=new T.Mesh(geo,this.waterMaterial);
+  const boxes=[];
+  for(let z=0;z<side;z++)for(let x=0;x<side;x++){
+   const p=x+z*side;if(!wet[p])continue;
+   let w=1,l=1;
+   while(x+w<side&&wet[p+w])w++;
+   extend:while(z+l<side){
+    for(let i=0;i<w;i++)if(!wet[p+l*side+i])break extend;
+    l++;
+   }
+   for(let j=0;j<l;j++)wet.fill(0,p+j*side,p+j*side+w);
+   boxes.push([x,z,w,l]);
+  }
+  if(!boxes.length)return;
+  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,boxes.length),m=new T.Matrix4();
+  for(let i=0;i<boxes.length;i++){
+   const [x,z,w,l]=boxes[i];
+   m.makeScale(w*STEP,1/PER_METER,l*STEP);
+   m.setPosition((x+w/2)*STEP-PATCH/2,-.5/PER_METER,(z+l/2)*STEP-PATCH/2);
+   surface.setMatrixAt(i,m);
+  }
   surface.renderOrder=2;mesh.userData.water=surface;mesh.add(surface);
  }
  streamDistanceField({x,z}){
@@ -195,7 +203,7 @@ export class SandboxView {
     mesh.visible=true;
    }
   for(const [id,mesh] of this.patches)if(!mesh.visible){
-   mesh.userData.water?.geometry.dispose();
+   mesh.userData.water?.dispose();
    this.scene.remove(mesh);mesh.geometry.dispose();this.patches.delete(id);
   }
  }
@@ -216,7 +224,7 @@ export class SandboxView {
  }
  remove(id){
   const {mesh,surface}=this.batches.get(id);
-  surface?.geometry.dispose();this.water.dirty.add(id);
+  surface?.dispose();this.water.dirty.add(id);
   this.scene.remove(mesh);mesh.dispose();this.batches.delete(id);
  }
  render(position,yaw,pitch){

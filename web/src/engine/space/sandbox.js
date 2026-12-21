@@ -117,10 +117,7 @@ export class Water {
   this.pending=0;
  }
  invalidate(x,z){
-  // The render surface reads a two-Planck halo, including diagonals.
-  for(const dx of [-2,0,2])for(const dz of [-2,0,2]){
-   this.dirty.add(tileId(Math.floor((x+dx)/WIDTH),Math.floor((z+dz)/CHUNK)));
-  }
+  this.dirty.add(tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK)));
  }
  // Use the same volume-first MIXEL packer as terrain, with a wetness mask
  // built for each bounded 3D region. No assumption about connected water.
