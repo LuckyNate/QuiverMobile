@@ -7,7 +7,7 @@ const eye=1.65,head=.15,radius=.25,ceiling=LIMIT/PER_METER;
 class Field {
  constructor(view){
   this.view=view;
-  this.water=view.water=new Water((x,z)=>this.column(x,z));
+  this.water=view.water=new Water((x,z)=>this.column(x,z),new Worker(new URL('../engine/space/water-worker.js',import.meta.url),{type:'module'}));
   this.queue=[];this.workers=[];this.wanted=new Set();
   try{
    for(let i=0;i<2;i++){
@@ -195,19 +195,12 @@ export function startSandbox(app){
   const ax=moveX+pressed('KeyD')-pressed('KeyA'),az=moveZ+pressed('KeyS')-pressed('KeyW');
   const speed=(flying?14:6)*dt/Math.max(1,Math.hypot(ax,az));
   const dx=(ax*Math.cos(yaw)+az*Math.sin(yaw))*speed,dz=(az*Math.cos(yaw)-ax*Math.sin(yaw))*speed;
-  const beforeX=p.x,beforeZ=p.z;
+  const beforeX=p.x,beforeZ=p.z,beforeY=p.y;
   const n=Math.max(1,Math.ceil(Math.hypot(dx,dz)*PER_METER));
   for(let i=0;i<n;i++){
-   const x=Math.floor(p.x*PER_METER),z=Math.floor(p.z*PER_METER);
    const limit=p.y-eye+(!flying&&grounded ? .41 : .001);
    if(field.floor(p.x+dx/n,p.z)<=limit)p.x=wrap(p.x+dx/n);
    if(field.floor(p.x,p.z+dz/n)<=limit)p.z=wrap(p.z+dz/n);
-   const X=Math.floor(p.x*PER_METER),Z=Math.floor(p.z*PER_METER);
-   if(x!==X||z!==Z){
-    const feet=Math.floor((p.y-eye)*PER_METER);
-    if(feet<field.water.top(x,z)&&feet>=field.column(x,z))
-     field.water.displace([x,z],[x+Math.sign(dx)*Number(x!==X),z+Math.sign(dz)*Number(z!==Z)],feet,Math.floor(radius*PER_METER));
-   }
   }
   const seam=[Math.abs(beforeX-p.x)>SIZE/2?'X':'',Math.abs(beforeZ-p.z)>SIZE/2?'Z':''].filter(Boolean);
   if(seam.length)message('Wrapped '+seam.join(' + '),1300);
@@ -217,15 +210,23 @@ export function startSandbox(app){
   p.y=clamp(p.y+vy*dt,floor,ceiling-head);
   grounded=p.y<=floor+.00001;
   if(grounded||p.y>=ceiling-head)vy=0;
+  waterBody={
+   x:Math.floor(p.x*PER_METER),z:Math.floor(p.z*PER_METER),
+   feet:(p.y-eye)*PER_METER,radius:radius*PER_METER,
+   vx:(wrap(p.x-beforeX+SIZE/2)-SIZE/2)*PER_METER/dt,
+   vz:(wrap(p.z-beforeZ+SIZE/2)-SIZE/2)*PER_METER/dt,
+   vy:(p.y-beforeY)*PER_METER/dt
+  };
  }
  home();view.resize();window.onresize=()=>view.resize();
+ let waterBody=null;
  let last=performance.now(),tick=0,frames=0;
  function frame(now){
   const dt=Math.min(.08,(now-last)/1000);last=now;
   const n=Math.ceil(dt*60);
   for(let i=0;i<n;i++)step(dt/n);
   field.update(p.x,p.z);
-  field.water.advance(dt);
+  field.water.advance(dt,waterBody&&waterBody.feet<field.water.top(waterBody.x,waterBody.z)?waterBody:null);
   const count=view.render(p,yaw,pitch);
   frames++;
   if(now>until)el('hint').hidden=true;
