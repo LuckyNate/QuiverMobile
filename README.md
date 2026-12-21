@@ -6,7 +6,7 @@ The design is in [docs/DESIGN.md](docs/DESIGN.md). It states the model, the addr
 
 ## Current build
 
-The shipped web and Android entry (`web/src/main.js`) starts the working Mixel sandbox: periodic 1024 m terrain and wet Plancks with a WebGL2 SPH water solver. That path still uses the legacy 4 m chunk terrain code in `web/src/engine/space/`, documented by comments in those files. The new core in `web/src/engine/core/` builds the fixed octree with one Planck per leaf (6.4 m chunks), owns the shared `World`, and holds the shared `Material` registry. Parity tests check `World` and the `earth`/`water` materials against the working path. The core is not wired to the live view yet.
+The shipped web and Android entry (`web/src/main.js`) starts the working Mixel sandbox: periodic 1024 m terrain and wet Plancks with a WebGL2 SPH water solver. That path still uses the legacy 4 m chunk terrain code in `web/src/engine/space/`, documented by comments in those files. The new core in `web/src/engine/core/` builds the fixed octree with one Planck per leaf (6.4 m chunks), owns the shared `World`, and holds the shared `Material` registry. Terrain is extracted into `ElevationField`, `TerrainTileBuilder`, `TerrainSource` and `RegionStreamer` on that `World`. Parity tests check the materials, tile occupancy and `World` against the working path. The core is not wired to the live view yet.
 
 Old game modules stay in the repository for reference but are not loaded by the shipped entry.
 

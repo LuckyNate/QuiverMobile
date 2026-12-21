@@ -203,6 +203,35 @@ export function chunkKey(cx, cy, cz) {
   return wrap(cx, SIDE) + SIDE * (wrap(cz, SIDE) + SIDE * (cy + SIDE / 2));
 }
 
+const validMixel = mixel => !!mixel &&
+  Number.isInteger(mixel.x) && Number.isInteger(mixel.y) && Number.isInteger(mixel.z) &&
+  Number.isInteger(mixel.w) && Number.isInteger(mixel.h) && Number.isInteger(mixel.l) &&
+  mixel.w > 0 && mixel.h > 0 && mixel.l > 0;
+
+/** Visit every fixed chunk coordinate that a Mixel overlaps (Y bounded). */
+function forEachChunkOverlap(mixel, visit) {
+  const cx0 = Math.floor(mixel.x / CHUNK), cx1 = Math.floor((mixel.maxX - 1) / CHUNK);
+  const cy0 = Math.floor(mixel.y / CHUNK), cy1 = Math.floor((mixel.maxY - 1) / CHUNK);
+  const cz0 = Math.floor(mixel.z / CHUNK), cz1 = Math.floor((mixel.maxZ - 1) / CHUNK);
+  for (let cy = cy0; cy <= cy1; cy++) for (let cz = cz0; cz <= cz1; cz++)
+    for (let cx = cx0; cx <= cx1; cx++) visit(cx, cy, cz);
+}
+
+/** Fill one stored Mixel into a chunk root, including wrapped X/Z copies. */
+function fillEntry(root, entry, mixel) {
+  const oy = entry.cy * CHUNK;
+  const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + CHUNK);
+  if (y0 >= y1) return root;
+  for (const sx of [-SIDE, 0, SIDE]) for (const sz of [-SIDE, 0, SIDE]) {
+    const ox = (entry.cx + sx) * CHUNK, oz = (entry.cz + sz) * CHUNK;
+    const x0 = Math.max(mixel.x, ox), x1 = Math.min(mixel.maxX, ox + CHUNK);
+    const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + CHUNK);
+    if (x0 < x1 && z0 < z1)
+      root = fillChunkBox(root, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, true);
+  }
+  return root;
+}
+
 /**
  * Hashed fixed-location octree partition holding full Mixel records.
  *
@@ -303,6 +332,92 @@ export class Partition {
   addMixels(mixels) {
     for (const mixel of mixels) this.addMixel(mixel);
     return this;
+  }
+
+  /**
+   * Install prebuilt fixed chunk octree roots and their full Mixel records in
+   * bulk. Terrain workers use this: roots are built off the main thread and
+   * stored as given, without filling cells one by one. No installed chunk may
+   * already exist, and every Mixel must lie inside the installed chunks.
+   *
+   * @param {{chunks?: Array<{cx:number,cy:number,cz:number,root:*}>, mixels?: Array}} input
+   */
+  install({chunks = [], mixels = []} = {}) {
+    if (!Array.isArray(chunks) || !Array.isArray(mixels))
+      throw new TypeError('install expects chunks and mixels arrays');
+    const entries = new Map();
+    for (const chunk of chunks) {
+      if (!chunk || !Number.isInteger(chunk.cx) || !Number.isInteger(chunk.cy) || !Number.isInteger(chunk.cz))
+        throw new TypeError('Installed chunk needs integer chunk coordinates');
+      if (chunk.root === undefined)
+        throw new TypeError('Installed chunk needs an octree root');
+      const key = chunkKey(chunk.cx, chunk.cy, chunk.cz);
+      if (key === null)
+        throw new RangeError(`Installed chunk outside vertical world bounds: cy=${chunk.cy}`);
+      if (entries.has(key) || this.chunks.has(key))
+        throw new Error(`Chunk already exists at (${chunk.cx}, ${chunk.cy}, ${chunk.cz})`);
+      entries.set(key, {
+        cx: wrap(chunk.cx, SIDE), cy: chunk.cy, cz: wrap(chunk.cz, SIDE),
+        root: chunk.root, mixels: new Set()
+      });
+    }
+    const seen = new Set();
+    for (const mixel of mixels) {
+      if (!validMixel(mixel))
+        throw new TypeError('install expects Mixel records with integer address and positive integer extents');
+      if (this.mixels.has(mixel) || seen.has(mixel))
+        throw new Error('Installed Mixel is already stored');
+      forEachChunkOverlap(mixel, (cx, cy, cz) => {
+        const key = chunkKey(cx, cy, cz);
+        if (key === null)
+          throw new RangeError('Installed Mixel lies outside vertical world bounds');
+        if (!entries.has(key))
+          throw new Error(`Installed Mixel is not covered by an installed chunk at (${cx}, ${cy}, ${cz})`);
+      });
+      seen.add(mixel);
+    }
+    for (const [key, entry] of entries) this.chunks.set(key, entry);
+    for (const mixel of mixels) {
+      this.mixels.add(mixel);
+      forEachChunkOverlap(mixel, (cx, cy, cz) => {
+        entries.get(chunkKey(cx, cy, cz)).mixels.add(mixel);
+      });
+    }
+    return this;
+  }
+
+  /**
+   * Remove stored Mixel records and rebuild each fixed chunk tree they touched
+   * from the Mixels that remain. Chunks with no remaining Mixels are deleted.
+   */
+  removeMixels(mixels) {
+    if (!mixels || typeof mixels[Symbol.iterator] !== 'function')
+      throw new TypeError('removeMixels expects an iterable of Mixel records');
+    const affected = new Map();
+    for (const mixel of mixels) {
+      if (!this.mixels.delete(mixel)) continue;
+      forEachChunkOverlap(mixel, (cx, cy, cz) => {
+        const key = chunkKey(cx, cy, cz);
+        if (key === null) return;
+        const entry = this.chunks.get(key);
+        if (entry && entry.mixels.delete(mixel)) affected.set(key, entry);
+      });
+    }
+    for (const [key, entry] of affected) {
+      if (entry.mixels.size === 0) {
+        this.chunks.delete(key);
+        continue;
+      }
+      let root = false;
+      for (const mixel of entry.mixels) root = fillEntry(root, entry, mixel);
+      entry.root = root;
+    }
+    return this;
+  }
+
+  /** Remove one stored Mixel record. */
+  removeMixel(mixel) {
+    return this.removeMixels([mixel]);
   }
 
   /** Remove every chunk tree and Mixel record. */

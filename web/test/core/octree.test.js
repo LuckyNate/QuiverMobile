@@ -194,6 +194,88 @@ test('Partition wraps X and Z queries, bounds Y, and keeps hidden Mixels stored'
   assert.equal(overlap.intersects(blocker), true);
 });
 
+test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejects collisions', () => {
+  const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 8};
+  const mask = new Uint8Array(domain.w * domain.h * domain.l);
+  for (let z = 0; z < domain.l; z++) for (let x = 0; x < domain.w; x++) {
+    const h = (x * 5 + z * 3 + 1) % (domain.h + 1);
+    for (let y = 0; y < h; y++) mask[x + domain.w * (z + domain.l * y)] = 1;
+  }
+  const dirt = {kind: 'dirt'};
+  const mixels = packMixels({...domain, solid: mask, occupant: dirt});
+  const solidAt = (wx, wy, wz) => {
+    const lx = wx - domain.x, ly = wy - domain.y, lz = wz - domain.z;
+    if (lx < 0 || lx >= domain.w || ly < 0 || ly >= domain.h || lz < 0 || lz >= domain.l) return false;
+    return mask[lx + domain.w * (lz + domain.l * ly)] !== 0;
+  };
+  const chunks = [0, 1].map(cx => ({
+    cx, cy: 0, cz: 0,
+    root: buildChunk((lx, ly, lz) => solidAt(cx * CHUNK + lx, ly, lz))
+  }));
+
+  const installed = new Partition().install({chunks, mixels});
+  const filled = new Partition().addMixels(mixels);
+  assert.equal(installed.chunkCount, 2);
+  assert.equal(installed.mixelCount, mixels.length);
+  assert.equal(filled.chunkCount, 2);
+  assert.equal(filled.mixelCount, mixels.length);
+  assert.equal(installed.chunk(0, 0, 0).root, chunks[0].root, 'prebuilt root is used as given');
+  for (let y = 0; y < domain.h; y++) for (let z = 0; z < domain.l; z++) for (let x = 0; x < domain.w; x++) {
+    const wx = domain.x + x, wy = domain.y + y, wz = domain.z + z;
+    const solid = solidAt(wx, wy, wz);
+    assert.equal(installed.occupiedAt(wx, wy, wz), solid);
+    assert.equal(installed.occupiedAt(wx, wy, wz), filled.occupiedAt(wx, wy, wz));
+    if (solid) assert.equal(installed.occupantAt(wx, wy, wz), dirt);
+    else assert.equal(installed.occupantAt(wx, wy, wz), null);
+  }
+  for (const m of mixels) assert.equal(installed.mixels.has(m), true);
+  assert.equal(installed.chunk(0, 0, 0).mixels.size > 0, true);
+  assert.equal(installed.chunk(1, 0, 0).mixels.size > 0, true);
+
+  assert.throws(() => installed.install({chunks, mixels: []}), /already exists/);
+  assert.throws(() => new Partition().install({chunks: [chunks[0], chunks[0]]}), /already exists/);
+  assert.throws(() => new Partition().install({chunks: [{cx: 0, cy: SIDE / 2, cz: 0, root: false}]}), RangeError);
+  assert.throws(() => new Partition().install({chunks: [chunks[0]], mixels: [new Mixel(100, 0, 0, 1, 1, 1)]}), /not covered/);
+  assert.throws(() => new Partition().install({chunks: [chunks[0]], mixels: [{x: 1, y: 0, z: 0, w: 0, h: 1, l: 1}]}), TypeError);
+  assert.throws(() => installed.install({chunks: [chunks[0]], mixels: [mixels[0]]}), /already exists/);
+  assert.equal(installed.mixelCount, mixels.length, 'failed installs leave the partition unchanged');
+});
+
+test('Partition.removeMixels removes records and rebuilds or deletes their chunk trees', () => {
+  const partition = new Partition();
+  const stone = {kind: 'stone'};
+  const crossing = new Mixel(62, 2, 9, 4, 4, 4, stone);
+  const neighbour = new Mixel(0, 2, 9, 3, 4, 4, stone);
+  partition.addMixels([crossing, neighbour]);
+  assert.equal(partition.chunkCount, 2);
+  partition.removeMixel(neighbour);
+  assert.equal(partition.mixelCount, 1);
+  assert.equal(partition.occupiedAt(0, 2, 9), false);
+  assert.equal(partition.occupiedAt(1, 2, 9), false);
+  assert.equal(partition.occupiedAt(62, 2, 9), true);
+  assert.equal(partition.mixelAt(62, 2, 9), crossing);
+  assert.equal(partition.chunk(0, 0, 0).mixels.has(crossing), true);
+  assert.equal(chunkOccupied(partition.chunk(0, 0, 0).root, 62, 2, 9), true, 'remaining Mixel keeps its root cells');
+  partition.removeMixels([crossing]);
+  assert.equal(partition.mixelCount, 0);
+  assert.equal(partition.chunkCount, 0);
+  assert.equal(partition.occupiedAt(62, 2, 9), false);
+  partition.removeMixels([crossing]);
+  assert.equal(partition.mixelCount, 0, 'removing an unknown record is a no-op');
+  assert.throws(() => partition.removeMixels(null), TypeError);
+
+  // Removing one of two Mixels in one chunk rebuilds only the remaining cells.
+  const a = new Mixel(1, 0, 0, 1, 1, 1, stone);
+  const b = new Mixel(2, 0, 0, 1, 1, 1, stone);
+  partition.addMixels([a, b]);
+  partition.removeMixel(a);
+  assert.equal(partition.occupiedAt(1, 0, 0), false);
+  assert.equal(partition.occupiedAt(2, 0, 0), true);
+  assert.equal(partition.mixelAt(2, 0, 0), b);
+  assert.equal(partition.mixelAt(1, 0, 0), null);
+  assert.equal(partition.removeMixel(b).chunkCount, 0);
+});
+
 test('packed Mixels install into the partition and match occupancy at every Planck', () => {
   const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 8};
   const mask = new Uint8Array(domain.w * domain.h * domain.l);

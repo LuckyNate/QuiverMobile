@@ -79,6 +79,10 @@ Files in `web/src/engine/core/`:
 - `packer.js` — `packMixels`: greedy maximal-volume disjoint Mixels over a rectangular occupancy mask.
 - `material.js` — frozen `Material` record (view palette and collision parameters) and the shared `MaterialRegistry`; built-in `earth` and `water` records.
 - `world.js` — `World`: owns one `Partition` and one `MaterialRegistry` and is the single query/insert surface for rendering, solidity and material collision.
+- `elevation-field.js` — `ElevationField`: periodic terrain height in Plancks, the same height function the working sandbox uses.
+- `terrain-tile-builder.js` — `TerrainTileBuilder`: builds one fixed terrain tile into per-layer chunk octree roots and greedy Mixel records.
+- `terrain-source.js` — `TerrainSource`: pairs one field, tile builder and `World`; builds tiles, installs their prebuilt chunk roots and Mixels in bulk, removes them, and answers `tileOccupied` from tile roots.
+- `region-streamer.js` — `RegionStreamer`: loads the fixed tiles within a reach around a position nearest-first through a `TerrainSource`, installs them into the `World`, and retires tiles after the new position is fully covered.
 
 Constants in the core:
 
@@ -113,6 +117,8 @@ tileHash(i, k) = wrap(i, 80) + 80 * wrap(k, 160)
 ```
 
 Core tests in `web/test/core/` cover Planck addressing, Mixel bounds, the unit-Planck chunk octree, the hashed partition, greedy packing, the material registry and `World`. Parity tests check the built-in `earth`/`water` palette values against the working sandbox and check `World` occupancy against a working legacy terrain tile at sampled Plancks.
+
+Terrain tiles follow the sandbox streamer: X spans two fixed chunks (`WIDTH = 128 PL`), Z spans one fixed chunk (`CHUNK = 64 PL`), and the tile is built in layers of one Y chunk. Each layer stores the octree roots for its two fixed chunks and its packed Mixels. Tile indices wrap on the fixed period, so a tile address always covers the same Plancks. Terrain is solid below the height field down to `-LIMIT`, stored as real full Mixels; uniform layers collapse to one full-prism Mixel and boolean `true` roots, and only layers the surface crosses are packed from a dense mask. `Partition.install` / `World.install` store prebuilt chunk roots with their Mixels in bulk; `removeMixels` removes records and rebuilds or deletes the trees they touched. Terrain parity tests compare the new elevation, tile heights, tile root queries and `World` occupancy against the working legacy `elevation`, `makeTile` and `tileOccupied` at sampled Plancks.
 
 ## 4. Simulations write occupancy
 
@@ -152,7 +158,7 @@ The working sandbox stays on its legacy path until an adapter has parity. `World
 Extraction order:
 
 1. `World` (owns the `Partition`) and `Material` registry — done in the core; parity tests in `web/test/core/world-parity.test.js`.
-2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — next; builds full chunk roots and installs them in bulk.
+2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — done in the core; builds full chunk roots and installs them in bulk; parity tests in `web/test/core/terrain-parity.test.js`; not wired to the live view.
 3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector`.
 4. Player, controls and HUD.
 5. Water adapters: settings, solver wrapper, `WaterVolume`, wet-Planck publication.
@@ -173,7 +179,8 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- Core octree/packer, `World` and the `Material` registry are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
+- Core octree/packer, `World`, the `Material` registry and the terrain classes are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
 - Water works better than no water, but its tests do not fully pass.
 - On-device APK performance has not been verified.
-- `Partition.addMixel` uses box fill (`fillChunkBox`) so large Mixels collapse subtrees quickly; terrain workers should still build full chunk roots in the worker and install them in bulk when the adapter is written.
+- Terrain tiles build full chunk roots and install them in bulk through `World.install`. A worker entry that runs `TerrainTileBuilder` off the main thread is not wired yet; `RegionStreamer` builds through its source synchronously up to a per-update budget.
+- `Partition.addMixel` still uses box fill (`fillChunkBox`) for direct Mixel insertion.

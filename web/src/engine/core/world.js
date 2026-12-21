@@ -90,6 +90,30 @@ export class World {
     return this;
   }
 
+  /**
+   * Install prebuilt fixed chunk roots and full Mixels in bulk (terrain
+   * workers build the chunk roots off the main thread).
+   */
+  install({chunks = [], mixels = []} = {}) {
+    this.partition.install({chunks, mixels});
+    return this;
+  }
+
+  /**
+   * Remove stored Mixels and rebuild each fixed chunk tree they touched from
+   * the Mixels that remain.
+   */
+  removeMixels(mixels) {
+    this.partition.removeMixels(mixels);
+    return this;
+  }
+
+  /** Remove one stored Mixel record. */
+  removeMixel(mixel) {
+    this.partition.removeMixels([mixel]);
+    return this;
+  }
+
   /** Remove every chunk tree and Mixel record. */
   clear() {
     this.partition.clear();
