@@ -4,6 +4,8 @@ The single source of truth for **what the game is and how it plays**. Engine and
 
 Everything here is design intent unless it is marked **Implemented**. A rule being written down is not a claim that it is already in the game.
 
+**Current build status.** The shipped web and Android build is the Mixel sandbox: a periodic 1024 m terrain and wet-Planck water prototype. The old spherical Game code remains in the repository but is not loaded by `main.js`. The game is being rebuilt from the sandbox state. Unless marked as sandbox work, **Implemented** below describes the legacy Game path, not the current build.
+
 ---
 
 ## 1. The game in one paragraph
@@ -21,7 +23,7 @@ QuiverMobile is a survival-crafting game of free exploration on **one continuous
 
 ## 3. The planet
 
-- Twenty D20 root faces, each recursively subdivided for detail. **Implemented.**
+- Twenty D20 root faces, each recursively subdivided for detail. **Implemented in legacy Game code; the current sandbox uses a periodic 1024 m chunk field instead.**
 - Each face **is** a biome: its own ground, vegetation, resources, hazards, mobs and atmosphere.
 - The planet is a **solid volume**, not a hollow shell: a permanent spherical bedrock core surrounded by a substantial crust, with caves, tunnels, overhangs and craters possible inside the crust. **Digging and deformable terrain are not committed features.**
 - **Ground continuity.** A player standing on solid ground must retain support when a chunk streams, terrain is repacked or the camera zooms. Biome boundaries must never introduce gaps. The [terrain design](DESIGN.md#4-world-scale-and-fixed-addresses) describes how the engine represents that ground.
@@ -43,7 +45,7 @@ Conditions should blend across biome boundaries rather than switching at an invi
 
 **Progression order:** **Meadows** is the easiest and the starting biome. **Black Forest** is next. The remaining eighteen names, their order, flora, enemies and bosses are open.
 
-**Implemented:** per-face names, ground colours, resource densities and grass style in `web/src/engine/world/world-config.js`. Only Meadows is populated; the other nineteen faces are coloured and empty but fully walkable.
+**Implemented in legacy Game code (not the current sandbox):** per-face names, ground colours, resource densities and grass style in `web/src/engine/world/world-config.js`. Only Meadows is populated; the other nineteen faces are coloured and empty but fully walkable.
 
 ## 5. The two-resource rule
 
@@ -144,14 +146,14 @@ The world is hostile and genuinely safe places are scarce. Bonfire protection is
 - Two matching collapsible panels: **Admin** across the top and **Inventory** across the bottom. One expands to half the screen at a time; the gameplay canvas resizes to the clear middle.
 - The **Admin panel** is the owner console. Commands are **registered handlers** — never arbitrary evaluation — and only the world owner may run them.
 - The Inventory is the equipment screen; tools are chosen by tapping a slot. Axe, hammer and scythe select the active tool.
-- **Startup:** the `QUIVER MOBILE` title reports readiness as the game loads. The `START GAME` button requires the renderer, a world with solid terrain, player physics, the avatar, a first rendered frame and no reported failures. Input stays locked until then. **Implemented.**
+- **Startup:** the `QUIVER MOBILE` title reports readiness as the game loads. The `START GAME` button requires the renderer, a world with solid terrain, player physics, the avatar, a first rendered frame and no reported failures. Input stays locked until then. **Implemented in legacy Game code; the current sandbox starts directly without a title gate.**
 - **Console commands that exist today:** `help`, `clear`, `renderon` / `renderoff [layer]`, `reset`, `wipe confirm`, `stuck`, `suicide`, `die`.
 
-## 15. The starter slice (what you can play now)
+## 15. The starter slice (current build and rebuild target)
 
-- **One populated biome:** Meadows (face 06) with trees (~4,500/km²), grass (~36,000/km²), sticks (~12,000/km²) and stones (~8,000/km²). Nineteen coloured, empty, walkable faces around it. **Implemented.**
-- Playable loop: explore, harvest trees and ground resources with the axe, gather logs, equip the hammer, build a 12-log bonfire, rest beside it to set your respawn point, add fuel with logs, use `/die` to return. **Implemented, but not yet verified in a device run.**
-- Not in the build yet: combat, mobs, bosses, crafting facilities, cabins beyond the bonfire, other biome contents, multiplayer transport, weather, day/night.
+- **Current shipped build (sandbox):** a 1024 m periodic MIXEL terrain with walking and flying, Grid and Volume overlays, Home, tap inspection, and a Sebastian Lague SPH water solver running on WebGL2 in the Android WebView. Wet Plancks are packed and drawn as water. There are no trees, resources, inventory, camps, combat, creatures or persistence in the current build.
+- **Starter slice to rebuild from the sandbox:** one populated biome (Meadows, face 06) with trees (~4,500/km²), grass (~36,000/km²), sticks (~12,000/km²) and stones (~8,000/km²), nineteen coloured, empty, walkable faces, and the explore → harvest → hammer → 12-log bonfire → rest → fuel → `/die` loop. The legacy Game code contains an earlier version of this slice, but it is not shipped.
+- **Not in the build yet:** resources and population, combat, mobs, bosses, crafting facilities, cabins beyond the bonfire, other biome contents, multiplayer transport, weather, day/night.
 
 ## 16. Open design questions
 

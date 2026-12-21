@@ -34,9 +34,16 @@ const K2=15/(2*Math.PI*R**5),K3=15/(Math.PI*R**6);
 const D2=2*K2,D3=3*K3,POLY=315/(64*Math.PI*R**9);
 const PRESSURE=288,NEAR=2.25,VISCOSITY=.001;
 const DELTA=1/180,EPS=1e-9;
+// Protection for weak devices and for a wake estimate that runs too hot.
+export const MAX_ACTIVE=12000;
+// Waking is limited to the near-surface band and to real compression. Deep
+// water changes density through active particles without waking the whole ocean.
+const WAKE_FRACTION=.3,WAKE_MIN_Y=-4,WAKE_PER_STEP=8,WAKE_ACTIVE_LIMIT=2000;
+// A settled particle gives its cell back to the implicit ocean.
+const SLEEP_SPEED=1,SLEEP_DENSITY=.03,SLEEP_TIME=.4;
 const keyAt=(x,y,z)=>waterAddress(Math.floor(x),Math.floor(y),Math.floor(z));
 const seam=d=>d>PERIOD/2?d-PERIOD:d< -PERIOD/2?d+PERIOD:d;
-const make=(x,y,z,key)=>({x,y,z,key,px:x,py:y,pz:z,vx:0,vy:0,vz:0,d:0,n:0,ax:0,ay:0,az:0});
+const make=(x,y,z,key)=>({x,y,z,key,px:x,py:y,pz:z,vx:0,vy:0,vz:0,d:0,n:0,ax:0,ay:0,az:0,calm:0});
 const kernel=(r)=>{const q=R-r*S;return K2*q*q};
 let TARGET=0;
 for(let z=-1;z<=1;z++)for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++)
@@ -56,12 +63,12 @@ export class Fluid {
   this.gpu=null;
  }
  baseline(x,y,z){return y<0&&y>=-LIMIT&&!this.solid(wrap(x,PERIOD),y,wrap(z,PERIOD))}
- seed(x,y,z){return y<0&&y>=-LIMIT&&!this.removed.has(waterAddress(x,y,z))&&this.baseline(x,y,z)}
+ seed(x,y,z){return this.baseline(x,y,z)&&!this.removed.has(waterAddress(x,y,z))}
  open(x,y,z){return y>=-LIMIT&&y<LIMIT&&!this.solid(wrap(x,PERIOD),y,wrap(z,PERIOD))&&!this.blocked.has(waterAddress(x,y,z))}
  activate(p){
-  if(this.removed.has(p.key))return;
-  this.removed.add(p.key);this.particles.push(p);
-  this.splat(this.missing,p.x,p.y,p.z);
+  if(this.particles.length>=MAX_ACTIVE)return false;
+  this.particles.push(p);
+  return true;
  }
  // The seeded ocean supplies unallocated particles at Planck centres.
  // Only disturbed particles become persistent. The spatial hash uses the
@@ -91,6 +98,22 @@ export class Fluid {
   const a=this.rest(x,y,z,key),b=this.missing.get(key),c=this.added.get(key);
   return [a[0]-(b?.[0]??0)+(c?.[0]??0),a[1]-(b?.[1]??0)+(c?.[1]??0)];
  }
+ // A cell has no implicit particle while active water occupies it or the
+ // player's body suppresses it. Everything else stays in the ocean background.
+ updateRemoved(){
+  this.removed.clear();
+  const add=key=>{
+   const x=key%PERIOD,yz=Math.floor(key/PERIOD),z=yz%PERIOD,y=Math.floor(yz/PERIOD)-LIMIT;
+   if(this.baseline(x,y,z))this.removed.add(key);
+  };
+  for(const key of this.blocked)add(key);
+  for(const p of this.particles)add(waterAddress(Math.floor(p.px),Math.floor(p.py),Math.floor(p.pz)));
+  this.missing.clear();
+  for(const key of this.removed){
+   const x=key%PERIOD,yz=Math.floor(key/PERIOD),z=yz%PERIOD,y=Math.floor(yz/PERIOD)-LIMIT;
+   this.splat(this.missing,x+.5,y+.5,z+.5);
+  }
+ }
  // The GPU receives the existing hash and its virtual, seeded particles.
  // Static seed density is a lattice sum, updated by the same SPH kernel
  // when water particles leave or enter nearby Plancks.
@@ -103,38 +126,73 @@ export class Fluid {
    p.d=a[0];p.n=a[1];this.ghosts.set(key,p);
   }
  }
+ pushOut(p,body){
+  const r=body.radius,bx=body.x,bz=body.z;
+  const bottom=Math.max(-LIMIT,Math.floor(body.feet)),top=Math.min(LIMIT,Math.ceil(body.feet+17));
+  let dx=wrap(p.x-bx+PERIOD/2,PERIOD)-PERIOD/2;
+  let dz=wrap(p.z-bz+PERIOD/2,PERIOD)-PERIOD/2;
+  const length=Math.hypot(dx,dz);
+  if(length>1e-5){dx/=length;dz/=length}
+  else{const a=((p.key??0)%360)*Math.PI/180;dx=Math.cos(a);dz=Math.sin(a)}
+  let x,z;
+  const y=Math.min(Math.max(p.y,bottom+.05),top-.05);
+  // Move radially until the cell is clear of the stair-stepped body and open.
+  for(let rr=r+.55,step=0;step<12;step++,rr+=.25){
+   x=wrap(bx+dx*rr,PERIOD);z=wrap(bz+dz*rr,PERIOD);
+   const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z),key=waterAddress(X,Y,Z);
+   if(this.blocked.has(key))continue;
+   if(this.open(X,Y,Z)){
+    p.x=x;p.y=y;p.z=z;
+    const vn=(body.vx??0)*dx+(body.vz??0)*dz;
+    const pn=p.vx*dx+p.vz*dz;
+    p.vx+=(vn-pn)*dx;p.vz+=(vn-pn)*dz;
+    p.calm=0;return;
+   }
+   break;
+  }
+  // Side exit is blocked by terrain: rise to the first open cell above the body.
+  x=wrap(bx+dx*(r+.55),PERIOD);z=wrap(bz+dz*(r+.55),PERIOD);
+  let yTop=top+.05;
+  if(yTop<LIMIT&&this.open(Math.floor(x),Math.floor(yTop),Math.floor(z))){
+   p.x=x;p.y=yTop;p.z=z;p.vy=body.vy??p.vy;p.calm=0;return;
+  }
+  // Last resort: step along one face to the nearest open cell.
+  const dirs=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+  let best=null;
+  const sx=Math.floor(p.x),sy=Math.floor(p.y),sz=Math.floor(p.z);
+  for(const [ux,uy,uz] of dirs){
+   let cx=sx,cy=sy,cz=sz,distance=0;
+   while(this.blocked.has(waterAddress(cx,cy,cz))&&cy>=-LIMIT&&cy<LIMIT){
+    cx=ux?wrap(cx+ux,PERIOD):cx;cy+=uy;cz=uz?wrap(cz+uz,PERIOD):cz;distance++;
+   }
+   if(this.open(cx,cy,cz)&&(!best||distance<best.distance))best={x:cx,y:cy,z:cz,ux,uy,uz,distance};
+  }
+  if(!best)return;
+  if(best.ux)p.x=wrap(best.x+(best.ux>0?.05:.95),PERIOD);
+  else if(best.uy)p.y=best.y+(best.uy>0?.05:.95);
+  else p.z=wrap(best.z+(best.uz>0?.05:.95),PERIOD);
+  if(best.ux)p.vx=body.vx??p.vx;
+  if(best.uy)p.vy=body.vy??p.vy;
+  if(best.uz)p.vz=body.vz??p.vz;
+  p.calm=0;
+ }
  // Player occupies the same fixed XYZ Plancks as terrain. Resolve contacts
  // on the six faces, not against a second world or surface representation.
  boundary(body){
-  this.blocked.clear();
+  this.blocked=new Set();
   if(!body)return;
   const r=Math.ceil(body.radius);
+  const bottom=Math.max(-LIMIT,Math.floor(body.feet)),top=Math.min(LIMIT,Math.ceil(body.feet+17));
   for(let z=-r;z<=r;z++)for(let x=-r;x<=r;x++){
    if(x*x+z*z>body.radius*body.radius)continue;
    const X=wrap(body.x+x,PERIOD),Z=wrap(body.z+z,PERIOD);
-   for(let y=Math.max(-LIMIT,Math.floor(body.feet));y<Math.min(LIMIT,Math.ceil(body.feet+17));y++){
+   for(let y=bottom;y<top;y++){
     const key=waterAddress(X,y,Z);
     this.blocked.add(key);
     if(this.seed(X,y,Z))this.activate(make(X+.5,y+.5,Z+.5,key));
    }
   }
-  for(const p of this.particles)if(this.blocked.has(keyAt(p.x,p.y,p.z))){
-   const dirs=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-   let best=null;
-   for(const [dx,dy,dz] of dirs){
-    let x=Math.floor(p.x),y=Math.floor(p.y),z=Math.floor(p.z),distance=0;
-    while(this.blocked.has(waterAddress(x,y,z))&&y>=-LIMIT&&y<LIMIT){
-     x=wrap(x+dx,PERIOD);y+=dy;z=wrap(z+dz,PERIOD);distance++;
-    }
-    if(this.open(x,y,z)&&(!best||distance<best.distance))best={x,y,z,dx,dy,dz,distance};
-   }
-   if(!best)continue;
-   p.x=best.x+.5;p.y=best.y+.5;p.z=best.z+.5;
-   // Moving solid supplies its normal velocity on contact.
-   if(best.dx)p.vx=body.vx??0;
-   if(best.dy)p.vy=body.vy??0;
-   if(best.dz)p.vz=body.vz??0;
-  }
+  for(const p of this.particles)if(this.blocked.has(keyAt(p.x,p.y,p.z)))this.pushOut(p,body);
  }
  rebuild(dt,predict){
   this.grid.clear();this.ghosts.clear();this.added.clear();
@@ -148,6 +206,7 @@ export class Fluid {
    const bucket=this.grid.get(key);
    if(bucket)bucket.push(p);else this.grid.set(key,[p]);
   }
+  this.updateRemoved();
  }
  move(p,dt,body){
   // Integrate position using axial terrain and player contacts. Smaller
@@ -161,6 +220,28 @@ export class Fluid {
    else p[v]=this.blocked.has(waterAddress(x,y,z))?(body?.[v]??0):0;
   }
  }
+ settle(dt){
+  if(!this.particles.length)return;
+  const counts=new Map();
+  for(const p of this.particles){
+   const key=keyAt(p.x,p.y,p.z);
+   counts.set(key,(counts.get(key)??0)+1);
+  }
+  let removed=false;
+  for(const p of this.particles){
+   const x=Math.floor(p.x),y=Math.floor(p.y),z=Math.floor(p.z),key=waterAddress(x,y,z);
+   if(counts.get(key)!==1||this.blocked.has(key)||!this.baseline(x,y,z)){p.calm=0;continue}
+   let calm=(p.vx*p.vx+p.vy*p.vy+p.vz*p.vz)<=SLEEP_SPEED*SLEEP_SPEED;
+   if(calm){
+    const rest=this.rest(x,y,z,key)[0];
+    const density=p.d>0?p.d:this.centreDensity(x,y,z,key)[0];
+    calm=Math.abs(density-rest)<=rest*SLEEP_DENSITY;
+   }
+   p.calm=calm?p.calm+dt:0;
+   if(p.calm>=SLEEP_TIME)removed=true;
+  }
+  if(removed)this.particles=this.particles.filter(p=>p.calm<SLEEP_TIME);
+ }
  step(dt,body){
   this.boundary(body);
   if(!this.particles.length)return;
@@ -171,24 +252,26 @@ export class Fluid {
   const acceleration=this.gpu.solve(this.particles,this.grid,this.ghosts);
   for(let i=0;i<this.particles.length;i++){
    const p=this.particles[i];p.ax=acceleration[i*4];p.ay=acceleration[i*4+1];p.az=acceleration[i*4+2];
+   p.d=acceleration[i*4+3]||0;
   }
-  // Implicit ocean is awakened by density change from actual fluid motion,
-  // not by camera distance. A virtual particle remains implicit while
-  // its density changes by less than the kernel contribution of a
-  // neighbouring particle moving half one Planck. This is a sparse
-  // seeded-ocean boundary approximation, not a velocity limit.
+  // Implicit ocean is awakened only by compression from actual fluid motion,
+  // not by camera distance and not by rarefaction behind a moving body.
   const wake=[];
-  for(const p of this.ghosts.values()){
+  if(this.particles.length<WAKE_ACTIVE_LIMIT)for(const p of this.ghosts.values()){
    if(!p||!p.d)continue;
-   const rest=this.rest(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z),p.key)[0];
-   if(Math.abs(p.d-rest)>kernel(.5)-kernel(1))wake.push(p);
+   const x=Math.floor(p.x),y=Math.floor(p.y),z=Math.floor(p.z);
+   if(y<WAKE_MIN_Y)continue;
+   const rest=this.rest(x,y,z,p.key)[0];
+   if(p.d>rest*(1+WAKE_FRACTION))wake.push(p);
   }
   for(const p of this.particles){
    p.vx+=p.ax*dt;p.vy+=p.ay*dt;p.vz+=p.az*dt;
    if(!Number.isFinite(p.vx+p.vy+p.vz))throw new Error('Non-finite water velocity');
    this.move(p,dt,body);
   }
-  for(const p of wake)this.activate(p);
+  let woken=0;
+  for(const p of wake){if(woken>=WAKE_PER_STEP)break;if(this.activate(p))woken++}
+  this.settle(dt);
  }
  // Render occupancy is sampled from the solver density at Planck centres,
  // not used as an invariant or fed back into its pressure calculation.
@@ -212,7 +295,7 @@ export class Fluid {
  advance(dt,body){
   this.time+=dt;
   while(this.time>EPS){const step=Math.min(this.time,DELTA);this.step(step,body);this.time-=step}
-  if(this.particles.length||this.lastWet.size)this.publish();
+  if(this.particles.length||this.lastWet.size||this.removed.size)this.publish();
   const result=new Float64Array(this.changed.size*2);let i=0;
   for(const [key,amount] of this.changed){result[i++]=key;result[i++]=amount}
   this.changed.clear();return result;

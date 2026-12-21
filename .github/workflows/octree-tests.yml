@@ -1,18 +1,24 @@
-name: Octree Engine Tests
+name: Web Tests
 on:
   push:
     paths:
-      - 'web/src/engine/**'
-      - 'web/test/**'
+      - 'web/**'
       - '.github/workflows/octree-tests.yml'
   workflow_dispatch:
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Test unified world octree
-        run: node --test web/test/world/world-octree.test.js
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run all web tests
+        run: npm test

@@ -76,7 +76,7 @@ export function tileOccupied(tile,x,y,z){
 
 // Wetness is sampled from the independent 3D fluid volume. Only deviations
 // from seeded liquid are stored, using canonical XYZ Planck addresses.
-export const WATER=Object.freeze({color:0x3396aa,roughness:.34,metalness:0});
+export const WATER=Object.freeze({color:0x2a8fb0,roughness:.22,metalness:0,opacity:.78});
 export const waterAddress=(x,y,z)=>wrap(x,PERIOD)+PERIOD*(wrap(z,PERIOD)+PERIOD*(y+LIMIT));
 const wet=amount=>amount>1e-7;
 export class Water {
@@ -115,10 +115,9 @@ export class Water {
  }
  pump(){
   if(this.busy||this.pending<.025)return;
-  // Send complete solver ticks and retain every remaining second. The
-  // response pumps the next tick without waiting on a render frame.
-  this.pending-=.025;
-  this.busy=true;this.worker.postMessage({dt:.025,body:this.body});
+  // Skip stale backlog instead of queueing without bound on a slow device.
+  const dt=Math.min(this.pending,.05);this.pending=0;
+  this.busy=true;this.worker.postMessage({dt,body:this.body});
  }
  invalidate(x,z){
   this.dirty.add(tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK)));

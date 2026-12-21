@@ -35,22 +35,49 @@ export class SandboxView {
    }`
   }));
   sky.renderOrder=-1;this.sky=sky;this.scene.add(sky);
-  this.waterMaterial=new T.MeshStandardMaterial({...WATER,side:T.DoubleSide});
-  // Match the terrain visibility cutoff on the occupied faces.
+  this.waterTime={value:0};
+  this.waterMaterial=new T.MeshStandardMaterial({
+   ...WATER,transparent:true,opacity:WATER.opacity,depthWrite:true,side:T.DoubleSide
+  });
+  // Small animated ripples on exposed top faces; sides stay darker and stiller.
+  // The distance cutoff matches the terrain visibility cutoff.
   this.waterMaterial.onBeforeCompile=p=>{
-   p.vertexShader='varying vec2 waterXZ;\n'+p.vertexShader.replace('#include <begin_vertex>',`
+   p.uniforms.waterTime=this.waterTime;
+   p.vertexShader='uniform float waterTime;\nvarying vec2 waterXZ;varying vec3 waterWorld;varying vec3 waterNormalW;\n'+p.vertexShader.replace('#include <begin_vertex>',`
     #include <begin_vertex>
     vec4 waterPos=vec4(position,1.);
     #ifdef USE_INSTANCING
       waterPos=instanceMatrix*waterPos;
+      waterNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);
+    #else
+      waterNormalW=normalize(mat3(modelMatrix)*normal);
     #endif
-    waterXZ=(modelMatrix*waterPos).xz-cameraPosition.xz;
+    waterWorld=(modelMatrix*waterPos).xyz;
+    waterXZ=waterWorld.xz-cameraPosition.xz;
    `);
-   p.fragmentShader='varying vec2 waterXZ;\n'+p.fragmentShader.replace('#include <fog_fragment>',`
-    float radius=length(waterXZ);
-    if(radius>=fogFar)discard;
-    gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
-   `);
+   p.fragmentShader='uniform float waterTime;\nvarying vec2 waterXZ;varying vec3 waterWorld;varying vec3 waterNormalW;\n'+p.fragmentShader
+    .replace('#include <color_fragment>',`
+     #include <color_fragment>
+     float top=smoothstep(.45,.85,waterNormalW.y);
+     float wx=waterWorld.x*2.6+waterTime*1.9,wz=waterWorld.z*2.2-waterTime*1.5;
+     float wave=.5+.5*sin(wx)*sin(wz);
+     vec3 waterColor=mix(vec3(.025,.24,.38),vec3(.08,.50,.59),.35+.25*wave+.25*top);
+     diffuseColor.rgb=mix(waterColor,diffuseColor.rgb,.22)+vec3(.04,.07,.06)*pow(wave,4.)*top;
+     diffuseColor.a=mix(${(WATER.opacity+.08).toFixed(2)},${(WATER.opacity-.06).toFixed(2)},top);
+    `)
+    .replace('#include <normal_fragment_begin>',`
+     #include <normal_fragment_begin>
+     if(waterNormalW.y>.5){
+      float sx=cos(wx)*sin(wz),sz=sin(wx)*cos(wz);
+      vec3 wn=normalize(vec3(-sx*.2,1.,-sz*.2));
+      normal=normalize((viewMatrix*vec4(wn,0.)).xyz);
+     }
+    `)
+    .replace('#include <fog_fragment>',`
+     float radius=length(waterXZ);
+     if(radius>=fogFar)discard;
+     gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
+    `);
   };
   this.grid={value:0};
   this.mode={value:0};
@@ -231,6 +258,7 @@ export class SandboxView {
   const c=this.camera;
   c.position.copy(position);c.rotation.set(pitch,yaw,0,'YXZ');
   this.sky.position.copy(position);
+  this.waterTime.value=performance.now()/1000;
 
   this.streamDistanceField(position);
   let count=0;

@@ -154,7 +154,7 @@ export function startSandbox(app){
    const a=wrap(Math.floor((p.x+dir.x*d)*PER_METER),PERIOD),b=Math.floor((p.y+dir.y*d)*PER_METER);
    const c=wrap(Math.floor((p.z+dir.z*d)*PER_METER),PERIOD);
    if(field.water.occupied(a,b,c)){
-    message('Water ['+[a,b,c].join(', ')+'] · '+Math.round(field.water.amount(a,b,c)*100)+'% filled',4400);
+    message('Water ['+[a,b,c].join(', ')+'] · '+field.water.amount(a,b,c),4400);
     return;
    }
    if(!field.occupied(a,b,c))continue;

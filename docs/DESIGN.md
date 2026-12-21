@@ -2,7 +2,7 @@
 
 How the game is built: architecture, world systems, file map, build and verification. What the game *is* lives in [GAME_BIBLE.md](GAME_BIBLE.md).
 
-**Status.** QuiverMobile is an experimental prototype. Sections 4 and 5 describe the terrain model and the standalone field measurements. Section 6.2 describes the spherical MIXEL runtime. The web build has reached gameplay in desktop Chromium. Android performance and long-distance streaming remain unverified.
+**Status.** The shipped web and Android build is the Mixel sandbox: a periodic terrain and water prototype. `web/src/main.js` starts `startSandbox()`. The spherical D20 game runtime described in section 6.2 is legacy code kept in the repository for reference; it is not loaded by the shipped entry. The game is being rebuilt from the current sandbox state. On-device water performance and frame rate remain unverified.
 
 ---
 
@@ -11,36 +11,37 @@ How the game is built: architecture, world systems, file map, build and verifica
 | Layer | Technology |
 | --- | --- |
 | Renderer | Three.js 0.180 / WebGL2 |
-| Physics | `box3d-wasm` (Box3D) in WebAssembly |
+| Physics | Custom Planck column collision in the sandbox; `box3d-wasm` remains in the legacy game path |
 | Particles | `three-nebula` |
 | Build | Vite 7, ES modules, Node 22+ |
-| Device shell | Android Kotlin `WebView`, Gradle |
-| CI/release | GitHub Actions — Vite build, copy `web/dist` into app assets, sign APK, publish update |
+| Device shell | Android Kotlin `WebView`, Gradle. No native renderer or C++ code. |
+| CI/release | GitHub Actions — web tests, Vite build, copy `web/dist` into app assets, sign APK, publish update |
 
-The same Vite bundle runs on desktop browsers and in the Android WebView. Android hosts bundled assets through `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/web/`, never `file://`, so relative asset paths resolve against `document.baseURI`. Native VR/OpenXR is a future direction, **not implemented**; the Kotlin/CMake `renderer.cpp` is a native shell, not the game renderer.
+The same Vite bundle runs on desktop browsers and in the Android WebView. Android hosts bundled assets through `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/web/`, never `file://`, so relative asset paths resolve against `document.baseURI`. Native VR/OpenXR is a future direction, **not implemented**. The Android app is a pure WebView shell; there is no native renderer or C++ code.
 
 ## 2. Separation of authority in the current runtime
 
-Five authorities, and they must not be confused with each other:
+The shipped sandbox has these authorities:
 
-- **`TerrainHeight`** supplies seeded radial surface samples. The game uses these samples to classify solid terrain.
-- **`WorldSystem`** constructs `WorldOctree` for spatial queries and a separate `MixelTerrain` for terrain occupancy. Both `surface` and `solidity` refer to that terrain.
-- **`PhysicsWorld`** handles Box3D dynamic bodies, radial gravity and nearby static contact shapes drawn from terrain queries.
-- **`PlayerSystem`** — input, player-local heading, chase camera, movement.
-- **`Game`** — construction and the frame loop. It owns the systems; it does not implement them.
+- **`engine/space/sandbox.js`** — periodic X/Z elevation, terrain tile generation, MIXEL packing, and the `Water` bridge that stores wetness deviations and packs water MIXELs.
+- **`game/sandbox.js`** — `startSandbox`, the `Field` world wrapper, movement and collision, controls, streaming workers, and the player water body.
+- **`engine/render/sandbox-view.js`** — Three.js scene, instanced terrain and water rendering, far LOD, and overlays.
+- **`engine/space/mixel.js`** — Planck units, occupancy trees, and greedy volume packing.
+- **`engine/space/water-fluid.js`, `water-gpu.js`, `water-worker.js`** — SPH water dynamics, WebGL2 solver passes, and the water worker bridge.
 
-Render-only geometry changes (LOD, seam conformance) must never alter physics or water.
+The legacy spherical game path keeps `TerrainHeight`, `WorldSystem`, `PhysicsWorld`, `PlayerSystem`, and `Game`. It is not reachable from `main.js` and is not part of the shipped build. Render-only geometry changes must never alter physics or water.
 
 ## 3. Code map
 
-`web/src` — one entry module, `main.js`, that starts `Game`; everything else lives in a folder that names its job. Two rules keep the tree honest: a folder holds only things that change for the same reason, and `engine/world` (the planet's geometry and solidity) never mixes with `engine/biome` (what is allowed to exist on it).
+`web/src` — one entry module, `main.js`, that starts the sandbox; everything else lives in a folder that names its job. Two rules keep the tree honest: a folder holds only things that change for the same reason, and `engine/world` (the planet's geometry and solidity) never mixes with `engine/biome` (what is allowed to exist on it).
 
 ```
-main.js                 bootstrap: finds #app, runs new Game({app}).start()
+main.js                 bootstrap: finds #app, runs startSandbox(app)
 
 game/
-  game.js               Game: constructs systems, wires panels/console, starts loop
-  game-runtime.js       frame loop, physics bring-up, readiness, hard reset
+  sandbox.js            ACTIVE: startSandbox, Field, controls, streaming, water body
+  game.js               legacy Game: constructs systems, wires panels/console, starts loop
+  game-runtime.js       legacy frame loop, physics bring-up, readiness, hard reset
   survival.js           needs/health model
   input/tap-controller.js   tap input: harvest, move-to, bonfire placement
 
@@ -86,7 +87,6 @@ engine/biome/           what may exist where
   biome.js              biome classification by id/parameters
   biome-map.js          D20 face classification shared across systems
   biome-population.js   density → candidate placements
-  biome-resource-zone.js   32 m resource cell grid per face, streamed 5×5
   resource-density.js   expected resources per km²
   resource-distributor.js   seeded per-cell candidates without reading triangles
   spawn-point.js        deterministic dry Meadows spawn search
@@ -99,15 +99,21 @@ engine/physics/
 
 engine/space/
   units.js              legacy span units for aligned-cube callers
-  boxel.js              aligned cube addresses and parent/child arithmetic
+  boxel.js              legacy aligned cube addresses and parent/child arithmetic
   occupancy.js          legacy aligned-cube occupancy tree
-  mixel.js              units, occupancy trees, radial sampling and volume packing
-  mixel-worker.js       region generation off the main thread
-  terrain.js            MixelTerrain streaming, ownership and contact queries
+  mixel.js              ACTIVE: units, occupancy trees and volume packing
+  sandbox.js            ACTIVE: periodic elevation, tile packing, WATER material, Water bridge
+  sandbox-worker.js     ACTIVE: terrain tile generation worker
+  water-fluid.js        ACTIVE: Lague SPH port, boundary and implicit-ocean bookkeeping
+  water-gpu.js          ACTIVE: WebGL2 / GLSL ES 3.00 solver for Android WebView
+  water-worker.js       ACTIVE: water solver worker
+  mixel-worker.js       legacy region generation off the main thread
+  terrain.js            legacy MixelTerrain streaming, ownership and contact queries
 
 engine/render/
-  boxel-view.js         MixelView, instanced prisms per region
-  game-view.js          renderer, scene, camera, resize
+  sandbox-view.js       ACTIVE: instanced terrain, MIXEL and water rendering, far LOD
+  boxel-view.js         legacy MixelView, instanced prisms per region
+  game-view.js          legacy renderer, scene, camera, resize
   scenery-visibility.js player-centered visibility budget for scenery
   debug-aabb.js         hidden AABB debug view
 
@@ -122,7 +128,6 @@ engine/entity/
 engine/resource/
   resource.js           resource object contract (tool, yield, contact policy)
   resource-handler.js   live streaming entry point (trees, grass, sticks, stones)
-  resource-type-registry.js  type → spawn/unload adapter
   ground-resources.js   ground pickups and selection
   rock.js               pick-gated rock contract (not spawned)
   mineral-deposit.js    pick-gated deposit contract (not spawned)
@@ -165,7 +170,9 @@ engine/fx/
   voxel-fire-emitter.js    voxel fire emission
 ```
 
-`web/test/space` covers the legacy aligned-cube partition and terrain. Elsewhere, `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`.
+**Planned rebuild concepts.** Resource zones (a fixed 32 m tangent cell grid per D20 face with bounded 5×5 streaming) and a resource type registry (type → spawn/unload adapter) belong to this project, but they are not implemented in the current sandbox. They are removed from the current code map and listed as planned work in section 8.
+
+`web/test/water` covers the active water solver and bridge. `web/test/space` covers the legacy aligned-cube partition and terrain. Elsewhere, `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`. `npm test` runs all test files.
 
 ## 4. World scale and fixed addresses
 
@@ -311,7 +318,9 @@ The demo's dense four-byte owner array requires 9,216,000 bytes at 6 × 6. The h
 - Record input seed, physical dimensions, resolution, total MIXEL count and distribution by volume, occupied volume, peak memory, packing time and frame timing separately. Distinguish desktop measurements from Android results.
 - Round-trip the address example in §4.3, the all-zero path, local 39 and the transition to the next chunk. Check that early exits at uniform nodes preserve owner lookup.
 
-### 6.2 Current QuiverMobile implementation
+### 6.2 Legacy spherical game runtime (not shipped)
+
+> This section describes the legacy spherical D20/Game path. It remains in the repository for reference but is not reachable from `main.js` and is not part of the shipped app.
 
 #### World units and packing domains
 
@@ -388,80 +397,93 @@ Derived in `WORLD_SCALE`: `radius = rootEdge·√(10+2√5)/4`, `diameter`, `max
 - Walking, avatar supports and immersion use the local radial ground query. It intersects nearby solids around the analytic surface and falls back to the terrain equation when there is no loaded hit. The camera checks its expanded bounds against resident MIXELs and uses radial samples outside loaded coverage. Spawn selection retains the seeded Meadows search and validates the capsule against loaded terrain.
 - `ImplicitSphere`, `SphereSurface`, `TerrainOccupancy` and the legacy aligned-cube APIs do not supply the game's active terrain.
 
+### 6.3 Current sandbox runtime
+
+The shipped sandbox is a periodic `SIDE = 256` chunk field: `PERIOD = 10240` Plancks (1024 m) in X and Z, with `LIMIT = 5120` Plancks (512 m) from the vertical centre. `elevation(px, pz)` produces an integer solid top from periodic 2D value noise and trig relief. X and Z wrap; Y is bounded by the limit.
+
+Terrain streams as two-chunk packing regions (`WIDTH × CHUNK × CHUNK = 80 × 40 × 40` Plancks). Two workers generate nearby tiles around the player with a 16 m selection reach. `SandboxView` keeps the requested tile neighbourhood loaded and renders each tile as instanced MIXELs. The far field uses 64 m sampling patches with screen-space dithering out to 256 m.
+
+The player is a cylinder of radius 0.25 m and height 1.7 m in Planck coordinates. Movement uses swept column collision against `Field.floor`; there is no Box3D physics in the sandbox. The UI has Grid, Volume, Home, Fly/Walk, Jump, a movement stick, drag-look and tap inspection. The sandbox has no inventory, survival, resources, enemies or persistence.
+
 ## 7. Water
 
-Transparent animated sea-level icosphere at `RADIUS − 1 m`, no underwater fog. It is purely visual and non-solid. Immersion is sampled from the terrain height beneath the player: a submerged capsule fraction drives buoyancy and radial drag, and forward input while looking down adds dive effort. Biomes will eventually place water at other elevations supported by terrain; the volumetric water model is **not designed yet**.
+The shipped sandbox simulates volumetric water on the same Planck grid as terrain. The solver is a JavaScript/WebGL2 port of Sebastian Lague's SPH Fluid-Sim, rewritten for the Android WebView: GLSL ES 3.00 fragment passes, high-precision samplers, immutable float textures, reusable staging buffers, bounded spatial-hash probes, sphere/AABB cell culling and one readback per substep. It runs in `water-worker.js` with an `OffscreenCanvas` WebGL2 context and needs `EXT_color_buffer_float`.
 
-## 8. Population and persistence
+The ocean below `y = 0` is implicit: unallocated water exists at Planck centres and supplies rest density to the SPH grid. Each step rebuilds the Planck cells held by active particles and by the player's body cylinder. Those cells are removed from the implicit ocean (`missing`), active particles are added (`added`), and every other cell remains background water. This keeps density continuous and lets a vacated cell refill immediately instead of leaving a permanent hole.
 
-**Streaming.** `engine/biome/biome-resource-zone.js` owns a fixed 32 m tangent cell grid per D20 face. The handler requests a bounded 5×5 cell neighbourhood around the avatar, unloads cells behind the player, and populates at most one new cell per biome per frame. It samples elevation read-only: terrain, seed, LOD and physics are untouched. Only Meadows currently generates content; `STARTER_BIOME_FACE = 6`.
+A moving or stationary player displaces baseline water by activating the cells inside its cylinder and pushing them out radially to the nearest open surface cell. Displaced particles do not stack in one Planck. Ghost cells wake only under real compression above a threshold; rarefaction does not wake them. Calm particles in baseline cells below sea level return to the implicit ocean after a settle time, and active water is capped at 12,000 particles. Worker ticks are coalesced to at most 50 ms so a slow device drops backlog instead of growing a queue without bound.
 
-**Identity.** Resource ids encode face, type, cell coordinate and candidate ordinal — stable across LOD changes and reloads. `SharedWorld` harvest records are consulted, so a harvested resource is not recreated when its cell reloads.
+Wetness is sampled from solver density at Planck centres and published as changes from the baseline. `Water` stores only deviations and packs them into the same volume-first MIXEL format as terrain. `SandboxView` renders wet MIXELs with instanced cubes using a translucent teal material with animated top-face ripples and distance fog matching the terrain cutoff. Tap inspection reports the wet flag for a Planck.
 
-**Persistence.** `SharedWorld` is the entity store: inventory, equipped tool, dyes, harvest records, and named entities such as `camp:bonfire:<playerId>` (position, fuel `endAt`) and `camp:respawn:<playerId>` (safe standing spot). This model is preparation for owner-hosted multiplayer, not a networking transport.
+The legacy spherical game path still contains `WorldWater`, an animated visual sea-level icosphere at `RADIUS − 1 m`. It is not used by the sandbox. On-device water performance, pressure stability and visual quality have not yet been verified.
 
-**Trees.** `trees.js` coordinates tree objects between population, visual, contact and lifecycle modules. Contact is a velocity-response adapter acting on the existing Box3D player body — **not** registered Box3D tree fixtures. Standing trunks push back; felled trunks topple, shed foliage, fly to the chopper and shrink into the inventory.
+## 8. Population and persistence (planned rebuild)
 
-## 9. Startup, readiness and the title gate
+The current sandbox has no resource population and no persistence. Resource zones and a resource type registry are project concepts that must be rebuilt for the Mixel spec; they are not in the current build.
 
-`gui/status-report.js` keeps a map of named stages with `WAITING` / `LOADING` / `READY` / `FAILED` plus a detail string: `document`, `terrain setup`, `terrain geometry`, `octree solidity`, `biome resources`, `GLB player`, `Box3D`, `first frame`, `frame loop`. It also catches `window` `error` and `unhandledrejection` as `script` / `promise` failures, and mirrors the current failure text to `localStorage` (`quiver-last-stages`). `Game` wires `status.onFailed` to print new failures into the owner console.
+- **Resource zones (planned):** a fixed resource cell grid per face, with a bounded neighbourhood streamed around the avatar, deterministic seeded candidates and read-only terrain sampling. The legacy design used 32 m tangent cells on D20 faces; the Mixel rebuild must define the equivalent grid over the periodic chunk world.
+- **Resource type registry (planned):** a type → spawn/unload adapter contract so resources, vegetation, wildlife and enemies share one population model. Not implemented yet.
 
-`gui/loading-screen.js` displays readiness and the Start control. `Game.updateTitleReadiness()` checks the renderer, simulation, physics world, player collider, loaded 3 m coverage with at least one MIXEL, GLB player, first frame and absence of failures. Scenery is reported separately. The gate does not wait for a complete D20 LOD generation.
+The legacy Game path still contains `SharedWorld` persistence, stable ids, harvest records, named camp entities, and a tree streaming/contact stack. Those modules are retained for reference but are not part of the shipped build and should not be treated as current behavior.
 
-## 10. Console and panels
+## 9. Startup
 
-`console/commands.js` registers every command through `panels.registerCommand(name, handler, description)` — explicit handlers, no `eval`, owner only. `ui/console.js` is the widget: history, `help`, `clear`, dispatch. `console/camp-commands.js` registers `/die` and queues a camp teleport through `engine/camp/camp-respawn.js`, which only stores a pending position; the physics step applies it to the capsule. Nothing here runs on a timer.
+`main.js` calls `startSandbox(app)` directly. The sandbox replaces `#app` content with a full-screen canvas, HUD, controls and hint text. There is no title gate, readiness panel or loading screen in the shipped build. The bootstrap text in `index.html` remains until the module runs.
 
-Degraded paths are deliberate: `hardReset(label)` blanks the window and reloads (used by `/reset` and after `/wipe confirm`), and `syncAvatarToCapsule()` snaps the chase camera rather than sweeping it across the planet.
+The legacy Game path still has `gui/status-report.js` and `gui/loading-screen.js` with named readiness stages and an owner console failure mirror. Those modules are not loaded by the sandbox.
+
+## 10. Controls and overlays
+
+The shipped sandbox UI is intentionally small:
+
+- **Grid** toggles a 4 m ground grid and orange wrap seam.
+- **Volume** toggles the MIXEL volume colour overlay.
+- **Home** returns to the shoreline start (`SIZE − 3`), facing the seam.
+- **Fly / Walk**, **Jump / ↑ / ↓**, keyboard `WASD`/arrows, `F`, `Space`, `Shift`, `Q`, `E`, drag-look and a touch joystick control movement.
+- Tap inspection prints Wet `0/1` for water or the MIXEL bounds and volume for terrain.
+
+The owner console, inventory/Admin panels and survival HUD exist only in the legacy Game modules and are not loaded by the sandbox.
 
 ## 11. Build and run
 
 ```
-mkdir -p web/public/models/debug
-cp assets/models/debug/player_capsule.glb assets/models/debug/quiver_block_avatar.glb web/public/models/debug/
 cd web
-npm install
+npm ci
 npm run dev      # vite --host 0.0.0.0
-npm run build    # vite build → web/dist
+npm run build    # vite build -> web/dist
+npm test         # node --test (all tests)
 ```
 
-There is no `test` npm script; run the tests directly:
+`web/package-lock.json` is committed and CI installs with `npm ci`. The sandbox does not need the debug GLB models to build or run; the legacy game path still copies them into `web/public/models/debug` from `assets/models/debug` for local development.
 
-```
-cd web
-node --test test/world/world-config.test.js
-node --test test/world/terrain-occupancy.test.js
-node --test test/avatar/two-bone-ik.test.js
-node --test test/world/world-octree.test.js
-```
-
-Android: the workflow builds the web bundle, copies `web/dist` into the app's web assets, signs a release APK with the encrypted keystore in `signing/`, and publishes the update. A green build does **not** verify rendering, feel or frame rate on device.
+CI runs all web tests on web changes. The Android release workflow runs the same test job before it builds the web bundle, copies `web/dist` into the app's web assets, signs a release APK with the encrypted keystore in `signing/`, and publishes the update. A green build does **not** verify rendering, feel or frame rate on device.
 
 ## 12. Regression checklist
 
-1. Startup reaches Box3D `READY` and a first rendered frame; the title only offers Start when everything is ready.
-2. Spawn is dry Meadows ground with real water nearby.
-3. The player retains ground support at 6 m/s across MIXEL region updates and contact refreshes.
-4. Water stays occluded by dry ground through LOD changes; no underwater fog appears.
-5. Check terrain coverage during chunk changes. When evaluating the D20 draw path separately, check LOD boundaries for cracks, stale variants and rebuild thrashing.
-6. Zoomed out: whole-globe coverage, acceptable depth precision, no z-fighting, player-relative map heading.
-7. Harvest, bonfire build (hammer + 12 logs), rest-to-set-respawn, fuel, `/die`, `/stuck`, `/wipe confirm`.
-8. Signed Android build succeeds, *and* the game is actually played on device.
+1. `npm test` passes, including the water solver and bridge tests.
+2. `npm run build` succeeds and the sandbox starts on the Home shoreline.
+3. Walking and flying work across X/Z wrap; column collision keeps the camera above terrain.
+4. Terrain tiles stream and unload around the player; Grid and Volume overlays remain correct.
+5. MIXEL inspection reports terrain bounds and water wet/dry state.
+6. Standing in water pushes water out smoothly; leaving restores the surface without a permanent dry shaft.
+7. Deep water does not grow active particles without bound and does not stall the frame loop.
+8. Signed Android build succeeds, returns to Home, and water is checked on a real device.
 
 ## 13. Known limitations
 
-- Regional packing can leave visible edges while distant regions stream. A slow producer can pause simulation while local coverage catches up. The current generator supplies one earth material and no authored caves or terrain edits.
-- Mixed-LOD seam conformance is implemented but **unverified** on device (cross-face and changing-neighbour cases especially).
-- Atomic LOD generation swap can delay new detail when many meshes are queued; memory and frame pacing are unmeasured on Android.
-- Android WebView worker throughput, peak memory and sustained movement across biome seams need device verification.
-- Tree contact is velocity response, not physical tree bodies.
-- No native VR backend, no coordinate rebasing, no horizon-based frustum culling, no automated planet-scale benchmark.
-- Rocks, mineral deposits and structures have contracts but no live rendering or harvesting.
-- No enemy/mob population, AI, weather runtime, or per-biome terrain shaping.
-- No multiplayer transport.
+- The shipped app is a sandbox, not the survival game. Inventory, crafting, combat, creatures, camps, persistence, resources and biome gameplay are not in the current build.
+- The legacy spherical Game/D20 modules remain in the repository, are not loaded by `main.js`, and their docs and tests are reference material for the rebuild.
+- The water solver requires WebGL2 with `EXT_color_buffer_float` in the Android WebView worker. Devices without it do not get simulation; performance and stability are unverified on device.
+- Water rendering uses translucent instanced cubes. Internal faces of adjacent cubes remain visible through the surface, and the far LOD shows only baseline sea-level wetness.
+- The active water set is capped at 12,000 particles. Large disturbances may shed energy when the cap is reached.
+- Terrain generation runs on two workers and the water solver on a third. Worker throughput, peak memory and sustained frame pacing are unmeasured on Android.
+- No native renderer or C++ code is built; native VR/OpenXR remains a future direction.
+- No multiplayer transport, weather or day/night runtime.
 
 ## 14. Open engineering work
 
+- **Rebuild the game on the Mixel sandbox:** define the 10 cm/4 m chunk gameplay target, then rebuild resource zones, the resource type registry, inventory, crafting, building, creatures and combat against the sandbox instead of the legacy spherical runtime.
+- **Water on-device validation:** check WebGL2 float target support, pressure stability, wake threshold, sleep behavior and frame pacing in Android WebView.
 - **Per-biome parameter sets:** extend `world/world-config.js` from names/colours/densities/grass into terrain shaping, climate and variable weather, water and hazards, vegetation and mob rosters, atmosphere. Keep world-global settings separate from per-biome properties and from simulated dynamic state, and keep one authoritative terrain/solidity definition.
 - **Day/night:** derive world age from creation timestamp plus real elapsed time (including while the game is closed); compute shared sun/moon directions from it; drive sky shader, directional sunlight, ambient light and shadows from the same calculation; illumination must depend on surface normal and local horizon so the terminator is correct across the globe, not a uniform dimmer. One authoritative world clock.
 - **Render resolution control:** an Admin control for WebGL pixel ratio, independent of terrain LOD, persistent between launches, without touching touch coordinates, FOV or gameplay.

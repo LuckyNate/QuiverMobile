@@ -12,7 +12,6 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode")?.toString()?.toIntOrNull() ?: 1)
         versionName = "0.1.${versionCode}"
-        ndk { abiFilters += listOf("arm64-v8a") }
     }
     val ksPath = System.getenv("KEYSTORE_FILE")
     signingConfigs {

@@ -9,7 +9,24 @@ concurrency:
   group: quivermobile-release
   cancel-in-progress: false
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run all web tests
+        run: npm test
   android:
+    needs: test
     runs-on: ubuntu-latest
     env:
       SIGNING_PASSWORD: ${{ secrets.QUIVER_SIGNING_PASSWORD }}
@@ -59,7 +76,7 @@ jobs:
           cp assets/models/debug/player_capsule.glb web/public/models/debug/player_capsule.glb
           cp assets/models/debug/quiver_block_avatar.glb web/public/models/debug/quiver_block_avatar.glb
           cd web
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run build
           cd ..
           rm -rf app/src/main/assets/web

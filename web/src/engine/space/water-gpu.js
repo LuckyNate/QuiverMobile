@@ -1,7 +1,8 @@
 // Sebastian Lague Fluid-Sim pressure/density kernels, MIT (notice in water-fluid.js).
-// WebGL2 general-purpose SPH passes. Textures contain only numerical solver
-// state. The renderer never sees them. The Planck address table is the CPU
-// spatial hash encoded losslessly as integer XYZ coordinates and bucket heads.
+// Android WebView edition: WebGL2 / GLSL ES 3.00 fragment passes with explicit
+// highp samplers, immutable float textures, reusable CPU staging buffers,
+// bounded hash probes, sphere/AABB cell culling and one readback per substep.
+// The renderer never sees these textures.
 const VERT=`#version 300 es
 void main(){
  vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -10,14 +11,16 @@ void main(){
 const COMMON=`#version 300 es
 precision highp float;
 precision highp int;
+precision highp sampler2D;
 precision highp usampler2D;
 uniform highp sampler2D posTex,velTex,ghostTex,densityTex;
-uniform usampler2D nextTex,hashTex;
+uniform highp usampler2D nextTex,hashTex;
 uniform int count,w,hw;
 uniform uint hashMask;
 uniform int period,limit;
 uniform float radius,scale,k2,k3,d2,d3,poly,target,pressure,nearPressure,viscosity;
 out vec4 value;
+const uint MAX_PROBES=16u;
 ivec2 coord(int i,int width){return ivec2(i%width,i/width);}
 int wrap(int x){return (x%period+period)%period;}
 vec3 difference(vec3 a,vec3 b){
@@ -39,7 +42,9 @@ bool cell(ivec3 p,out uint head,out vec2 ghost){
  p.x=wrap(p.x);p.z=wrap(p.z);
  uvec3 wanted=uvec3(p.x,p.z,p.y+limit);
  uint i=hash(p);
- for(uint j=0u;j<=hashMask;j++){
+ // The CPU table is kept at 50% load, so 16 linear probes is ample on mobile.
+ for(uint j=0u;j<MAX_PROBES;j++){
+  if(j>hashMask)return false;
   uvec4 item=texelFetch(hashTex,coord(int(i),hw),0);
   if(item.x==0xffffffffu)return false;
   if(all(equal(item.xyz,wanted))){
@@ -73,10 +78,15 @@ void main(){
  int id=int(gl_FragCoord.x)+w*int(gl_FragCoord.y);
  if(id>=count){value=vec4(0.);return;}
  vec3 p=position(uint(id+1));
- ivec3 lo=ivec3(floor(p-vec3(radius/scale))),hi=ivec3(floor(p+vec3(radius/scale)));
+ float reach=radius/scale,reach2=reach*reach;
+ ivec3 lo=ivec3(floor(p-vec3(reach))),hi=ivec3(floor(p+vec3(reach)));
  vec2 d=vec2(0.);
  for(int y=lo.y;y<=hi.y;y++)for(int z=lo.z;z<=hi.z;z++)for(int x=lo.x;x<=hi.x;x++){
-  uint a;vec2 g;ivec3 c=ivec3(x,y,z);
+  ivec3 c=ivec3(x,y,z);
+  // Skip cells whose box cannot touch this particle's kernel sphere.
+  vec3 gap=max(max(vec3(c)-p,p-(vec3(c)+1.)),0.);
+  if(dot(gap,gap)>=reach2)continue;
+  uint a;vec2 g;
   if(!cell(c,a,g))continue;
   while(a!=0u){d+=kernel(length(difference(position(a),p)));a=next(a);}
   if(g.x>0.)d+=kernel(length(vec3(c)+.5-p));
@@ -89,9 +99,13 @@ void main(){
  if(id>=count){value=vec4(0.);return;}
  uint self=uint(id+1);vec3 p=position(self),v=velocity(self);
  vec2 d=density(self);vec3 f=vec3(0.);
- ivec3 lo=ivec3(floor(p-vec3(radius/scale))),hi=ivec3(floor(p+vec3(radius/scale)));
+ float reach=radius/scale,reach2=reach*reach;
+ ivec3 lo=ivec3(floor(p-vec3(reach))),hi=ivec3(floor(p+vec3(reach)));
  for(int y=lo.y;y<=hi.y;y++)for(int z=lo.z;z<=hi.z;z++)for(int x=lo.x;x<=hi.x;x++){
-  uint a;vec2 g;ivec3 c=ivec3(x,y,z);
+  ivec3 c=ivec3(x,y,z);
+  vec3 gap=max(max(vec3(c)-p,p-(vec3(c)+1.)),0.);
+  if(dot(gap,gap)>=reach2)continue;
+  uint a;vec2 g;
   if(!cell(c,a,g))continue;
   while(a!=0u){
    if(a!=self)f+=force(difference(position(a),p),v,velocity(a),d,density(a),a>self?1.:-1.);
@@ -99,13 +113,25 @@ void main(){
   }
   if(g.x>0.)f+=force(vec3(c)+.5-p,v,vec3(0.),d,g,1.);
  }
- value=vec4(f,0.);
+ // alpha carries the density at the predicted position back to the CPU solver.
+ value=vec4(f,d.x);
 }`;
+
 export class WaterGPU {
  constructor({period,limit,radius,scale,k2,k3,d2,d3,poly,target,pressure,nearPressure,viscosity}){
-  const gl=this.gl=new OffscreenCanvas(1,1).getContext('webgl2',{antialias:false,depth:false,stencil:false});
-  if(!gl||!gl.getExtension('EXT_color_buffer_float'))throw new Error('Water solver requires WebGL2 floating-point targets');
+  this.canvas=new OffscreenCanvas(1,1);
+  const gl=this.gl=this.canvas.getContext('webgl2',{
+   alpha:false,antialias:false,depth:false,stencil:false,premultipliedAlpha:false,
+   preserveDrawingBuffer:false,powerPreference:'high-performance'
+  });
+  if(!gl)throw new Error('Water solver requires WebGL2');
+  if(!gl.getExtension('EXT_color_buffer_float'))throw new Error('Water solver requires floating-point render targets');
+  this.lost=false;
+  this.canvas.addEventListener?.('webglcontextlost',e=>{e.preventDefault();this.lost=true});
   this.max=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.pixelStorei(gl.PACK_ALIGNMENT,1);
+  gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.SCISSOR_TEST);
   this.vao=gl.createVertexArray();gl.bindVertexArray(this.vao);
   this.fbo=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,this.fbo);
   const compile=(type,src)=>{
@@ -128,35 +154,51 @@ export class WaterGPU {
   };
   this.density=link(DENSITY);this.force=link(FORCE);gl.deleteShader(vertex);
   this.textures=Array.from({length:7},()=>({t:gl.createTexture(),w:0,h:0}));
+  this.buffers={};
   this.period=period;this.limit=limit;
+  this.fbW=0;this.fbH=0;
  }
- upload(i,w,h,internal,format,type,data){
+ buffer(name,Type,length){
+  let b=this.buffers[name];
+  if(!b||b.length<length)b=this.buffers[name]=new Type(length);
+  return b;
+ }
+ alloc(i,w,h,internal,format,type){
   const gl=this.gl,e=this.textures[i];
-  gl.activeTexture(gl.TEXTURE0+Math.min(i,5));gl.bindTexture(gl.TEXTURE_2D,e.t);
-  if(e.w!==w||e.h!==h){
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-   gl.texImage2D(gl.TEXTURE_2D,0,internal,w,h,0,format,type,data);
-   e.w=w;e.h=h;
-  }else if(data)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,format,type,data);
+  if(e.w===w&&e.h===h)return;
+  gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,e.t);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  // Mutable storage so particle and hash tables can grow with the active set.
+  gl.texImage2D(gl.TEXTURE_2D,0,internal,w,h,0,format,type,null);
+  e.w=w;e.h=h;
+ }
+ upload(i,data,format,type){
+  const gl=this.gl,e=this.textures[i];
+  gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,e.t);
+  gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,e.w,e.h,format,type,data);
  }
  solve(particles,grid,ghosts){
+  if(this.lost)throw new Error('Water GPU context lost');
   const gl=this.gl,n=particles.length;
-  const w=Math.min(this.max,256),h=Math.ceil(n/w);
+  const w=Math.min(256,this.max),h=Math.ceil(n/w);
   if(h>this.max)throw new Error('Water particle texture exceeds device capacity');
   let size=1;
   while(size<2*(grid.size+ghosts.size+1))size*=2;
   const hw=Math.min(size,w),hh=size/hw;
   if(hh>this.max)throw new Error('Water spatial hash exceeds device capacity');
-  const pos=new Float32Array(w*h*4),vel=new Float32Array(w*h*4),next=new Uint32Array(w*h);
-  const table=new Uint32Array(size*4),ghost=new Float32Array(size*2);
-  table.fill(0xffffffff);
-  const index=new Map();
+  const texels=w*h;
+  const pos=this.buffer('pos',Float32Array,texels*4),vel=this.buffer('vel',Float32Array,texels*4);
+  const next=this.buffer('next',Uint32Array,texels);
+  const table=this.buffer('table',Uint32Array,size*4),ghost=this.buffer('ghost',Float32Array,size*2);
+  const acceleration=this.buffer('acceleration',Float32Array,texels*4);
+  table.fill(0xffffffff,0,size*4);ghost.fill(0,0,size*2);
   for(let i=0;i<n;i++){
-   const p=particles[i];index.set(p,i+1);
-   pos.set([p.px,p.py,p.pz,0],i*4);vel.set([p.vx,p.vy,p.vz,0],i*4);
+   const p=particles[i];p._waterId=i+1;
+   pos[i*4]=p.px;pos[i*4+1]=p.py;pos[i*4+2]=p.pz;pos[i*4+3]=0;
+   vel[i*4]=p.vx;vel[i*4+1]=p.vy;vel[i*4+2]=p.vz;vel[i*4+3]=0;
   }
   const find=key=>{
    const x=key%this.period,yz=Math.floor(key/this.period),z=yz%this.period,y=Math.floor(yz/this.period);
@@ -166,26 +208,35 @@ export class WaterGPU {
    return i;
   };
   for(const [key,bucket] of grid){
-   const b=find(key);let head=0;for(const p of bucket){const id=index.get(p);next[id-1]=head;head=id}table[b*4+3]=head;
+   const b=find(key);let head=0;
+   for(const p of bucket){const id=p._waterId;next[id-1]=head;head=id}
+   table[b*4+3]=head;
   }
   for(const [key,p] of ghosts){const b=find(key);ghost[b*2]=p.d;ghost[b*2+1]=p.n}
-  this.upload(0,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT,pos);
-  this.upload(1,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT,vel);
-  this.upload(2,w,h,gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,next);
-  this.upload(3,hw,hh,gl.RGBA32UI,gl.RGBA_INTEGER,gl.UNSIGNED_INT,table);
-  this.upload(4,hw,hh,gl.RG32F,gl.RG,gl.FLOAT,ghost);
-  this.upload(5,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT,null);
-  this.upload(6,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT,null);
+  this.alloc(0,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT);this.alloc(1,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT);
+  this.alloc(2,w,h,gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT);this.alloc(3,hw,hh,gl.RGBA32UI,gl.RGBA_INTEGER,gl.UNSIGNED_INT);
+  this.alloc(4,hw,hh,gl.RG32F,gl.RG,gl.FLOAT);
+  this.alloc(5,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT);this.alloc(6,w,h,gl.RGBA32F,gl.RGBA,gl.FLOAT);
+  this.upload(0,pos,gl.RGBA,gl.FLOAT);this.upload(1,vel,gl.RGBA,gl.FLOAT);
+  this.upload(2,next,gl.RED_INTEGER,gl.UNSIGNED_INT);this.upload(3,table,gl.RGBA_INTEGER,gl.UNSIGNED_INT);
+  this.upload(4,ghost,gl.RG,gl.FLOAT);
   const pass=(p,out)=>{
-   gl.useProgram(p.p);gl.uniform1i(p.count,n);gl.uniform1i(p.w,w);gl.uniform1i(p.hw,hw);gl.uniform1ui(p.mask,size-1);
+   gl.useProgram(p.p);
+   gl.uniform1i(p.count,n);gl.uniform1i(p.w,w);gl.uniform1i(p.hw,hw);gl.uniform1ui(p.mask,size-1);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,this.fbo);
    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.textures[out].t,0);
    // Never bind the render target to a sampled texture unit.
    gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,out===5?null:this.textures[5].t);
+   if(this.fbW!==w||this.fbH!==h){
+    const status=gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if(status!==gl.FRAMEBUFFER_COMPLETE)throw new Error('Water GPU framebuffer incomplete '+status);
+    this.fbW=w;this.fbH=h;
+   }
    gl.viewport(0,0,w,h);gl.drawArrays(gl.TRIANGLES,0,3);
   };
   pass(this.density,5);pass(this.force,6);
-  const result=new Float32Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.FLOAT,result);
+  gl.readPixels(0,0,w,h,gl.RGBA,gl.FLOAT,acceleration);
   const error=gl.getError();if(error!==gl.NO_ERROR)throw new Error('Water GPU error '+error);
-  return result;
+  return acceleration;
  }
 }
