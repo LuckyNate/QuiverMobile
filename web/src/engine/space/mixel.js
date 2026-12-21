@@ -69,9 +69,9 @@ function candidates(solid,offer){
 
 // A maximum-volume greedy packing within the region. Every unclaimed prism
 // is contained in at least one queued candidate until it is claimed.
-export function pack(solid,count,onMixel){
+export function pack(solid,count){
  if(!count)return new Uint8Array();
- if(count===solid.length){onMixel?.(0,0,0,WIDTH,CHUNK,CHUNK);return Uint8Array.of(0,0,0,WIDTH,CHUNK,CHUNK)}
+ if(count===solid.length)return Uint8Array.of(0,0,0,WIDTH,CHUNK,CHUNK);
  const owner=new Int32Array(solid.length).fill(-1);
  const heap=[],seen=new Set(),out=[];
  function offer(x,y,z,X,Y,Z){
@@ -124,7 +124,6 @@ export function pack(solid,count,onMixel){
    const p=offset(x,j,k);owner.fill(out.length,p,p+X-x);
   }
   out.push(x,y,z,X-x,Y-y,Z-z);
-  onMixel?.(x,y,z,X-x,Y-y,Z-z);
   remaining-=v;
  }
  if(remaining)throw Error('MIXEL coverage mismatch');
