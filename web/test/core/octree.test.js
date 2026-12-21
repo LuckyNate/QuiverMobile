@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {PERIOD, CHUNK, SIDE, BRICK} from '../../src/engine/core/planck.js';
+import {PERIOD, CHUNK, SIDE} from '../../src/engine/core/planck.js';
 import {
-  buildChunk, chunkOccupied, setChunkOccupied, chunkKey, Partition
+  buildChunk, chunkOccupied, setChunkOccupied, fillChunkBox, chunkKey, Partition
 } from '../../src/engine/core/octree.js';
 import {packMixels} from '../../src/engine/core/packer.js';
 
@@ -15,22 +15,22 @@ test('buildChunk collapses uniform empty and uniform full into booleans', () => 
   assert.throws(() => buildChunk(new Uint8Array(10)), TypeError);
 });
 
-test('buildChunk addresses one Planck and answers local occupancy queries', () => {
-  let root = buildChunk((x, y, z) => x === 12 && y === 7 && z === 33);
+test('buildChunk addresses one Planck leaf and answers local occupancy queries', () => {
+  const root = buildChunk((x, y, z) => x === 12 && y === 7 && z === 33);
   assert.notEqual(typeof root, 'boolean');
   assert.equal(chunkOccupied(root, 12, 7, 33), true);
   assert.equal(chunkOccupied(root, 12, 7, 32), false);
   assert.equal(chunkOccupied(root, 13, 7, 33), false);
   assert.equal(chunkOccupied(root, 11, 7, 33), false);
   assert.equal(chunkOccupied(false, 0, 0, 0), false);
-  assert.equal(chunkOccupied(true, 39, 39, 39), true);
-  assert.throws(() => chunkOccupied(root, 40, 0, 0), RangeError);
+  assert.equal(chunkOccupied(true, CHUNK - 1, CHUNK - 1, CHUNK - 1), true);
+  assert.throws(() => chunkOccupied(root, CHUNK, 0, 0), RangeError);
   assert.throws(() => chunkOccupied(root, 0, -1, 0), RangeError);
   assert.throws(() => chunkOccupied(root, 0.5, 0, 0), RangeError);
 });
 
 test('buildChunk matches a height field at every address in a chunk', () => {
-  const height = (x, z) => ((x * 7 + z * 13) % 39) + 1;
+  const height = (x, z) => ((x * 7 + z * 13) % (CHUNK - 1)) + 1;
   const root = buildChunk((x, y, z) => y < height(x, z));
   assert.notEqual(typeof root, 'boolean');
   for (let z = 0; z < CHUNK; z++) for (let x = 0; x < CHUNK; x++) {
@@ -49,62 +49,80 @@ test('setChunkOccupied expands along one path and collapses uniform nodes', () =
   assert.equal(setChunkOccupied(root, 3, 4, 5, false), false, 'empty leaf collapses to false');
 
   let full = true;
-  full = setChunkOccupied(full, 39, 39, 39, false);
+  full = setChunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1, false);
   assert.notEqual(typeof full, 'boolean');
-  assert.equal(chunkOccupied(full, 39, 39, 39), false);
-  assert.equal(chunkOccupied(full, 38, 39, 39), true);
-  assert.equal(setChunkOccupied(full, 39, 39, 39, true), true, 'full leaf collapses to true');
+  assert.equal(chunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1), false);
+  assert.equal(chunkOccupied(full, CHUNK - 2, CHUNK - 1, CHUNK - 1), true);
+  assert.equal(setChunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1, true), true, 'full leaf collapses to true');
 
-  // Fill every Planck of the 5^3 terminal brick at the chunk origin.
-  let brick = false;
-  for (let y = 0; y < BRICK; y++) for (let z = 0; z < BRICK; z++) for (let x = 0; x < BRICK; x++)
-    brick = setChunkOccupied(brick, x, y, z, true);
-  assert.equal(chunkOccupied(brick, 4, 4, 4), true);
-  assert.equal(chunkOccupied(brick, 5, 0, 0), false);
-  assert.equal(typeof brick, 'object', 'one full brick does not collapse the whole chunk');
-  assert.throws(() => setChunkOccupied(brick, 40, 0, 0, true), RangeError);
+  // Fill every Planck of the 2^3 octant at the chunk origin.
+  let octant = false;
+  for (let y = 0; y < 2; y++) for (let z = 0; z < 2; z++) for (let x = 0; x < 2; x++)
+    octant = setChunkOccupied(octant, x, y, z, true);
+  assert.equal(chunkOccupied(octant, 1, 1, 1), true);
+  assert.equal(chunkOccupied(octant, 2, 0, 0), false);
+  assert.equal(typeof octant, 'object', 'one full octant does not collapse the whole chunk');
+  assert.throws(() => setChunkOccupied(octant, CHUNK, 0, 0, true), RangeError);
+});
+
+test('fillChunkBox fills a whole chunk or a sub-box with uniform collapse', () => {
+  assert.equal(fillChunkBox(false, 0, 0, 0, CHUNK, CHUNK, CHUNK, true), true);
+  assert.equal(fillChunkBox(true, 0, 0, 0, CHUNK, CHUNK, CHUNK, false), false);
+  let root = fillChunkBox(false, 60, 0, 9, CHUNK, 4, 13, true);
+  assert.notEqual(typeof root, 'boolean');
+  for (let z = 9; z < 13; z++) for (let x = 60; x < CHUNK; x++) for (let y = 0; y < 4; y++) {
+    assert.equal(chunkOccupied(root, x, y, z), true);
+    if (y > 0) assert.equal(chunkOccupied(root, x, y - 1, z), true);
+  }
+  assert.equal(chunkOccupied(root, 59, 0, 9), false);
+  assert.equal(chunkOccupied(root, 60, 0, 8), false);
+  assert.equal(chunkOccupied(root, 60, 4, 9), false);
+  assert.equal(fillChunkBox(root, 60, 0, 9, CHUNK, 4, 13, false), false, 'clearing the box collapses to empty');
+  assert.throws(() => fillChunkBox(root, 0, 0, 0, CHUNK + 1, 1, 1, true), RangeError);
+  assert.throws(() => fillChunkBox(root, 5, 0, 0, 5, 1, 1, true), RangeError);
+  assert.throws(() => fillChunkBox(root, 0.5, 0, 0, 1, 1, 1, true), RangeError);
 });
 
 test('chunkKey hashes fixed chunk locations with periodic X/Z and bounded Y', () => {
-  assert.equal(chunkKey(0, 0, 0), chunkKey(256, 0, 0));
-  assert.equal(chunkKey(0, 0, 0), chunkKey(0, 0, 256));
-  assert.equal(chunkKey(-1, 0, 0), chunkKey(255, 0, 0));
+  assert.equal(chunkKey(0, 0, 0), chunkKey(SIDE, 0, 0));
+  assert.equal(chunkKey(0, 0, 0), chunkKey(0, 0, SIDE));
+  assert.equal(chunkKey(-1, 0, 0), chunkKey(SIDE - 1, 0, 0));
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(1, 0, 0));
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 1, 0));
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 0, 1));
   assert.notEqual(chunkKey(1, 0, 0), chunkKey(0, 0, 1));
-  assert.equal(chunkKey(0, 128, 0), null);
-  assert.equal(chunkKey(0, -129, 0), null);
-  assert.notEqual(chunkKey(0, -128, 0), null);
+  assert.equal(chunkKey(0, SIDE / 2, 0), null);
+  assert.equal(chunkKey(0, -SIDE / 2 - 1, 0), null);
+  assert.notEqual(chunkKey(0, -SIDE / 2, 0), null);
   assert.throws(() => chunkKey(0.5, 0, 0), TypeError);
 });
 
 test('Partition stores one full Mixel and answers Planck queries from its chunk tree', () => {
   const partition = new Partition();
   const stone = Object.freeze({kind: 'stone', hardness: 6});
-  const m = new Mixel(53, 16, 27, 3, 2, 4, stone);
+  const m = new Mixel(69, 16, 27, 3, 2, 4, stone);
   partition.addMixel(m);
   assert.equal(partition.mixelCount, 1);
   assert.equal(partition.chunkCount, 1);
   const entry = partition.chunk(1, 0, 0);
   assert.ok(entry);
   assert.equal(entry.mixels.has(m), true);
-  assert.equal(chunkOccupied(entry.root, 13, 16, 27), true);
-  assert.equal(chunkOccupied(entry.root, 15, 17, 30), true);
-  assert.equal(chunkOccupied(entry.root, 16, 17, 30), false);
+  assert.equal(chunkOccupied(entry.root, 5, 16, 27), true);
+  assert.equal(chunkOccupied(entry.root, 7, 17, 30), true);
+  assert.equal(chunkOccupied(entry.root, 8, 17, 30), false);
 
-  assert.equal(partition.occupiedAt(53, 16, 27), true);
-  assert.equal(partition.mixelAt(53, 16, 27), m);
-  assert.equal(partition.occupantAt(53, 16, 27), stone);
-  assert.equal(partition.occupiedAt(55, 17, 30), true);
-  assert.equal(partition.occupiedAt(56, 17, 30), false);
-  assert.equal(partition.mixelAt(56, 17, 30), null);
-  assert.equal(partition.occupantAt(56, 17, 30), null);
+  assert.equal(partition.occupiedAt(69, 16, 27), true);
+  assert.equal(partition.mixelAt(69, 16, 27), m);
+  assert.equal(partition.occupantAt(69, 16, 27), stone);
+  assert.equal(partition.occupiedAt(71, 17, 30), true);
+  assert.equal(partition.occupiedAt(72, 17, 30), false);
+  assert.equal(partition.mixelAt(72, 17, 30), null);
+  assert.equal(partition.occupantAt(72, 17, 30), null);
 
-  const solid = partition.planck(53, 16, 27);
+  const solid = partition.planck(69, 16, 27);
   assert.equal(solid.occupied, true);
   assert.equal(solid.occupant(), stone);
-  const empty = partition.planck(56, 17, 30);
+  const empty = partition.planck(72, 17, 30);
   assert.equal(empty.occupied, false);
   assert.equal(empty.occupant(), null);
 
@@ -113,28 +131,28 @@ test('Partition stores one full Mixel and answers Planck queries from its chunk 
   partition.clear();
   assert.equal(partition.chunkCount, 0);
   assert.equal(partition.mixelCount, 0);
-  assert.equal(partition.occupiedAt(53, 16, 27), false);
+  assert.equal(partition.occupiedAt(69, 16, 27), false);
 });
 
 test('a Mixel crossing a fixed chunk boundary fills both chunk roots', () => {
   const partition = new Partition();
   const sand = {kind: 'sand'};
-  const m = new Mixel(38, 2, 9, 4, 4, 4, sand);
+  const m = new Mixel(62, 2, 9, 4, 4, 4, sand);
   partition.addMixel(m);
   assert.equal(partition.chunkCount, 2);
   assert.equal(partition.chunk(0, 0, 0).mixels.has(m), true);
   assert.equal(partition.chunk(1, 0, 0).mixels.has(m), true);
-  assert.equal(chunkOccupied(partition.chunk(0, 0, 0).root, 38, 2, 9), true);
-  assert.equal(chunkOccupied(partition.chunk(0, 0, 0).root, 39, 5, 12), true);
+  assert.equal(chunkOccupied(partition.chunk(0, 0, 0).root, 62, 2, 9), true);
+  assert.equal(chunkOccupied(partition.chunk(0, 0, 0).root, 63, 5, 12), true);
   assert.equal(chunkOccupied(partition.chunk(1, 0, 0).root, 0, 2, 9), true);
   assert.equal(chunkOccupied(partition.chunk(1, 0, 0).root, 1, 5, 12), true);
-  for (const [x, y, z] of [[38, 2, 9], [39, 5, 12], [40, 2, 9], [41, 5, 12]]) {
+  for (const [x, y, z] of [[62, 2, 9], [63, 5, 12], [64, 2, 9], [65, 5, 12]]) {
     assert.equal(partition.occupiedAt(x, y, z), true);
     assert.equal(partition.mixelAt(x, y, z), m);
     assert.equal(partition.occupantAt(x, y, z), sand);
   }
-  assert.equal(partition.occupiedAt(42, 5, 12), false);
-  assert.equal(partition.occupiedAt(37, 2, 9), false);
+  assert.equal(partition.occupiedAt(66, 5, 12), false);
+  assert.equal(partition.occupiedAt(61, 2, 9), false);
 });
 
 test('Partition wraps X and Z queries, bounds Y, and keeps hidden Mixels stored', () => {
@@ -177,16 +195,14 @@ test('Partition wraps X and Z queries, bounds Y, and keeps hidden Mixels stored'
 });
 
 test('packed Mixels install into the partition and match occupancy at every Planck', () => {
-  const domain = {x: 38, y: 0, z: 9, w: 10, h: 6, l: 8};
+  const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 8};
   const mask = new Uint8Array(domain.w * domain.h * domain.l);
-  const heights = [];
   for (let z = 0; z < domain.l; z++) for (let x = 0; x < domain.w; x++) {
     const h = ((x * 5 + z * 3 + 1) % (domain.h + 1));
-    heights.push(h);
     for (let y = 0; y < h; y++) mask[x + domain.w * (z + domain.l * y)] = 1;
   }
-  const brick = {kind: 'brick'};
-  const mixels = packMixels({...domain, solid: mask, occupant: brick});
+  const dirt = {kind: 'dirt'};
+  const mixels = packMixels({...domain, solid: mask, occupant: dirt});
   assert.ok(mixels.length > 0);
   const partition = new Partition();
   partition.addMixels(mixels);
@@ -195,7 +211,7 @@ test('packed Mixels install into the partition and match occupancy at every Plan
     const solid = mask[x + domain.w * (z + domain.l * y)] === 1;
     const wx = domain.x + x, wy = domain.y + y, wz = domain.z + z;
     assert.equal(partition.occupiedAt(wx, wy, wz), solid);
-    if (solid) assert.equal(partition.occupantAt(wx, wy, wz), brick);
+    if (solid) assert.equal(partition.occupantAt(wx, wy, wz), dirt);
     else assert.equal(partition.occupantAt(wx, wy, wz), null);
   }
 });

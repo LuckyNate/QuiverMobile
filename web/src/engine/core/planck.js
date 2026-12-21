@@ -1,10 +1,15 @@
 /**
- * Planck — the atomic volume of the world.
+ * Planck — the atomic volume of the world, and the addressing system.
  *
- * A Planck (PL) is the smallest space cell whose occupancy can change on its
- * own. It has one fixed integer address (x, y, z). Matter moving through the
- * world changes which Plancks are occupied; it never changes the address of a
- * Planck and never moves the partition that holds it.
+ * A Planck (PL) is the smallest space cell. It has one fixed integer address
+ * (x, y, z), a boolean `occupied` query, and an `occupant()` material query.
+ * Matter moving through the world changes which Plancks are occupied. It never
+ * moves the address grid and never moves the partition that holds it.
+ *
+ * Empty Plancks are not stored and not acknowledged. There is no mesh, no
+ * surface and no triangle anywhere in the world model: matter is a set of
+ * fully occupied Plancks. A Mixel is one packed rectangular prism of full
+ * Plancks, with a PL address, three PL extents and one occupant.
  *
  * ============================================================================
  * ADDRESSING SYSTEM
@@ -13,12 +18,17 @@
  * Units and world box
  * -------------------
  *   PER_METER = 10 PL       one Planck edge is 10 cm (0.1 m)
- *   CHUNK     = 40 PL       one chunk edge is 4 m
- *   BRICK     = 5 PL        terminal leaf edge inside a chunk
- *   DEPTH     = 3           CHUNK = BRICK * 2^DEPTH (40 = 5 * 2^3)
- *   SIDE      = 256         chunks along X and Z in the periodic sandbox
+ *   CHUNK     = 64 PL       one chunk edge is 6.4 m
+ *   DEPTH     = 6           pure binary octree: 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
+ *   SIDE      = 160         chunks along X, Y and Z in the periodic sandbox
  *   PERIOD    = SIDE * CHUNK = 10240 PL = 1024 m
  *   LIMIT     = PERIOD / 2 = 5120 PL = 512 m
+ *   WIDTH     = 2 * CHUNK = 128 PL (12.8 m): streamed tile pairs two X chunks
+ *
+ * The chunk edge is a power of two Plancks so every equal 8-way split reaches
+ * exactly one Planck at the leaf. An 8 m chunk would be 80 PL; 80 does not
+ * halve evenly to 1 PL, so it cannot be the root of this pure octree. 64 PL
+ * (6.4 m) is the nearest power-of-two chunk above the old 4 m chunk.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
  * not wrap. Canonical horizontal address:
@@ -31,96 +41,82 @@
  *
  * Fixed chunk partition
  * ---------------------
- * For each coordinate u, Euclidean division by CHUNK gives the fixed chunk
- * coordinate and the local coordinate inside that chunk:
+ * Divide each world coordinate by CHUNK with floor (Euclidean division), not
+ * truncation. This gives the fixed chunk coordinate c and the local coordinate
+ * l inside that chunk:
  *
  *   c = floor(u / CHUNK)
- *   l = u - CHUNK * floor(u / CHUNK)      in [0, 40)
+ *   l = u - CHUNK * floor(u / CHUNK)      in [0, 64)
  *
- * floor/remainder (not truncation) keeps negative addresses ordered: u = -1
- * maps to chunk -1, local 39.
+ * Negative addresses stay ordered: u = -1 maps to chunk -1, local 63.
  *
  * ============================================================================
  * FRACTAL OCTREE EQUATION
  * ============================================================================
  *
- * Each fixed 40 x 40 x 40 chunk is the root of a nested octree. The recursion
- * halves the node edge three times down to the terminal brick:
+ * Every fixed CHUNK x CHUNK x CHUNK root is a self-similar nested octree. One
+ * node of edge s splits into eight equal children of edge s/2:
  *
- *   s_0 = 40,  s_{k+1} = s_k / 2  ->  40, 20, 10, 5
+ *   s_0 = 64,   s_{k+1} = s_k / 2,   k = 0 .. DEPTH - 1
+ *   sizes:      64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
  *
- * Splitting stops at s_3 = 5 because 5 is the atomic brick; a non-uniform
- * terminal node stores its 125 occupancy bits in four 32-bit words. A uniform
- * node collapses to boolean true (full) or false (empty), so a query can stop
- * before reaching individual Plancks.
+ * The terminal node, s_DEPTH = 1, is a single Planck leaf: it is boolean true
+ * (occupied) or false (empty). There is no intermediate brick or bit mask.
+ * Every uniform node at any depth collapses to boolean true or false, so a
+ * query can stop early before it reaches a leaf.
  *
- * Brick coordinates and title remainders
- * ---------------------------------------
- * Decompose each chunk-local coordinate l into a brick coordinate q and a
- * remainder r inside the 5 x 5 x 5 terminal brick:
+ * A Planck address selects its leaf by one child digit per level. With local
+ * coordinates (lx, ly, lz) in [0, 64) and bit(l, i) = floor(l / 2^i) mod 2:
  *
- *   l = 5 * q + r,   q = floor(l / 5) in [0, 8),   r = l mod 5 in [0, 5)
+ *   digit(i) = bit(lx, i) + 2 * bit(ly, i) + 4 * bit(lz, i)      in [0, 8)
  *
- * Only q takes part in the three binary splits. Let bit(q, i) be bit i of q:
+ * The tree descends most significant digit first: i = DEPTH - 1, ..., 0.
+ * X is bit 0 of the digit, Y is bit 1 and Z is bit 2, so child index
+ * x + 2*y + 4*z matches the geometric octant of the child.
  *
- *   bit(q, i) = floor(q / 2^i) mod 2,   i in {2, 1, 0}
+ * Pack the path as the Morton code M of the Planck:
  *
- * Child index at depth i (X is bit 0, Y is bit 1, Z is bit 2):
- *
- *   digit(i) = bit(qx, i) + 2 * bit(qy, i) + 4 * bit(qz, i)   in [0, 8)
- *
- * The path descends most significant digit first: digit(2), digit(1),
- * digit(0). Packed as the Morton code M of the brick:
- *
- *   M = 64 * digit(2) + 8 * digit(1) + digit(0)                 in [0, 512)
+ *   M = sum over i = 0 .. DEPTH-1 of digit(i) * 8^i             in [0, 8^DEPTH)
+ *   M in [0, 262144) for DEPTH = 6
  *
  * Prefix form: start with P = 0 at the root. Appending child c gives
  * P' = 8 * P + c. The parent is floor(P / 8) and the last child is P mod 8.
  * Keep the depth because leading zero digits are significant.
  *
- * Terminal brick bit
- * ------------------
- * Inside the 5 x 5 x 5 leaf, with remainders (rx, ry, rz):
- *
- *   b = rx + 5 * rz + 25 * ry                                  in [0, 125)
- *   word = floor(b / 32)                                       in [0, 4)
- *   bit  = b mod 32
- *
- * Four 32-bit words hold 128 bits; three are unused.
- *
  * Inverse map
  * -----------
- * Given chunk (cx, cy, cz), Morton code M and brick bit b:
+ * Given chunk (cx, cy, cz) and Morton code M, recover the local address:
  *
- *   digit(2) = floor(M / 64), digit(1) = floor(M / 8) mod 8,
- *   digit(0) = M mod 8
- *   qx = sum(bit(digit(i), 0) * 2^i), qy uses bit 1, qz uses bit 2
- *   rx = b mod 5, rz = floor(b / 5) mod 5, ry = floor(b / 25)
- *   x = 40 * cx + 5 * qx + rx   (same form for y and z)
+ *   digit(i) = floor(M / 8^i) mod 8 = (M >> (3*i)) & 7
+ *   lx = sum bit(digit(i), 0) * 2^i
+ *   ly = sum bit(digit(i), 1) * 2^i
+ *   lz = sum bit(digit(i), 2) * 2^i
+ *   x = CHUNK * cx + lx        (same form for y and z)
  *
- * Worked example (docs/DESIGN.md section 4.3): address (53, 16, 27) lies in
- * chunk (1, 0, 0) at local (13, 16, 27). Then q = (2, 3, 5) and r = (3, 1, 2),
- * path digits are 4 -> 3 -> 6, M = 286 (in [0, 512)), b = 38, word 1, bit 6.
+ * Worked example: address (75, 16, 27) lies in chunk (1, 0, 0) at local
+ * (11, 16, 27). The path digits are 0 -> 6 -> 5 -> 0 -> 5 -> 5, so
+ * M = 6*8^4 + 5*8^3 + 5*8 + 5 = 27181. addressFrom(1, 0, 0, 27181) returns
+ * Planck(75, 16, 27).
  *
  * ============================================================================
  * HASHED SPATIAL PARTITION
  * ============================================================================
  *
- * Each root is one fixed 40^3 chunk octree at its fixed chunk address
- * (cx, cy, cz). Roots are stored in a hash table keyed by that fixed location:
- * the key comes from the chunk coordinates, never from occupied content, and
- * inserting or clearing matter never changes which tree a Planck belongs to.
+ * One octree root is fixed to one chunk address (cx, cy, cz). Roots live in a
+ * hash table keyed by that fixed location. The key comes from chunk
+ * coordinates only, never from occupied content. Adding or clearing matter
+ * changes the tree contents, never which tree a Planck belongs to. A missing
+ * root answers empty.
  *
- * The current sandbox streams tiles that pair two X-adjacent chunk columns
- * (WIDTH = 2 * CHUNK = 80 PL) with vertical layers of CHUNK height. Their
- * horizontal hash key is:
+ *   chunkKey = wrap(cx, SIDE) + SIDE * (wrap(cz, SIDE) + SIDE * (cy + SIDE/2))
  *
- *   tileId(i, k) = wrap(i, PERIOD / WIDTH) + (PERIOD / WIDTH) * wrap(k, SIDE)
+ * cy is bounded to [-SIDE/2, SIDE/2) = [-80, 80). X and Z wrap over SIDE.
  *
- * where i is the chunk-pair column on X and k is the chunk column on Z; the
- * vertical layer base y selects the layer inside the tile. A missing root
- * answers empty. This hash is a lookup detail only; the Planck address stays
- * absolute.
+ * The sandbox streamer tiles two X-adjacent chunk columns (WIDTH = 2 * CHUNK
+ * = 128 PL) with vertical layers of CHUNK height. Their fixed horizontal hash
+ * is only a lookup detail for the streamer:
+ *
+ *   tileHash(i, k) = wrap(i, PERIOD / WIDTH) + (PERIOD / WIDTH) * wrap(k, SIDE)
  *
  * A Planck can be bound to any partition object that implements:
  *
@@ -134,14 +130,12 @@
 
 /** Plancks per metre. One Planck edge is 10 cm. */
 export const PER_METER = 10;
-/** Edge of one terminal fractal brick in Plancks. */
-export const BRICK = 5;
-/** Edge of one fixed chunk octree root in Plancks. */
-export const CHUNK = 40;
-/** Number of binary splits from chunk root to terminal brick (40 -> 20 -> 10 -> 5). */
-export const DEPTH = 3;
-/** Chunks along X and Z in the periodic sandbox world. */
-export const SIDE = 256;
+/** Edge of one fixed chunk octree root in Plancks (6.4 m). */
+export const CHUNK = 64;
+/** Number of equal binary octree splits from chunk root to one Planck leaf. */
+export const DEPTH = 6;
+/** Chunks along X, Y and Z in the periodic sandbox world. */
+export const SIDE = 160;
 /** World period in Plancks along X and Z (1024 m). */
 export const PERIOD = SIDE * CHUNK;
 /** Vertical half-extent in Plancks: Y is in [-LIMIT, LIMIT). */
@@ -163,8 +157,7 @@ export const tileHash = (i, k) => wrap(i, PERIOD / WIDTH) + (PERIOD / WIDTH) * w
 
 /**
  * Decompose a world Planck address into its fixed chunk, chunk-local
- * coordinates, terminal brick coordinates and remainders, octree path,
- * Morton code, and terminal occupancy bit.
+ * coordinates, octree path from the root and Morton code of its leaf.
  *
  * @param {number} x integer world address
  * @param {number} y integer world address
@@ -172,11 +165,8 @@ export const tileHash = (i, k) => wrap(i, PERIOD / WIDTH) + (PERIOD / WIDTH) * w
  * @returns {{
  *   chunk:{x:number,y:number,z:number},
  *   local:{x:number,y:number,z:number},
- *   brick:{x:number,y:number,z:number},
- *   remainder:{x:number,y:number,z:number},
  *   path:number[],
- *   morton:number,
- *   bit:number, word:number, mask:number
+ *   morton:number
  * }}
  */
 export function decompose(x, y, z) {
@@ -184,47 +174,38 @@ export function decompose(x, y, z) {
     throw new TypeError('Planck address must be integers');
   const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK), cz = Math.floor(z / CHUNK);
   const lx = x - cx * CHUNK, ly = y - cy * CHUNK, lz = z - cz * CHUNK;
-  const qx = Math.floor(lx / BRICK), qy = Math.floor(ly / BRICK), qz = Math.floor(lz / BRICK);
-  const rx = lx - qx * BRICK, ry = ly - qy * BRICK, rz = lz - qz * BRICK;
-  const digit = i => ((qx >> i) & 1) + 2 * ((qy >> i) & 1) + 4 * ((qz >> i) & 1);
-  const path = [digit(2), digit(1), digit(0)];
-  const morton = 64 * path[0] + 8 * path[1] + path[2];
-  const bit = rx + BRICK * rz + BRICK * BRICK * ry;
+  const digit = i => ((lx >> i) & 1) + 2 * ((ly >> i) & 1) + 4 * ((lz >> i) & 1);
+  const path = [];
+  let morton = 0;
+  for (let i = DEPTH - 1; i >= 0; i--) {
+    const d = digit(i);
+    path.push(d);
+    morton = morton * 8 + d;
+  }
   return {
     chunk: {x: cx, y: cy, z: cz},
     local: {x: lx, y: ly, z: lz},
-    brick: {x: qx, y: qy, z: qz},
-    remainder: {x: rx, y: ry, z: rz},
-    path, morton,
-    bit, word: bit >>> 5, mask: 1 << (bit & 31)
+    path, morton
   };
 }
 
 /**
- * Rebuild a Planck address from its fixed chunk, Morton brick code and
- * terminal bit. Inverse of `decompose`. The returned Planck has no partition.
+ * Rebuild a Planck address from its fixed chunk and Morton code. Inverse of
+ * `decompose`. The returned Planck has no partition.
  */
-export function addressFrom(cx, cy, cz, morton, bit) {
+export function addressFrom(cx, cy, cz, morton) {
   if (!Number.isInteger(cx) || !Number.isInteger(cy) || !Number.isInteger(cz))
     throw new TypeError('Chunk coordinates must be integers');
-  if (!Number.isInteger(morton) || morton < 0 || morton >= 512)
-    throw new RangeError('Morton code must be an integer in [0, 512)');
-  if (!Number.isInteger(bit) || bit < 0 || bit >= BRICK ** 3)
-    throw new RangeError('Brick bit must be an integer in [0, 125)');
-  const d2 = Math.floor(morton / 64), d1 = Math.floor(morton / 8) % 8, d0 = morton % 8;
-  const digits = [d0, d1, d2];
-  let qx = 0, qy = 0, qz = 0;
+  if (!Number.isInteger(morton) || morton < 0 || morton >= 8 ** DEPTH)
+    throw new RangeError(`Morton code must be an integer in [0, ${8 ** DEPTH})`);
+  let lx = 0, ly = 0, lz = 0;
   for (let i = 0; i < DEPTH; i++) {
-    qx |= (digits[i] & 1) << i;
-    qy |= ((digits[i] >> 1) & 1) << i;
-    qz |= ((digits[i] >> 2) & 1) << i;
+    const digit = (morton >> (3 * i)) & 7;
+    lx |= (digit & 1) << i;
+    ly |= ((digit >> 1) & 1) << i;
+    lz |= ((digit >> 2) & 1) << i;
   }
-  const rx = bit % BRICK, ry = Math.floor(bit / (BRICK * BRICK)), rz = Math.floor(bit / BRICK) % BRICK;
-  return new Planck(
-    CHUNK * cx + BRICK * qx + rx,
-    CHUNK * cy + BRICK * qy + ry,
-    CHUNK * cz + BRICK * qz + rz
-  );
+  return new Planck(CHUNK * cx + lx, CHUNK * cy + ly, CHUNK * cz + lz);
 }
 
 /**

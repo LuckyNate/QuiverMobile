@@ -47,10 +47,10 @@ test('Mixels touching at a face, edge or corner do not intersect', () => {
 });
 
 test('a Mixel can span chunk boundaries and cover all of its Plancks', () => {
-  const m = new Mixel(38, 2, 9, 4, 4, 4, {kind: 'stone'});
-  assert.equal(m.contains(new Planck(38, 2, 9)), true);
-  assert.equal(m.contains(new Planck(41, 5, 12)), true);
-  assert.equal(m.contains(new Planck(42, 5, 12)), false);
+  const m = new Mixel(62, 2, 9, 4, 4, 4, {kind: 'stone'});
+  assert.equal(m.contains(new Planck(62, 2, 9)), true);
+  assert.equal(m.contains(new Planck(65, 5, 12)), true);
+  assert.equal(m.contains(new Planck(66, 5, 12)), false);
   assert.equal(m.volume, 64);
-  assert.equal(m.occupantAt(new Planck(41, 5, 12)).kind, 'stone');
+  assert.equal(m.occupantAt(new Planck(65, 5, 12)).kind, 'stone');
 });

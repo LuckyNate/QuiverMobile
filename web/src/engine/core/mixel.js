@@ -13,8 +13,8 @@
  *   x <= px < x + w,   y <= py < y + h,   z <= pz < z + l
  *
  * The maximum corner (x + w, y + h, z + l) is exclusive. A Mixel at
- * (38, 2, 9) with extents (4, 4, 4) covers addresses 38..41 on X and crosses
- * the chunk boundary at 40 without splitting; a chunk is a partition, not a
+ * (62, 2, 9) with extents (4, 4, 4) covers addresses 62..65 on X and crosses
+ * the chunk boundary at 64 without splitting; a chunk is a partition, not a
  * shape constraint. Two Mixels that meet at a face share no Planck.
  *
  * Volume is w * h * l Plancks. At PER_METER = 10 PL/m the physical size is

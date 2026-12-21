@@ -1,3 +1,9 @@
+// Legacy working terrain packer and chunk octree (4 m chunks, old 5^3 leaf
+// bricks). A streamed region pairs two adjacent X chunks: 8 m x 4 m x 4 m.
+// occupied(root, x, y, z) reads the chunk tree; pack() emits greedy full-MIXEL
+// prisms covering solid occupancy; offset() indexes dense region masks. World
+// records only: no faces, no mesh. The new spec lives in engine/core.
+//
 // Fixed world axes. A packing region pairs two adjacent 4 m chunks on X.
 // Shapes may straddle their common boundary. Regions stream independently.
 export const PER_METER=10, CHUNK=40, WIDTH=2*CHUNK, AREA=WIDTH*CHUNK;

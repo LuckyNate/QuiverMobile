@@ -24,6 +24,15 @@ SOFTWARE.
 // JavaScript port of Sebastian Lague Fluid-Sim, FluidSim.compute and
 // FluidMaths3D.hlsl (4717b7259718d349b0001c82836f24ce5fec81d7).
 // Solver only: no Unity, rendering, spray, foam or artificial airborne drag.
+//
+// Volumetric water source for the legacy sandbox. An implicit ocean fills
+// every column below sea level; only deviations (wakes, waves, splashes) near
+// the player are simulated as SPH particles in Planck coordinates. Wet Plancks
+// are published into the same grid the bridge and view read. The solver runs
+// a fixed 1/60 s substep, wakes near-surface particles by density error, and
+// puts the density/pressure passes on WebGL2 inside the worker (water-gpu.js).
+// It is not a mesh and emits no surface; the view draws full wet Plancks.
+// Known state: better than no water, but its tests do not fully pass yet.
 import {PERIOD,LIMIT,wrap,elevation,waterAddress} from './sandbox.js';
 import {PER_METER} from './mixel.js';
 import {WaterGPU} from './water-gpu.js';

@@ -1,3 +1,15 @@
+// Sandbox shell for the shipped periodic terrain and water prototype.
+//
+// Field streams the legacy 8 m x 4 m x 4 m terrain tiles through two module
+// workers and keeps a ring of tiles around the player. Water bridges the
+// worker SPH solver to the view through the implicit ocean and per-tile wet
+// Plancks. The rest of this file is player movement on terrain columns,
+// keyboard/touch controls, the bedrock clamp, the HUD and the tap inspector.
+// Rendering and visibility stay in SandboxView; this file never edits world
+// occupancy for display reasons and builds no mesh.
+//
+// This is the quarantined working path. The new core (engine/core) replaces it
+// bottom-up through adapters; see docs/DESIGN.md.
 import {SandboxView} from '../engine/render/sandbox-view.js';
 import {PER_METER,WIDTH,CHUNK} from '../engine/space/mixel.js';
 import {Water,SIZE,SIDE,LIMIT,PERIOD,TILE_X,TILE_Z,wrap,tileId,makeTile,elevation,tileOccupied} from '../engine/space/sandbox.js';

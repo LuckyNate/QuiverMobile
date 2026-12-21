@@ -2,7 +2,8 @@
 // Android WebView edition: WebGL2 / GLSL ES 3.00 fragment passes with explicit
 // highp samplers, mutable float textures, reusable CPU staging buffers,
 // bounded hash probes, sphere/AABB cell culling and one readback per substep.
-// The renderer never sees these textures.
+// The renderer never sees these textures: inputs and outputs are particle
+// state and density only, never surfaces, faces or triangles.
 const VERT=`#version 300 es
 void main(){
  vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);

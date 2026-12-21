@@ -8,7 +8,7 @@
  * matter. It never extracts a surface, a face list or a mesh.
  *
  * ============================================================================
- * PACKING RULE (docs/DESIGN.md sections 5.2 and 5.3)
+ * PACKING RULE
  * ============================================================================
  *
  * A packing domain is a box of w x h x l Plancks. The input mask is dense,

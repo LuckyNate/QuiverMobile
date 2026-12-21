@@ -1,3 +1,10 @@
+// Display for the shipped sandbox. SandboxView owns the WebGL2 renderer,
+// camera, sky, lights and fog. Terrain is drawn as instanced boxes built from
+// the legacy Mixel records: one batch per streamed tile plus a ring of coarse
+// far patches, with no inner faces. Water is drawn from the full-Planck wet
+// records as one outside volume with a clean surface. Visibility skipping is
+// camera-only: world records stay untouched, this module never edits
+// occupancy, and it extracts no surface mesh from the world.
 import * as T from 'three';
 import {PER_METER,WIDTH,CHUNK} from '../space/mixel.js';
 import {SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
