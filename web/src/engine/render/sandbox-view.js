@@ -1,5 +1,6 @@
 import * as T from 'three';
-import {PER_METER,WIDTH,CHUNK} from '../space/mixel.js';
+import {waterSurface} from './water-surface.js';
+import {PER_METER} from '../space/mixel.js';
 import {WATER,SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
 
 const HAZE=160, RANGE=256, PATCH=64, STEP=2;
@@ -121,46 +122,18 @@ export class SandboxView {
   this.scene.add(mesh);
   return mesh;
  }
- // Emit the boundary of packed water only. Interior faces stay invisible
- // even when two adjacent MIXELs have different beds or cross a wrap.
+ // Extract the rounded external surface of the union of wet MIXELs.
  updateWater(batch){
   const {tile,mesh}=batch;
   if(batch.surface){mesh.remove(batch.surface);batch.surface.geometry.dispose();batch.surface=null}
-  const {records,occupied}=this.water.pack(tile);
+  const {records}=this.water.pack(tile);
   batch.water=records;
-  if(!records.length)return;
-  const vertices=[],indices=[];
-  function quad(a,b,c,d){
-   const i=vertices.length/3;
-   vertices.push(...a,...b,...c,...d);
-   indices.push(i,i+1,i+2,i,i+2,i+3);
-  }
-  // Extract only exposed faces from the actual three-dimensional
-  // occupied bounds. Dry gaps and detached water can exist at any Y.
-  const x0=tile.i*WIDTH,z0=tile.k*CHUNK;
-  const exposed=(x,y,z)=>!occupied(x,y,z)&&y>=(x>=0&&x<WIDTH&&z>=0&&z<CHUNK?tile.heights[x+WIDTH*z]:this.water.floor(x0+x,z0+z));
-  // Merge each rectangular face's visible cells into runs before emitting.
-  function face(u0,u1,v0,v1,visible,emit){
-   for(let v=v0;v<v1;v++){
-    for(let u=u0;u<u1;){
-     if(!visible(u,v)){u++;continue}
-     let end=u+1;while(end<u1&&visible(end,v))end++;
-     emit(u,end,v,v+1);u=end;
-    }
-   }
-  }
-  for(const {x,y,z,w,h,l} of records){
-   const X=x+w,Y=y+h,Z=z+l;
-   face(x,X,z,Z,(i,j)=>exposed(i,Y,j),(i,I,j,J)=>quad([i,Y,j],[i,Y,J],[I,Y,J],[I,Y,j]));
-   face(x,X,z,Z,(i,j)=>exposed(i,y-1,j),(i,I,j,J)=>quad([i,y,j],[I,y,j],[I,y,J],[i,y,J]));
-   face(x,X,y,Y,(i,j)=>exposed(i,j,z-1),(i,I,j,J)=>quad([i,j,z],[i,J,z],[I,J,z],[I,j,z]));
-   face(x,X,y,Y,(i,j)=>exposed(i,j,Z),(i,I,j,J)=>quad([i,j,Z],[I,j,Z],[I,J,Z],[i,J,Z]));
-   face(z,Z,y,Y,(i,j)=>exposed(x-1,j,i),(i,I,j,J)=>quad([x,j,i],[x,j,I],[x,J,I],[x,J,i]));
-   face(z,Z,y,Y,(i,j)=>exposed(X,j,i),(i,I,j,J)=>quad([X,j,i],[X,J,i],[X,J,I],[X,j,I]));
-  }
+  const {positions,normals,indices}=waterSurface(tile,this.water,records);
+  if(!indices.length)return;
   const geo=new T.BufferGeometry();
-  geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
-  geo.setIndex(indices);geo.computeVertexNormals();
+  geo.setAttribute('position',new T.BufferAttribute(positions,3));
+  geo.setAttribute('normal',new T.BufferAttribute(normals,3));
+  geo.setIndex(indices);
   const surface=new T.Mesh(geo,this.waterMaterial);
   surface.scale.setScalar(1/PER_METER);
   surface.renderOrder=2;batch.surface=surface;mesh.add(surface);
