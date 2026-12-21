@@ -29,6 +29,8 @@ The shipped sandbox has these authorities:
 - **`engine/space/mixel.js`** — Planck units, occupancy trees, and greedy volume packing.
 - **`engine/space/water-fluid.js`, `water-gpu.js`, `water-worker.js`** — SPH water dynamics, WebGL2 solver passes, and the water worker bridge.
 
+The bottom-up rebuild starts in `engine/core/`. Its Planck and Mixel modules are pure definitions with no sandbox dependency. The working sandbox still runs on `engine/space` until each core module replaces its counterpart through a separate adapter; nothing working is removed.
+
 The legacy spherical game path keeps `TerrainHeight`, `WorldSystem`, `PhysicsWorld`, `PlayerSystem`, and `Game`. It is not reachable from `main.js` and is not part of the shipped build. Render-only geometry changes must never alter physics or water.
 
 ## 3. Code map
@@ -96,6 +98,10 @@ engine/physics/
   physics-body.js       body/collider helpers
   camera-collision.js   camera pull-in against terrain
   physics.js            re-export barrel for the two modules above
+
+engine/core/            bottom-up rebuild base
+  planck.js             ACTIVE: Planck atomic address, fractal octree equation, addressing helpers
+  mixel.js              ACTIVE: Mixel prism record (PL address, extents, occupant)
 
 engine/space/
   units.js              legacy span units for aligned-cube callers
@@ -172,7 +178,7 @@ engine/fx/
 
 **Planned rebuild concepts.** Resource zones (a fixed 32 m tangent cell grid per D20 face with bounded 5×5 streaming) and a resource type registry (type → spawn/unload adapter) belong to this project, but they are not implemented in the current sandbox. They are removed from the current code map and listed as planned work in section 8.
 
-`web/test/water` covers the active water solver and bridge. `web/test/space` covers the legacy aligned-cube partition and terrain. Elsewhere, `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`. `npm test` runs all test files.
+`web/test/core` covers Planck addressing and Mixel bounds. `web/test/water` covers the active water solver and bridge. `web/test/space` covers the legacy aligned-cube partition and terrain. Elsewhere, `web/test/world` holds `terrain-occupancy`, `world-config` and `world-octree`; `web/test/avatar` holds `two-bone-ik`. `npm test` runs all test files.
 
 ## 4. World scale and fixed addresses
 
