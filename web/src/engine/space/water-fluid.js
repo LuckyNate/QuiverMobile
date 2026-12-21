@@ -13,7 +13,7 @@ const links=[[1,0,'right','left'],[-1,0,'left','right'],[0,1,'front','back'],[0,
 
 export class Fluid {
  constructor(bed=elevation){
-  this.bed=bed;this.cells=new Map();this.state=new Map();
+  this.bed=bed;this.cells=new Map();this.state=new Map();this.changed=new Map();
   this.time=0;
  }
  column(x,z){
@@ -26,7 +26,7 @@ export class Fluid {
   x=key%PERIOD;z=Math.floor(key/PERIOD);
   const bed=this.bed(x,z),rest=Math.max(bed,0),saved=this.state.get(key);
   if(bed>=H-DEEP)return null;
-  c={x,z,key,bed,rest,h:saved?.h??rest,whole:saved?.whole??rest,
+  c={x,z,key,bed,rest,h:saved??rest,
    bottom:Math.max(0,bed+DEEP),n:0,
    u:field(),v:field(),w:field(),U:field(),V:field(),W:field(),
    pressure:field(),rhs:field(),load:0,age:0,energy:1};
@@ -41,12 +41,21 @@ export class Fluid {
  // Body velocity and submerged draft impose local momentum and pressure.
  // Pressure, not a scripted wake, drives the subsequent flow.
  body({x,z,feet,radius,vx,vy,vz}){
+  // Query the physical surface, independently of rendered occupancy.
+  const r=Math.ceil(radius);
+  let immersed=false;
+  for(let j=-r;j<=r&&!immersed;j++)for(let i=-r;i<=r;i++){
+   if(i*i+j*j>radius*radius)continue;
+   const key=keyOf(x+i,z+j),bed=this.bed(x+i,z+j);
+   const h=this.cells.get(key)?.h??this.state.get(key)??Math.max(bed,0);
+   if(h>Math.max(bed,feet)){immersed=true;break}
+  }
+  if(!immersed)return;
   this.center={x,z};
   for(const [key,c] of this.cells){
    const dx=wrap(c.x-x+PERIOD/2,PERIOD)-PERIOD/2,dz=wrap(c.z-z+PERIOD/2,PERIOD)-PERIOD/2;
    if(Math.abs(dx)>ACTIVE_RADIUS||Math.abs(dz)>ACTIVE_RADIUS)this.retire(key,c);
   }
-  const r=Math.ceil(radius);
   for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++){
    const d2=i*i+j*j;
    if(d2>radius*radius)continue;
@@ -144,42 +153,28 @@ export class Fluid {
    if(c.fz)transfer(c,c.front,c.fz);
   }
   for(const c of this.cells.values()){
-   c.h=Math.max(c.bed,c.h+c.delta);
+   const h=Math.max(c.bed,c.h+c.delta);
+   if(h!==c.h){c.h=h;this.changed.set(c.key,h)}
+
    c.age=c.energy>.15||Math.abs(c.delta)>.004||c.load?0:c.age+1;
    c.load=0;
   }
  }
- // Largest-remainder quantization preserves the total number of occupied
- // Plancks over the active domain. Sub-Planck transport survives in h.
+ // Publish physical surface elevations as floating-point values.
+ // No occupancy, rounding, or graphics state is part of this solver.
  publish(){
-  const changes=[],columns=[];
-  let volume=0,base=0;
-  for(const c of this.cells.values()){
-   volume+=c.whole;
-   c.next=Math.max(c.bed,Math.floor(c.h+1e-8));base+=c.next;
-   columns.push(c);
-  }
-  const remaining=volume-base;
-  if(remaining>0){
-   columns.sort((a,b)=>(b.h-b.next)-(a.h-a.next));
-   for(let i=0;i<remaining;i++)columns[i%columns.length].next++;
-  }else if(remaining<0){
-   columns.sort((a,b)=>(a.h-a.next)-(b.h-b.next));
-   let left=-remaining;
-   for(const c of columns){const n=Math.min(left,c.next-c.bed);c.next-=n;left-=n;if(!left)break}
-  }
-  for(const c of columns){
-   if(c.next!==c.whole){changes.push(c.key,c.next);c.whole=c.next}
-  }
+  const changes=new Float64Array(this.changed.size*2);
+  let i=0;
+  for(const [key,h] of this.changed){changes[i++]=key;changes[i++]=h}
+  this.changed.clear();
   for(const [key,c] of this.cells){
    if(c.age<40||c.left?.age<24||c.right?.age<24||c.front?.age<24||c.back?.age<24)continue;
    this.retire(key,c);
   }
-  return Int32Array.from(changes);
+  return changes;
  }
  retire(key,c){
-  // Persist physical fractional volume as well as the last published count.
-  if(c.whole!==c.rest||Math.abs(c.h-c.rest)>1e-8)this.state.set(key,{whole:c.whole,h:c.h});
+  if(c.h!==c.rest)this.state.set(key,c.h);
   else this.state.delete(key);
   this.cells.delete(key);
   for(const [,,side,back] of links)if(c[side])c[side][back]=null;

@@ -74,8 +74,8 @@ export function tileOccupied(tile,x,y,z){
  return occupied(level.trees[x<CHUNK?0:1],x%CHUNK,y-level.base,z);
 }
 
-// Water occupies [floor,top) in each column. Still sea is implicit. Only
-// deviations survive streaming, keyed by canonical horizontal Planck address.
+// Rendering adapter. The fluid worker supplies continuous surface heights;
+// integer occupancy is derived locally, never sent back to the solver.
 export const WATER=Object.freeze({color:0x3396aa,roughness:.34,metalness:0});
 const address=(x,z)=>wrap(x,PERIOD)+PERIOD*wrap(z,PERIOD);
 export class Water {
@@ -85,17 +85,23 @@ export class Water {
   this.worker=worker;
   this.worker.onmessage=({data})=>{
    for(let i=0;i<data.length;i+=2){
-    const key=data[i],top=data[i+1],x=key%PERIOD,z=Math.floor(key/PERIOD);
-    if(top===Math.max(this.floor(x,z),0))this.changes.delete(key);
-    else this.changes.set(key,top);
-    this.invalidate(x,z);
+    const key=data[i],height=data[i+1],x=key%PERIOD,z=Math.floor(key/PERIOD);
+    const bed=this.floor(x,z),before=this.top(x,z,bed);
+    if(height===Math.max(bed,0))this.changes.delete(key);
+    else this.changes.set(key,height);
+    if(this.top(x,z,bed)!==before)this.invalidate(x,z);
    }
    this.busy=false;
   };
   this.worker.onerror=e=>{console.error('Water solver:',e.message);this.busy=false};
  }
- top(x,z,bed=this.floor(x,z)){
+ surface(x,z,bed=this.floor(x,z)){
   return this.changes.get(address(x,z))??Math.max(0,bed);
+ }
+ top(x,z,bed=this.floor(x,z)){
+  // Any positive intersection counts as wet. Ignore floating-point noise
+  // at integer boundaries (one ten-millionth of a Planck).
+  return Math.max(bed,Math.ceil(this.surface(x,z,bed)-1e-7));
  }
  occupied(x,y,z){
   const bed=this.floor(x,z);

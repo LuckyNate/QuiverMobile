@@ -226,7 +226,7 @@ export function startSandbox(app){
   const n=Math.ceil(dt*60);
   for(let i=0;i<n;i++)step(dt/n);
   field.update(p.x,p.z);
-  field.water.advance(dt,waterBody&&waterBody.feet<field.water.top(waterBody.x,waterBody.z)?waterBody:null);
+  field.water.advance(dt,waterBody);
   const count=view.render(p,yaw,pitch);
   frames++;
   if(now>until)el('hint').hidden=true;
