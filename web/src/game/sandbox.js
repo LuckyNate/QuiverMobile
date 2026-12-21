@@ -15,12 +15,25 @@ class Field {
     const slot={worker,id:null};
     this.workers.push(slot);
     worker.onmessage=({data})=>{
-     if(this.wanted.has(slot.id))view.install(data);
-     slot.id=null;this.dispatch();
+     if(this.wanted.has(slot.id)){
+      if(data.type==='start')view.install(data.tile);
+      else if(data.type==='records')view.terrainRecords(slot.id,data.base,data.records);
+      else if(data.type==='layer')view.terrainLayer(slot.id,data.base,data.trees);
+     }
+     if(data.type==='done'){
+      // The tile may have streamed out and back in during this job.
+      const id=slot.id;slot.id=null;
+      if(this.wanted.has(id)&&!view.batches.has(id))
+       this.queue.unshift({id,i:id%(SIDE/2),k:Math.floor(id/(SIDE/2))});
+      this.dispatch();
+     }
     };
     worker.onerror=e=>{
      e.preventDefault();
-     for(const w of this.workers)w.worker.terminate();
+     for(const w of this.workers){
+      if(w.id!==null)view.remove(w.id);
+      w.worker.terminate();
+     }
      this.workers=[];this.anchor=null;
     };
    }
@@ -159,8 +172,8 @@ export function startSandbox(app){
    }
    if(!field.occupied(a,b,c))continue;
    const tile=view.batches.get(tileId(Math.floor(a/WIDTH),Math.floor(c/CHUNK)))?.tile;
-   const layer=tile?.layers.find(l=>b>=l.base&&b<l.base+CHUNK);
-   if(!layer)break;
+   const layer=tile?.layers.find(l=>l&&b>=l.base&&b<l.base+CHUNK);
+   if(!layer?.records)break;
    const r=layer.records;
    for(let j=0;j<r.length;j+=6){
     const X=r[j]+tile.i*WIDTH,Y=r[j+1]+layer.base,Z=r[j+2]+tile.k*CHUNK;
@@ -219,13 +232,19 @@ export function startSandbox(app){
  }
  home();view.resize();window.onresize=()=>view.resize();
  let waterBody=null;
- let last=performance.now(),tick=0,frames=0;
+ const framePeriod=1000/30;
+ let last=performance.now(),nextFrame=last,tick=last,frames=0;
  function frame(now){
   const elapsed=(now-last)/1000,dt=Math.min(.08,elapsed);last=now;
   const n=Math.ceil(dt*60);
   for(let i=0;i<n;i++)step(dt/n);
   field.update(p.x,p.z);
   field.water.advance(elapsed,waterBody);
+  // Simulation follows elapsed time on every browser animation tick.
+  // Drawing uses its own 30 Hz deadline and never queues missed frames.
+  requestAnimationFrame(frame);
+  if(now+.5<nextFrame)return;
+  nextFrame+=framePeriod*Math.max(1,Math.floor((now-nextFrame)/framePeriod)+1);
   const count=view.render(p,yaw,pitch);
   frames++;
   if(now>until)el('hint').hidden=true;
@@ -235,7 +254,6 @@ export function startSandbox(app){
    el('stats').textContent=count.toLocaleString()+' MIXELs · '+Math.round(1000*frames/(now-tick))+' fps';
    tick=now;frames=0;
   }
-  requestAnimationFrame(frame);
  }
  requestAnimationFrame(frame);
 }

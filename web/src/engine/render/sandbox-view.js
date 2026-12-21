@@ -1,248 +1,186 @@
 import * as T from 'three';
-import {PER_METER} from '../space/mixel.js';
-import {WATER,SIDE,SIZE,TILE_X,TILE_Z,elevation,tileId,nearest,wrap} from '../space/sandbox.js';
+import {PER_METER,CHUNK,WIDTH,offset} from '../space/mixel.js';
+import {tileId} from '../space/sandbox.js';
+import {vertex,fragment} from './occupancy-ray.js';
 
-const HAZE=160, RANGE=256, PATCH=64, STEP=2;
-
-const palette=`
-vec3 ground(float h){
- vec3 sand=vec3(.75,.56,.31),grass=vec3(.085,.26,.115);
- vec3 c=mix(sand,grass,smoothstep(.28,1.2,h));
- c=mix(c,vec3(.25,.395,.11),smoothstep(3.,11.,h));
- return mix(c,vec3(.33,.34,.30),smoothstep(12.,17.,h));
+// A region contains only occupied volume records at integer Planck origins.
+// The GPU cache is an address table and extent array, not geometric data.
+class Region {
+ constructor(){this.records=new Map();this.ready=false}
+ add(records,seen){
+  for(let i=0;i<records.length;i+=6){
+   const x=records[i],y=records[i+1],z=records[i+2],key=offset(x,y,z);
+   seen?.add(key);
+   this.records.set(key,records.slice(i,i+6));
+  }
+ }
+ finish(seen){for(const key of this.records.keys())if(!seen.has(key))this.records.delete(key);this.ready=true}
+ array(){
+  const result=new Uint8Array(this.records.size*6);let i=0;
+  for(const r of this.records.values()){result.set(r,i);i+=6}
+  return result;
+ }
 }
-`;
+const packed=(a,b,c)=>a|(b<<7)|(c<<14);
+const regionAddress=(tile,base,material)=>1+2*(tile.i+128*(tile.k+256*(base/CHUNK+128)))+material;
 export class SandboxView {
  constructor(canvas){
-  this.renderer=new T.WebGLRenderer({canvas,antialias:true,stencil:true,powerPreference:'high-performance'});
-  this.renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
+  this.canvas=canvas;
+  const gl=this.gl=canvas.getContext('webgl2',{antialias:false,depth:false,stencil:false,powerPreference:'high-performance'});
+  if(!gl)throw Error('Volumetric rendering requires WebGL2');
+  const compile=(type,src)=>{
+   const shader=gl.createShader(type);gl.shaderSource(shader,src);gl.compileShader(shader);
+   if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+   return shader;
+  };
+  const program=this.program=gl.createProgram(),vs=compile(gl.VERTEX_SHADER,vertex),fs=compile(gl.FRAGMENT_SHADER,fragment);
+  gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);
+  gl.deleteShader(vs);gl.deleteShader(fs);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);gl.bindVertexArray(gl.createVertexArray());
+  this.uniform={};
+  for(const key of ['addresses','volumes','coarse','hashMask','hashWidth','volumeWidth','coarseReady','resolution','eye','forward','right','up','lens','showGrid','showVolume'])
+   this.uniform[key]=gl.getUniformLocation(program,key);
+  this.textures=[gl.createTexture(),gl.createTexture(),gl.createTexture()];
+  for(let i=0;i<3;i++){
+   gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,this.textures[i]);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,i===2?gl.NEAREST_MIPMAP_NEAREST:gl.NEAREST);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  }
+  gl.texStorage2D(gl.TEXTURE_2D,10,gl.RG16I,512,512);
+  gl.uniform1i(this.uniform.addresses,0);gl.uniform1i(this.uniform.volumes,1);gl.uniform1i(this.uniform.coarse,2);
+  this.coarseReady=false;
+  this.coarseWorker=new Worker(new URL('./coarse-occupancy-worker.js',import.meta.url),{type:'module'});
+  this.coarseWorker.onmessage=({data:{level,side,data}})=>{
+   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,this.textures[2]);
+   gl.texSubImage2D(gl.TEXTURE_2D,level,0,0,side,side,gl.RG_INTEGER,gl.SHORT,data);
+   if(side===1){this.coarseReady=true;this.coarseWorker.terminate()}
+  };
+  this.coarseWorker.postMessage(0);
   this.camera=new T.PerspectiveCamera(68,1,.035,660);
-  this.scene=new T.Scene();
-  this.scene.background=new T.Color(0xc4e2ed);
-  this.scene.fog=new T.Fog(0xc4e2ed,HAZE,RANGE);
-  this.scene.add(new T.HemisphereLight(0xfff8ec,0xaba3a4,1.7));
-  const sun=new T.DirectionalLight(0xffefd3,2.05);
-  sun.position.set(-7,11,3);this.scene.add(sun);
-  const sky=new T.Mesh(new T.SphereGeometry(370,32,20),new T.ShaderMaterial({
-   side:T.BackSide,depthWrite:false,
-   vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-   fragmentShader:`varying vec3 v;void main(){
-    vec3 d=normalize(v);
-    vec3 c=mix(vec3(.552,.761,.847),vec3(.09,.36,.71),smoothstep(0.,.76,d.y));
-    float a=max(0.,dot(d,normalize(vec3(-.75,.36,-.55))));
-    gl_FragColor=vec4(c+vec3(1.,.87,.6)*(.27*pow(a,40.)+smoothstep(.99945,.99955,a)),1.);
-    #include <colorspace_fragment>
-   }`
-  }));
-  sky.renderOrder=-1;this.sky=sky;this.scene.add(sky);
-  this.waterMaterial=new T.MeshStandardMaterial({...WATER,side:T.DoubleSide});
-  // Match the terrain visibility cutoff on the occupied faces.
-  this.waterMaterial.onBeforeCompile=p=>{
-   p.vertexShader='varying vec2 waterXZ;\n'+p.vertexShader.replace('#include <begin_vertex>',`
-    #include <begin_vertex>
-    vec4 waterPos=vec4(position,1.);
-    #ifdef USE_INSTANCING
-      waterPos=instanceMatrix*waterPos;
-    #endif
-    waterXZ=(modelMatrix*waterPos).xz-cameraPosition.xz;
-   `);
-   p.fragmentShader='varying vec2 waterXZ;\n'+p.fragmentShader.replace('#include <fog_fragment>',`
-    float radius=length(waterXZ);
-    if(radius>=fogFar)discard;
-    gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,smoothstep(fogNear,fogFar,radius));
-   `);
-  };
-  this.grid={value:0};
-  this.mode={value:0};
-  this.unit=new T.BoxGeometry();
-  // Mark only samples actually covered by surviving MIXEL fragments.
-  this.material=new T.MeshLambertMaterial({
-   fog:false,stencilWrite:true,stencilRef:1,stencilZPass:T.ReplaceStencilOp
-  });
-  this.material.onBeforeCompile=p=>{
-   p.uniforms.showGrid=this.grid;p.uniforms.showVolume=this.mode;
-   p.vertexShader='varying vec3 wp; varying float face; varying float volume;\n'+p.vertexShader.replace('#include <begin_vertex>',`
-    #include <begin_vertex>
-    wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
-    face=normal.y;
-    volume=instanceMatrix[0].x*instanceMatrix[1].y*instanceMatrix[2].z*1000.;
-   `);
-   p.fragmentShader=palette+'varying vec3 wp;varying float face;varying float volume;uniform float showGrid;uniform float showVolume;\n'+p.fragmentShader.replace('#include <color_fragment>',`
-    #include <color_fragment>
-    // Stable screen-space interleaved gradient noise across one chunk.
-    float fade=smoothstep(12.,16.,length(wp.xz-cameraPosition.xz));
-    float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
-    if(threshold<fade)discard;
-    vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
-    vec2 tile=floor(mod(wp.xz,${SIZE}.)*2.);
-    float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
-    diffuseColor.rgb=face>.5?ground(wp.y)*tint:mix(soil,ground(wp.y),.24);
-    if(showVolume>.5)diffuseColor.rgb=mix(vec3(.048,.37,.59),vec3(.97,.42,.09),log2(volume+1.)/17.);
-    if(showGrid>.5&&face>.5){
-      vec2 d=abs(fract(wp.xz/4.+.5)-.5)*4.;
-      float g=1.-smoothstep(.012,.036,min(d.x,d.y));
-      vec2 seam=abs(fract(wp.xz/${SIZE}.+.5)-.5)*${SIZE}.;
-      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.80,1.,.94),g*.84);
-      if(min(seam.x,seam.y)<.075)diffuseColor.rgb=vec3(1.,.4,.02);
-    }`);
-  };
-  this.batches=new Map();
-  this.buildDistanceField();
+  this.forward=new T.Vector3();this.right=new T.Vector3();this.up=new T.Vector3();
+  this.grid={value:0};this.mode={value:0};
+  this.batches=new Map();this.waterJobs=new Map();this.waterJob=null;this.dataDirty=true;this.count=0;
+  this.waterPacker=new Worker(new URL('../space/water-pack-worker.js',import.meta.url),{type:'module'});
+  this.waterPacker.onmessage=({data})=>this.waterPacked(data);
+  this.waterPacker.onerror=e=>{console.error('Water packer:',e.message);this.waterJob=null};
  }
- buildDistanceField(){
-  this.patches=new Map();
-  this.farMaterial=new T.ShaderMaterial({
-   // The stencil reserves samples already covered by detailed terrain.
-   stencilWrite:true,stencilFunc:T.EqualStencilFunc,stencilRef:0,
-   uniforms:{haze:{value:this.scene.fog.color}},
-   vertexShader:`varying vec3 w;
-    void main(){
-     w=(modelMatrix*vec4(position,1.)).xyz;
-     gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);
-    }`,
-   fragmentShader:palette+`uniform vec3 haze;varying vec3 w;
-    void main(){
-     vec3 normal=normalize(cross(dFdx(w),dFdy(w)));
-     float radius=length(w.xz-cameraPosition.xz);
-     if(radius>=${RANGE}.)discard;
-     float light=.55+.59*max(0.,dot(normal,normalize(vec3(-7.,11.,3.))));
-     float fog=smoothstep(${HAZE}.,${RANGE}.,radius);
-     gl_FragColor=vec4(mix(ground(w.y)*light,haze,fog),1.);
-     #include <colorspace_fragment>
-    }`
-  });
+ queueWater(id,base){
+  const batch=this.batches.get(id);if(!batch)return;
+  this.waterJobs.set(id+':'+base,{id,base,batch});this.pumpWater();
  }
- makePatch(x,z){
-  const geo=new T.PlaneGeometry(PATCH,PATCH,PATCH/STEP,PATCH/STEP);
-  geo.rotateX(-Math.PI/2);
-  const points=geo.attributes.position;
-  for(let i=0;i<points.count;i++){
-   const px=(x+points.getX(i))*PER_METER,pz=(z+points.getZ(i))*PER_METER;
-   points.setY(i,elevation(px,pz)/PER_METER);
+ pumpWater(){
+  if(this.waterJob)return;
+  for(const [key,job] of this.waterJobs){
+   this.waterJobs.delete(key);
+   if(this.batches.get(job.id)!==job.batch)continue;
+   this.waterJob={...job,seen:new Set()};
+   const {i,k,heights}=job.batch.tile,deviations=[];
+   for(const v of this.water.byTile.get(job.id)?.values()??[])
+    if(v.y>=job.base&&v.y<job.base+CHUNK)deviations.push(v);
+   this.waterPacker.postMessage({tile:{i,k,heights},base:job.base,deviations});return;
   }
-  const mesh=new T.Mesh(geo,this.farMaterial);
-  mesh.renderOrder=1;
-  this.scene.add(mesh);
-  return mesh;
  }
- // Render packed water directly with the shared unit cube.
- updateWater(batch){
-  const {tile,mesh}=batch;
-  if(batch.surface){mesh.remove(batch.surface);batch.surface.dispose();batch.surface=null}
-  const {records}=this.water.pack(tile);
-  batch.water=records;
-  if(!records.length)return;
-  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,records.length),m=new T.Matrix4();
-  for(let i=0;i<records.length;i++){
-   const {x,y,z,w,h,l}=records[i];
-   m.makeScale(w/PER_METER,h/PER_METER,l/PER_METER);
-   m.setPosition((x+w/2)/PER_METER,(y+h/2)/PER_METER,(z+l/2)/PER_METER);
-   surface.setMatrixAt(i,m);
+ waterPacked({records,done}){
+  const job=this.waterJob;if(!job)return;
+  const {id,base,batch,seen}=job;
+  if(this.batches.get(id)===batch){
+   let layer=batch.water.get(base);
+   if(!layer)batch.water.set(base,layer=new Region());
+   if(records?.length)layer.add(records,seen);
+   if(done)layer.finish(seen);
+   this.dataDirty=true;
   }
-  surface.renderOrder=2;batch.surface=surface;mesh.add(surface);
- }
- // Far LOD also draws shared cube instances. Greedily combine the
- // coarse wet samples into rectangular MIXELs; omit exact loaded tiles.
- patchWater(mesh){
-  const old=mesh.userData.water;
-  if(old){mesh.remove(old);old.dispose();mesh.userData.water=null}
-  const side=PATCH/STEP,wet=new Uint8Array(side*side);
-  const x0=mesh.position.x-PATCH/2,z0=mesh.position.z-PATCH/2;
-  for(let z=0;z<side;z++)for(let x=0;x<side;x++){
-   const X=x0+(x+.5)*STEP,Z=z0+(z+.5)*STEP;
-   if(this.batches.has(tileId(Math.floor(X/TILE_X),Math.floor(Z/TILE_Z))))continue;
-   wet[x+z*side]=Number(this.water.occupied(X*PER_METER,-1,Z*PER_METER));
-  }
-  const boxes=[];
-  for(let z=0;z<side;z++)for(let x=0;x<side;x++){
-   const p=x+z*side;if(!wet[p])continue;
-   let w=1,l=1;
-   while(x+w<side&&wet[p+w])w++;
-   extend:while(z+l<side){
-    for(let i=0;i<w;i++)if(!wet[p+l*side+i])break extend;
-    l++;
-   }
-   for(let j=0;j<l;j++)wet.fill(0,p+j*side,p+j*side+w);
-   boxes.push([x,z,w,l]);
-  }
-  if(!boxes.length)return;
-  const surface=new T.InstancedMesh(this.unit,this.waterMaterial,boxes.length),m=new T.Matrix4();
-  for(let i=0;i<boxes.length;i++){
-   const [x,z,w,l]=boxes[i];
-   m.makeScale(w*STEP,1/PER_METER,l*STEP);
-   m.setPosition((x+w/2)*STEP-PATCH/2,-.5/PER_METER,(z+l/2)*STEP-PATCH/2);
-   surface.setMatrixAt(i,m);
-  }
-  surface.renderOrder=2;mesh.userData.water=surface;mesh.add(surface);
- }
- streamDistanceField({x,z}){
-  const changed=new Set();
-  for(const id of this.water.dirty){
-   const batch=this.batches.get(id);
-   if(batch)this.updateWater(batch);
-   const i=id%(SIDE/2),k=Math.floor(id/(SIDE/2));
-   changed.add(Math.floor(i*TILE_X/PATCH)+SIZE/PATCH*Math.floor(k*TILE_Z/PATCH));
-  }
-  this.water.dirty.clear();
-  // Cache by wrapped address, draw in the nearest unwrapped copy.
-  const half=PATCH/2,span=SIZE/PATCH;
-  for(const mesh of this.patches.values())mesh.visible=false;
-  for(let i=Math.floor((x-RANGE)/PATCH);i<=Math.floor((x+RANGE)/PATCH);i++)
-   for(let k=Math.floor((z-RANGE)/PATCH);k<=Math.floor((z+RANGE)/PATCH);k++){
-    const cx=i*PATCH+half,cz=k*PATCH+half;
-    const dx=Math.max(0,Math.abs(cx-x)-half),dz=Math.max(0,Math.abs(cz-z)-half);
-    if(dx*dx+dz*dz>=RANGE*RANGE)continue;
-    const id=wrap(i,span)+span*wrap(k,span);
-    let mesh=this.patches.get(id);
-    if(!mesh){
-     mesh=this.makePatch(cx,cz);
-     this.patches.set(id,mesh);changed.add(id);
-    }
-    mesh.position.set(cx,0,cz);
-    if(changed.has(id))this.patchWater(mesh);
-    mesh.visible=true;
-   }
-  for(const [id,mesh] of this.patches)if(!mesh.visible){
-   mesh.userData.water?.dispose();
-   this.scene.remove(mesh);mesh.geometry.dispose();this.patches.delete(id);
-  }
+  if(done){this.waterJob=null;this.pumpWater()}
  }
  install(tile){
-  const id=tileId(tile.i,tile.k);
-  if(this.batches.has(id))return;
-  const count=tile.layers.reduce((n,l)=>n+l.records.length/6,0);
-  const mesh=new T.InstancedMesh(this.unit,this.material,count);
-  const m=new T.Matrix4();let i=0;
-  for(const {records:r,base} of tile.layers)for(let p=0;p<r.length;p+=6){
-   const w=r[p+3],h=r[p+4],l=r[p+5];
-   m.makeScale(w/PER_METER,h/PER_METER,l/PER_METER);
-   m.setPosition((r[p]+w/2)/PER_METER,(base+r[p+1]+h/2)/PER_METER,(r[p+2]+l/2)/PER_METER);
-   mesh.setMatrixAt(i++,m);
+  const id=tileId(tile.i,tile.k);if(this.batches.has(id))return;
+  const batch={tile,terrain:new Map(),water:new Map()};this.batches.set(id,batch);
+  for(const level of tile.layers)if(level){
+   this.terrainRecords(id,level.base,level.records);this.terrainLayer(id,level.base,level.trees);
   }
-  this.scene.add(mesh);
-  this.batches.set(id,{tile,mesh});this.water.dirty.add(id);
+  let low=Math.min(0,...tile.heights),high=0;
+  for(const {y} of this.water.byTile.get(id)?.values()??[]){low=Math.min(low,y);high=Math.max(high,y+1)}
+  for(let base=Math.floor(low/CHUNK)*CHUNK;base<high;base+=CHUNK)this.queueWater(id,base);
+  this.dataDirty=true;
+ }
+ terrainRecords(id,base,records){
+  const batch=this.batches.get(id);if(!batch||!records?.length)return;
+  let layer=batch.terrain.get(base);if(!layer)batch.terrain.set(base,layer=new Region());
+  layer.add(records);this.dataDirty=true;
+ }
+ terrainLayer(id,base,trees){
+  const batch=this.batches.get(id);if(!batch)return;
+  let layer=batch.terrain.get(base);if(!layer)batch.terrain.set(base,layer=new Region());
+  layer.ready=true;
+  batch.tile.layers[(base-batch.tile.base)/CHUNK]={base,trees,records:layer.array()};
+  this.dataDirty=true;
  }
  remove(id){
-  const {mesh,surface}=this.batches.get(id);
-  surface?.dispose();this.water.dirty.add(id);
-  this.scene.remove(mesh);mesh.dispose();this.batches.delete(id);
+  if(!this.batches.has(id))return;
+  for(const [key,job] of this.waterJobs)if(job.id===id)this.waterJobs.delete(key);
+  this.batches.delete(id);this.dataDirty=true;
+ }
+ // Each occupied prism is encoded as two integers: its address and extent.
+ // A sparse hash of the original region addresses indexes those records.
+ upload(){
+  const gl=this.gl,regions=[];
+  let count=0;
+  for(const {tile,terrain,water} of this.batches.values())
+   for(const [material,layers] of [[0,terrain],[1,water]])
+    for(const [base,layer] of layers){
+     regions.push({key:regionAddress(tile,base,material),layer,start:count});
+     count+=layer.records.size;
+    }
+  let capacity=1;while(capacity<2*(regions.length+1))capacity*=2;
+  const hashWidth=Math.min(256,capacity),hashHeight=capacity/hashWidth;
+  const volumeWidth=256,volumeHeight=Math.max(1,Math.ceil(count/volumeWidth));
+  const table=new Uint32Array(capacity*4),volumes=new Uint32Array(volumeWidth*volumeHeight*2);
+  for(const {key,layer,start} of regions){
+   let slot=Math.imul(key,2654435761)&(capacity-1);
+   while(table[slot*4])slot=(slot+1)&(capacity-1);
+   table.set([key,start,layer.records.size,+layer.ready],slot*4);
+   let i=start*2;
+   for(const r of layer.records.values()){
+    volumes[i++]=packed(r[0],r[1],r[2]);volumes[i++]=packed(r[3],r[4],r[5]);
+   }
+  }
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.textures[0]);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32UI,hashWidth,hashHeight,0,gl.RGBA_INTEGER,gl.UNSIGNED_INT,table);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.textures[1]);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RG32UI,volumeWidth,volumeHeight,0,gl.RG_INTEGER,gl.UNSIGNED_INT,volumes);
+  gl.uniform1ui(this.uniform.hashMask,capacity-1);gl.uniform1i(this.uniform.hashWidth,hashWidth);gl.uniform1i(this.uniform.volumeWidth,volumeWidth);
+  this.count=count;this.dataDirty=false;
  }
  render(position,yaw,pitch){
-  const c=this.camera;
-  c.position.copy(position);c.rotation.set(pitch,yaw,0,'YXZ');
-  this.sky.position.copy(position);
-
-  this.streamDistanceField(position);
-  let count=0;
-  for(const {tile,mesh,water} of this.batches.values()){
-   mesh.position.set(nearest(tile.i*TILE_X,position.x),0,nearest(tile.k*TILE_Z,position.z));
-   count+=mesh.count+water.length;
-  }
-  this.renderer.render(this.scene,c);
-  return count;
+  for(const [id,layers] of this.water.dirtyLayers)for(const base of layers)this.queueWater(id,base);
+  this.water.dirtyLayers.clear();this.water.dirty.clear();
+  const gl=this.gl,c=this.camera,u=this.uniform;
+  c.position.copy(position);c.rotation.set(pitch,yaw,0,'YXZ');c.updateMatrixWorld();
+  this.forward.set(0,0,-1).applyQuaternion(c.quaternion);
+  this.right.set(1,0,0).applyQuaternion(c.quaternion);
+  this.up.set(0,1,0).applyQuaternion(c.quaternion);
+  gl.useProgram(this.program);if(this.dataDirty)this.upload();
+  gl.uniform2f(u.resolution,this.canvas.width,this.canvas.height);
+  gl.uniform3f(u.eye,position.x,position.y,position.z);
+  gl.uniform3f(u.forward,this.forward.x,this.forward.y,this.forward.z);
+  gl.uniform3f(u.right,this.right.x,this.right.y,this.right.z);
+  gl.uniform3f(u.up,this.up.x,this.up.y,this.up.z);
+  gl.uniform1f(u.lens,Math.tan(c.fov*Math.PI/360));
+  gl.uniform1f(u.showGrid,this.grid.value);gl.uniform1f(u.showVolume,this.mode.value);
+  gl.uniform1i(u.coarseReady,+this.coarseReady);
+  // A single screen-space invocation launches camera rays. It represents
+  // no matter, and no geometric primitive is created for any occupied cell.
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  return this.count;
  }
  resize(){
+  const scale=Math.min(devicePixelRatio,1.6);
+  this.canvas.width=Math.round(innerWidth*scale);this.canvas.height=Math.round(innerHeight*scale);
+  this.canvas.style.width=innerWidth+'px';this.canvas.style.height=innerHeight+'px';
   this.camera.aspect=innerWidth/innerHeight;this.camera.updateProjectionMatrix();
-  this.renderer.setSize(innerWidth,innerHeight);
+  this.gl.viewport(0,0,this.canvas.width,this.canvas.height);
  }
 }

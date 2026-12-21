@@ -29,7 +29,7 @@ export function elevation(px,pz){
 
 // A column index spans all 256 vertical chunks. Uniform layers have an
 // implicit root. Only layers intersecting the surface need occupancy masks.
-function layer(heights,base){
+function layer(heights,base,onMixel){
  const solid=new Uint8Array(AREA*CHUNK);
  let count=0;
  for(let i=0;i<AREA;i++){
@@ -50,10 +50,10 @@ function layer(heights,base){
   for(let i=0;i<8;i++)children.push(visit(x+(i&1)*r,y+((i>>1)&1)*r,z+(i>>2)*r,r));
   return typeof children[0]==='boolean'&&children.every(v=>v===children[0])?children[0]:children;
  }
- return {base,trees:[visit(0,0,0,CHUNK),visit(CHUNK,0,0,CHUNK)],records:pack(solid,count)};
+ return {base,trees:[visit(0,0,0,CHUNK),visit(CHUNK,0,0,CHUNK)],records:pack(solid,count,onMixel)};
 }
 
-export function makeTile(i,k){
+export function makeTile(i,k,stream){
  const heights=new Int16Array(AREA);
  let low=LIMIT,high=-LIMIT;
  for(let z=0;z<CHUNK;z++)for(let x=0;x<WIDTH;x++){
@@ -63,14 +63,20 @@ export function makeTile(i,k){
  }
  // Include one solid support region under the lowest surface.
  const base=(Math.floor(low/CHUNK)-1)*CHUNK,layers=[];
- for(let y=base;y<high;y+=CHUNK)layers.push(layer(heights,y));
- return {i,k,heights,base,high,layers};
+ const tile={i,k,heights,base,high,layers};
+ stream?.start(tile);
+ for(let y=base;y<high;y+=CHUNK){
+  const level=layer(heights,y,stream?(...r)=>stream.mixel(y,r):undefined);
+  layers.push(level);stream?.layer(level);
+ }
+ return tile;
 }
 export function tileOccupied(tile,x,y,z){
  if(y< -LIMIT||y>=LIMIT)return false;
  if(y<tile.base)return true;
  if(y>=tile.high)return false;
  const level=tile.layers[Math.floor((y-tile.base)/CHUNK)];
+ if(!level)return y<tile.heights[x+WIDTH*z];
  return occupied(level.trees[x<CHUNK?0:1],x%CHUNK,y-level.base,z);
 }
 
@@ -81,7 +87,7 @@ export const waterAddress=(x,y,z)=>wrap(x,PERIOD)+PERIOD*(wrap(z,PERIOD)+PERIOD*
 const wet=amount=>amount>1e-7;
 export class Water {
  constructor(floor,worker){
-  this.floor=floor;this.changes=new Map();this.byTile=new Map();this.dirty=new Set();
+  this.floor=floor;this.changes=new Map();this.byTile=new Map();this.dirty=new Set();this.dirtyLayers=new Map();
   this.pending=0;this.busy=false;this.worker=worker;
   this.worker.onmessage=({data})=>{
    for(let i=0;i<data.length;i+=2){
@@ -96,7 +102,7 @@ export class Water {
      if(!this.byTile.has(id))this.byTile.set(id,new Map());
      this.byTile.get(id).set(key,{x,y,z,amount});
     }
-    if(wet(before)!==wet(amount))this.invalidate(x,z);
+    if(wet(before)!==wet(amount))this.invalidate(x,y,z);
    }
    this.busy=false;this.pump();
   };
@@ -120,8 +126,12 @@ export class Water {
   this.pending-=.025;
   this.busy=true;this.worker.postMessage({dt:.025,body:this.body});
  }
- invalidate(x,z){
-  this.dirty.add(tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK)));
+ invalidate(x,y,z){
+  const id=tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK));
+  this.dirty.add(id);
+  let layers=this.dirtyLayers.get(id);
+  if(!layers)this.dirtyLayers.set(id,layers=new Set());
+  layers.add(Math.floor(y/CHUNK)*CHUNK);
  }
  // Use the same volume-first MIXEL packer as terrain, with a wetness mask
  // built for each bounded 3D region. No assumption about connected water.
@@ -132,17 +142,7 @@ export class Water {
   if(deviations)for(const {y} of deviations.values()){low=Math.min(low,y);high=Math.max(high,y+1)}
   const records=[],layers=new Map();
   for(let base=Math.floor(low/CHUNK)*CHUNK;base<high;base+=CHUNK){
-   const mask=new Uint8Array(AREA*CHUNK);
-   let count=0;
-   for(let i=0;i<AREA;i++){
-    const start=Math.max(0,bed[i]-base),end=Math.min(CHUNK,-base);
-    for(let y=start;y<end;y++){mask[y*AREA+i]=1;count++}
-   }
-   if(deviations)for(const {x,y,z,amount} of deviations.values()){
-    if(y<base||y>=base+CHUNK)continue;
-    const p=offset(x-x0,y-base,z-z0),value=Number(wet(amount));
-    count+=value-mask[p];mask[p]=value;
-   }
+   const {mask,count}=waterLayerMask(tile,base,deviations?.values());
    if(!count)continue;
    layers.set(base,mask);
    const packed=pack(mask,count);
@@ -158,4 +158,22 @@ export class Water {
   };
   return {records,occupied};
  }
+}
+
+// Exact water occupancy for one existing vertical packing region. A worker
+// takes a snapshot of the changed addresses; no simulation data is modified.
+export function waterLayerMask(tile,base,deviations){
+ const x0=tile.i*WIDTH,z0=tile.k*CHUNK,bed=tile.heights;
+ const mask=new Uint8Array(AREA*CHUNK);
+ let count=0;
+ for(let i=0;i<AREA;i++){
+  const start=Math.max(0,bed[i]-base),end=Math.min(CHUNK,-base);
+  for(let y=start;y<end;y++){mask[y*AREA+i]=1;count++}
+ }
+ if(deviations)for(const {x,y,z,amount} of deviations){
+  if(y<base||y>=base+CHUNK)continue;
+  const p=offset(x-x0,y-base,z-z0),value=Number(wet(amount));
+  count+=value-mask[p];mask[p]=value;
+ }
+ return {mask,count};
 }
