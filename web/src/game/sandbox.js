@@ -221,11 +221,11 @@ export function startSandbox(app){
  let waterBody=null;
  let last=performance.now(),tick=0,frames=0;
  function frame(now){
-  const dt=Math.min(.08,(now-last)/1000);last=now;
+  const elapsed=(now-last)/1000,dt=Math.min(.08,elapsed);last=now;
   const n=Math.ceil(dt*60);
   for(let i=0;i<n;i++)step(dt/n);
   field.update(p.x,p.z);
-  field.water.advance(dt,waterBody);
+  field.water.advance(elapsed,waterBody);
   const count=view.render(p,yaw,pitch);
   frames++;
   if(now>until)el('hint').hidden=true;

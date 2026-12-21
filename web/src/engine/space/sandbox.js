@@ -98,7 +98,7 @@ export class Water {
     }
     if(wet(before)!==wet(amount))this.invalidate(x,z);
    }
-   this.busy=false;
+   this.busy=false;this.pump();
   };
   this.worker.onerror=e=>{console.error('Water solver:',e.message);this.busy=false};
  }
@@ -111,10 +111,14 @@ export class Water {
  }
  occupied(x,y,z,bed=this.floor(x,z)){return wet(this.amount(x,y,z,bed))}
  advance(dt,body){
-  this.pending=Math.min(.075,this.pending+dt);
+  this.pending+=dt;this.body=body;this.pump();
+ }
+ pump(){
   if(this.busy||this.pending<.025)return;
-  this.busy=true;this.worker.postMessage({dt:this.pending,body});
-  this.pending=0;
+  // Send complete solver ticks and retain every remaining second. The
+  // response pumps the next tick without waiting on a render frame.
+  this.pending-=.025;
+  this.busy=true;this.worker.postMessage({dt:.025,body:this.body});
  }
  invalidate(x,z){
   this.dirty.add(tileId(Math.floor(x/WIDTH),Math.floor(z/CHUNK)));
