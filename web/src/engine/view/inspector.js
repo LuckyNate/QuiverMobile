@@ -1,9 +1,10 @@
 /**
  * Inspector — tap query against the shared World.
  *
- * Ray-marches the same Planck step and reach as the working sandbox tap
- * inspector, but resolves hits from the shared World and water volume, not
- * from a view batch copy:
+ * Walks the ray with the shared World's flattened hierarchical traversal
+ * (`world.raycast`) and checks the water volume first, like the working
+ * sandbox tap inspector. Hits resolve from the shared World and water volume,
+ * not from a view batch copy:
  *
  *   water hit   the water volume is wet at the Planck
  *   Mixel hit   the Planck is occupied in the World; the owning Mixel record
@@ -26,7 +27,7 @@ export class Inspector {
    * @param {number} [options.reach=24] ray reach in metres
    */
   constructor({world, camera, water = null, start = 0.04, step = 0.035, reach = 24} = {}) {
-    if (!world || typeof world.occupiedAt !== 'function' || typeof world.mixelAt !== 'function')
+    if (!world || typeof world.raycast !== 'function' || typeof world.mixelAt !== 'function')
       throw new TypeError('Inspector needs a World');
     if (!camera || !camera.position || typeof camera.updateMatrixWorld !== 'function')
       throw new TypeError('Inspector needs a camera');
@@ -56,22 +57,32 @@ export class Inspector {
    */
   pick(ndcX, ndcY, origin) {
     const dir = this.direction(ndcX, ndcY);
-    for (let d = this.start; d < this.reach; d += this.step) {
-      const a = wrap(Math.floor((origin.x + dir.x * d) * PER_METER), PERIOD);
-      const b = Math.floor((origin.y + dir.y * d) * PER_METER);
-      const c = wrap(Math.floor((origin.z + dir.z * d) * PER_METER), PERIOD);
-      if (this.water?.occupied(a, b, c)) {
-        return {
-          type: 'water', x: a, y: b, z: c, amount: this.water.amount(a, b, c),
-          material: this.world.materials?.get?.('water') ?? null
-        };
+    const hit = this.world.raycast(
+      {x: origin.x * PER_METER, y: origin.y * PER_METER, z: origin.z * PER_METER},
+      dir,
+      {start: this.start * PER_METER, reach: this.reach * PER_METER}
+    );
+    // Water is a column volume, not only Mixels in the World: sample it first
+    // and do not look past the world hit by more than one sample.
+    if (this.water) {
+      const limit = hit ? Math.min(this.reach, hit.distance / PER_METER + this.step) : this.reach;
+      for (let d = this.start; d < limit; d += this.step) {
+        const a = wrap(Math.floor((origin.x + dir.x * d) * PER_METER), PERIOD);
+        const b = Math.floor((origin.y + dir.y * d) * PER_METER);
+        const c = wrap(Math.floor((origin.z + dir.z * d) * PER_METER), PERIOD);
+        if (this.water.occupied(a, b, c)) {
+          return {
+            type: 'water', x: a, y: b, z: c, amount: this.water.amount(a, b, c),
+            material: this.world.materials?.get?.('water') ?? null
+          };
+        }
       }
-      if (!this.world.occupiedAt(a, b, c)) continue;
-      const mixel = this.world.mixelAt(a, b, c);
-      if (!mixel) continue;
-      return {type: 'mixel', x: a, y: b, z: c, mixel, material: this.world.materialAt(a, b, c)};
     }
-    return null;
+    if (!hit || !hit.mixel) return null;
+    return {
+      type: 'mixel', x: hit.x, y: hit.y, z: hit.z,
+      mixel: hit.mixel, material: hit.material
+    };
   }
 
   /** Format a hit record for the HUD hint. */

@@ -23,6 +23,17 @@
 import {Partition} from './octree.js';
 import {createMaterialRegistry} from './material.js';
 
+/** Resolve one stored occupant record through the shared material registry. */
+function resolveMaterial(materials, occupant) {
+  if (occupant == null) return null;
+  if (typeof occupant === 'string') return materials.get(occupant);
+  if (typeof occupant.id === 'string') {
+    const registered = materials.get(occupant.id);
+    if (registered) return registered;
+  }
+  return occupant;
+}
+
 export class World {
   /**
    * @param {object} [options]
@@ -83,6 +94,25 @@ export class World {
     return this.partition.topSolidAt(x, z, fromY, this.isSolidOccupant);
   }
 
+  /**
+   * Trace one straight ray in Planck space through the shared partition.
+   * The first occupied Planck answers with its owning Mixel and resolved
+   * material; null when the ray meets nothing before `reach`.
+   *
+   * @param {{x:number,y:number,z:number}} origin ray origin in Plancks
+   * @param {{x:number,y:number,z:number}} direction ray direction in Plancks
+   * @param {{start?:number,reach?:number}} [options] distances in Plancks
+   * @returns {null|{x:number,y:number,z:number,distance:number,mixel:object|null,material:*}}
+   */
+  raycast(origin, direction, options) {
+    const hit = this.partition.raycast(origin, direction, options);
+    if (!hit) return null;
+    return {
+      x: hit.x, y: hit.y, z: hit.z, distance: hit.distance,
+      mixel: hit.mixel, material: resolveMaterial(this.materials, hit.occupant)
+    };
+  }
+
   /** Mixel record that owns this occupied Planck, or null. */
   mixelAt(x, y, z) { return this.partition.mixelAt(x, y, z); }
 
@@ -96,14 +126,7 @@ export class World {
    * Empty space returns null.
    */
   materialAt(x, y, z) {
-    const occupant = this.partition.occupantAt(x, y, z);
-    if (occupant == null) return null;
-    if (typeof occupant === 'string') return this.materials.get(occupant);
-    if (typeof occupant.id === 'string') {
-      const registered = this.materials.get(occupant.id);
-      if (registered) return registered;
-    }
-    return occupant;
+    return resolveMaterial(this.materials, this.partition.occupantAt(x, y, z));
   }
 
   /** A Planck address bound to this world's partition. */

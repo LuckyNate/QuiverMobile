@@ -73,6 +73,8 @@
  *   mixelAt(x, y, z)     -> the Mixel record that owns this occupied Planck
  *   occupantAt(x, y, z)  -> material properties of that Mixel (null if empty)
  *   planck(x, y, z)      -> a Planck bound to this partition
+ *   raycast(origin, dir) -> first occupied Planck along a ray, walked over a
+ *                           flattened stackless per-chunk layer cache
  *
  * Stored Mixels must not overlap. This invariant holds for output of the
  * greedy packer (`packer.js`).
@@ -80,6 +82,7 @@
 import {
   Planck, CHUNK, SIDE, PERIOD, LIMIT, wrap, localCoord
 } from './planck.js';
+import {traceRay} from './raycast.js';
 
 const CHUNK_CELLS = CHUNK ** 3;
 
@@ -279,6 +282,16 @@ export class Partition {
     return key === null ? null : this.chunks.get(key) ?? null;
   }
 
+  /**
+   * First occupied Planck along a straight ray in Planck space. The ray is
+   * walked over the fixed chunks with a flattened, stackless layer hierarchy
+   * (`raycast.js`); the chunk octrees stay the source of truth.
+   * @returns {null|{x:number,y:number,z:number,distance:number,mixel:object|null,occupant:*}}
+   */
+  raycast(origin, direction, options) {
+    return traceRay(this, origin, direction, options);
+  }
+
   /** Occupancy query from the fixed chunk octrees. */
   occupiedAt(x, y, z) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z))
@@ -409,7 +422,7 @@ export class Partition {
         const key = chunkKey(cx, cy, cz);
         let entry = this.chunks.get(key);
         if (!entry) {
-          entry = {cx: wrap(cx, SIDE), cy, cz: wrap(cz, SIDE), root: false, mixels: new Set()};
+          entry = {cx: wrap(cx, SIDE), cy, cz: wrap(cz, SIDE), root: false, mixels: new Set(), flat: null};
           this.chunks.set(key, entry);
         }
         entry.mixels.add(mixel);
@@ -418,6 +431,7 @@ export class Partition {
         const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + CHUNK);
         const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + CHUNK);
         entry.root = fillChunkBox(entry.root, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, true);
+        entry.flat = null;
       }
     }
     return this;
@@ -453,7 +467,7 @@ export class Partition {
         throw new Error(`Chunk already exists at (${chunk.cx}, ${chunk.cy}, ${chunk.cz})`);
       entries.set(key, {
         cx: wrap(chunk.cx, SIDE), cy: chunk.cy, cz: wrap(chunk.cz, SIDE),
-        root: chunk.root, mixels: new Set()
+        root: chunk.root, mixels: new Set(), flat: null
       });
     }
     const seen = new Set();
@@ -513,6 +527,7 @@ export class Partition {
       let root = false;
       for (const mixel of entry.mixels) root = fillEntry(root, entry, mixel);
       entry.root = root;
+      entry.flat = null;
     }
     return this;
   }
