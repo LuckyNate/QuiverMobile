@@ -44,7 +44,7 @@ test('RegionStreamer loads the tile under a position, skips reloads and retires 
   const source = fakeSource();
   const streamer = new RegionStreamer({source, reach: 0, budget: 4});
 
-  assert.equal(streamer.update(10, 20), true);
+  assert.equal(streamer.update(10, 5), true);
   assert.equal(source.built.length, 1);
   assert.deepEqual([source.built[0].i, source.built[0].k], [0, 0]);
   assert.deepEqual(source.installed, source.built);
@@ -53,27 +53,27 @@ test('RegionStreamer loads the tile under a position, skips reloads and retires 
   assert.equal(streamer.changes[0].type, 'add');
   assert.equal(streamer.changes[0].tile, source.built[0]);
   assert.equal(streamer.tiles.size, 1);
-  assert.equal(streamer.tileAt(10, 20), source.built[0]);
+  assert.equal(streamer.tileAt(10, 5), source.built[0]);
   assert.equal(streamer.pendingCount, 0);
   assert.deepEqual([...streamer.wanted], [tileHash(0, 0)]);
 
-  assert.equal(streamer.update(10, 20), false, 'same tile does not rebuild');
+  assert.equal(streamer.update(10, 5), false, 'same tile does not rebuild');
   assert.equal(streamer.version, 1);
   assert.equal(streamer.changes.length, 0);
   assert.equal(source.built.length, 1);
   assert.equal(source.removed.length, 0);
 
   const movedX = WIDTH + 10;
-  assert.equal(streamer.update(movedX, 20), true);
+  assert.equal(streamer.update(movedX, 5), true);
   assert.equal(source.built.length, 2);
   assert.deepEqual([source.built[1].i, source.built[1].k], [1, 0]);
   assert.equal(source.removed.length, 1);
   assert.equal(source.removed[0].i, 0, 'old tile retired from the World');
   assert.deepEqual(streamer.changes.map(c => c.type), ['add', 'remove']);
   assert.equal(streamer.tiles.size, 1);
-  assert.equal(streamer.tileAt(movedX, 20).i, 1);
+  assert.equal(streamer.tileAt(movedX, 5).i, 1);
   assert.equal(streamer.version, 2);
-  assert.equal(streamer.tileAt(10, 20), null);
+  assert.equal(streamer.tileAt(10, 5), null);
 });
 
 test('RegionStreamer builds nearest-first, respects budget and keeps old tiles until covered', () => {
@@ -81,35 +81,35 @@ test('RegionStreamer builds nearest-first, respects budget and keeps old tiles u
   const streamer = new RegionStreamer({source, reach: 50, budget: 1});
 
   streamer.update(0, 0);
-  assert.equal(streamer.wanted.size, 8, 'reach 50 touches 2 x 4 tiles');
+  assert.equal(streamer.wanted.size, 32, 'reach 50 touches 4 x 8 tiles');
   assert.equal(source.built.length, 1);
-  assert.equal(streamer.pendingCount, 7);
+  assert.equal(streamer.pendingCount, 31);
   for (let n = 1; n < streamer.pending.length; n++)
     assert.ok(streamer.pending[n - 1].distance <= streamer.pending[n].distance, 'pending is nearest-first');
   assert.equal(source.installed.length, 1);
 
-  for (let n = 0; n < 7; n++) streamer.update(0, 0);
-  assert.equal(source.built.length, 8);
-  assert.equal(source.installed.length, 8);
+  for (let n = 0; n < 31; n++) streamer.update(0, 0);
+  assert.equal(source.built.length, 32);
+  assert.equal(source.installed.length, 32);
   assert.equal(streamer.pendingCount, 0);
-  assert.equal(streamer.tiles.size, 8);
+  assert.equal(streamer.tiles.size, 32);
   assert.equal(source.removed.length, 0);
 
   // Jump to the far side of the periodic world. Old tiles stay until the new
   // ring is complete, then every old tile retires.
   const farX = PERIOD / 2, farZ = PERIOD / 2;
   assert.equal(streamer.update(farX, farZ), true);
-  assert.equal(source.built.length, 9);
+  assert.equal(source.built.length, 33);
   assert.equal(source.removed.length, 0, 'old support is kept while new tiles are missing');
-  assert.equal(streamer.tiles.size, 9);
-  assert.equal(streamer.pendingCount, 7);
+  assert.equal(streamer.tiles.size, 33);
+  assert.equal(streamer.pendingCount, 31);
 
   let guard = 0;
-  while (streamer.pendingCount && guard++ < 20) streamer.update(farX, farZ);
+  while (streamer.pendingCount && guard++ < 40) streamer.update(farX, farZ);
   assert.equal(streamer.pendingCount, 0);
-  assert.equal(streamer.tiles.size, 8);
-  assert.equal(source.removed.length, 8, 'all old tiles retired after coverage');
-  assert.equal(source.built.length, 16);
+  assert.equal(streamer.tiles.size, 32);
+  assert.equal(source.removed.length, 32, 'all old tiles retired after coverage');
+  assert.equal(source.built.length, 64);
   assert.equal(streamer.changes.some(c => c.type === 'remove'), true);
   for (const [id, tile] of streamer.tiles) {
     assert.equal(streamer.wanted.has(id), true);
@@ -137,38 +137,38 @@ test('RegionStreamer streams real terrain through the shared World', () => {
   const streamer = new RegionStreamer({world, source, reach: 0, budget: 1});
   const earth = world.materials.get('earth');
 
-  assert.equal(streamer.update(10, 20), true);
+  assert.equal(streamer.update(10, 5), true);
   assert.equal(streamer.tiles.size, 1);
-  const tile = streamer.tileAt(10, 20);
+  const tile = streamer.tileAt(10, 5);
   assert.equal(tile.i, 0);
   assert.equal(tile.k, 0);
   assert.equal(streamer.changes[0].type, 'add');
   assert.equal(world.mixelCount, tile.mixels.length);
   assert.equal(world.chunkCount, chunkCountOf(tile));
 
-  const h = tile.heights[10 + WIDTH * 20];
-  assert.equal(world.occupiedAt(10, h - 1, 20), true);
-  assert.equal(world.occupiedAt(10, h, 20), false);
-  assert.equal(world.occupiedAt(10, -LIMIT, 20), true, 'full support reaches the world bottom');
-  assert.equal(world.occupiedAt(10, -LIMIT - 1, 20), false);
-  assert.equal(world.materialAt(10, h - 1, 20), earth);
-  assert.equal(world.materialAt(10, h, 20), null);
+  const h = tile.heights[10 + WIDTH * 5];
+  assert.equal(world.occupiedAt(10, h - 1, 5), true);
+  assert.equal(world.occupiedAt(10, h, 5), false);
+  assert.equal(world.occupiedAt(10, -LIMIT, 5), true, 'full support reaches the world bottom');
+  assert.equal(world.occupiedAt(10, -LIMIT - 1, 5), false);
+  assert.equal(world.materialAt(10, h - 1, 5), earth);
+  assert.equal(world.materialAt(10, h, 5), null);
 
   // Step into the next tile on X: the new tile installs, then the old retires.
   const movedX = WIDTH + 10;
-  assert.equal(streamer.update(movedX, 20), true);
-  const next = streamer.tileAt(movedX, 20);
+  assert.equal(streamer.update(movedX, 5), true);
+  const next = streamer.tileAt(movedX, 5);
   assert.equal(next.i, 1);
   assert.equal(next.k, 0);
   assert.deepEqual(streamer.changes.map(c => c.type).sort().join(','), 'add,remove');
   assert.equal(streamer.tiles.size, 1);
   assert.equal(world.mixelCount, next.mixels.length);
   assert.equal(world.chunkCount, chunkCountOf(next));
-  assert.equal(world.occupiedAt(10, h - 1, 20), false, 'old tile records are gone from the World');
+  assert.equal(world.occupiedAt(10, h - 1, 5), false, 'old tile records are gone from the World');
   assert.equal(world.chunk(0, 0, 0), null);
   assert.equal(world.chunk(1, 0, 0), null);
-  const h2 = next.heights[10 + WIDTH * 20];
-  assert.equal(world.occupiedAt(movedX, h2 - 1, 20), true);
-  assert.equal(world.occupiedAt(movedX, -LIMIT, 20), true);
-  assert.equal(world.materialAt(movedX, h2 - 1, 20), earth);
+  const h2 = next.heights[10 + WIDTH * 5];
+  assert.equal(world.occupiedAt(movedX, h2 - 1, 5), true);
+  assert.equal(world.occupiedAt(movedX, -LIMIT, 5), true);
+  assert.equal(world.materialAt(movedX, h2 - 1, 5), earth);
 });

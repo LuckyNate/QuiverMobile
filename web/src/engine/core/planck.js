@@ -1,26 +1,26 @@
 /**
  * Planck — the atomic volume of the world, and the addressing system.
  *
- * A Planck (PL) is the smallest space cell: 2 cm cubes. Matter moving through
+ * A Planck (PL) is the smallest space cell: 5 cm cubes. Matter moving through
  * the world changes which Plancks are occupied. It never moves the address
  * grid and never moves the partition that holds it.
  *
  * Units and world box
  * -------------------
- *   PER_METER  = 50 PL       one Planck edge is 2 cm (0.02 m)
- *   CHUNK      = 200 PL      one streamed terrain chunk edge is 200 PL (4 m)
- *   ROOT       = 32 PL       one fixed octree root cube: 32^3 cells (0.64 m)
- *   DEPTH      = 5           32 -> 16 -> 8 -> 4 -> 2 -> 1 cell per root
- *   SIDE       = 1600        octree roots along X and Z in the periodic world
+ *   PER_METER  = 20 PL       one Planck edge is 5 cm (0.05 m)
+ *   CHUNK      = 80 PL       one streamed terrain chunk edge is 80 PL (4 m)
+ *   ROOT       = 16 PL       one fixed octree root cube: 16^3 cells (0.8 m)
+ *   DEPTH      = 4           16 -> 8 -> 4 -> 2 -> 1 cell per root
+ *   SIDE       = 1280        octree roots along X and Z in the periodic world
  *   CHUNK_SIDE = 256         streamed 4 m chunks along X and Z
- *   PERIOD     = 51200 PL    = 1024 m period along X and Z
- *   LIMIT      = 3200 PL     vertical half-extent; Y in [-64 m, 64 m)
- *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.28 m)
+ *   PERIOD     = 20480 PL    = 1024 m period along X and Z
+ *   LIMIT      = 1280 PL     vertical half-extent; Y in [-64 m, 64 m)
+ *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.6 m)
  *
- * Terrain is streamed and drawn in 4 m chunks of 200 x 200 full-resolution
- * 2 cm columns. A terrain chunk record holds the column heights and its full
+ * Terrain is streamed and drawn in 4 m chunks of 80 x 80 full-resolution
+ * 5 cm columns. A terrain chunk record holds the column heights and its full
  * Mixel records. Those Mixels live in the same fixed octree partition as
- * every other Mixel: the partition fills the fixed 32 PL octree roots that a
+ * every other Mixel: the partition fills the fixed 16 PL octree roots that a
  * Mixel overlaps, so rendering, solidity and material collision still read
  * one shared tree. A 3 x 3 court of 4 m chunks (12 m square) stays loaded
  * around the player; beyond it the view dithers to the smooth heightfield.
@@ -56,22 +56,22 @@
  * reports empty.
  */
 
-/** Plancks per metre. One Planck edge is 2 cm. */
-export const PER_METER = 50;
-/** Cells per edge in one fixed octree root (32 cells, 5 binary splits). */
-export const ROOT = 32;
+/** Plancks per metre. One Planck edge is 5 cm. */
+export const PER_METER = 20;
+/** Cells per edge in one fixed octree root (16 cells, 4 binary splits). */
+export const ROOT = 16;
 /** Number of equal binary octree splits from root to one Planck leaf. */
-export const DEPTH = 5;
-/** Streamed terrain chunk edge in Plancks: 200 PL = 4 m. */
-export const CHUNK = 200;
+export const DEPTH = 4;
+/** Streamed terrain chunk edge in Plancks: 80 PL = 4 m. */
+export const CHUNK = 80;
 /** Octree roots along X and Z in the periodic world. */
-export const SIDE = 1600;
+export const SIDE = 1280;
 /** World period in Plancks along X and Z (1024 m). */
 export const PERIOD = SIDE * ROOT;
 /** Streamed terrain chunks along X and Z in the periodic world. */
 export const CHUNK_SIDE = PERIOD / CHUNK;
 /** Vertical half-extent in Plancks (64 m): Y is in [-LIMIT, LIMIT). */
-export const LIMIT = 3200;
+export const LIMIT = 1280;
 /** Tile width used by the legacy streamer: two X-adjacent octree roots. */
 export const WIDTH = 2 * ROOT;
 

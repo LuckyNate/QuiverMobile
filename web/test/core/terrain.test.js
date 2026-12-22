@@ -135,7 +135,7 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
   const earth = source.material;
 
   const samples = [];
-  for (let lz = 0; lz < ROOT; lz += 13) for (let lx = 0; lx < WIDTH; lx += 17) {
+  for (let lz = 0; lz < ROOT; lz += 3) for (let lx = 0; lx < WIDTH; lx += 5) {
     const h = tile.heights[lx + WIDTH * lz];
     for (const y of [-LIMIT, -LIMIT + 1, -ROOT, 0, h - 1, h, h + ROOT, LIMIT - 1])
       if (y >= -LIMIT && y < LIMIT) samples.push({lx, y, lz, solid: y < h});

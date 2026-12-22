@@ -4,8 +4,8 @@
  *
  * A terrain tile is the fixed horizontal tile of the sandbox streamer:
  *
- *   X: [tileI * WIDTH, (tileI + 1) * WIDTH)   WIDTH = 64 PL (two X chunks)
- *   Z: [tileK * ROOT, (tileK + 1) * ROOT)   ROOT = 32 PL (one Z chunk)
+ *   X: [tileI * WIDTH, (tileI + 1) * WIDTH)   WIDTH = 32 PL (two X chunks)
+ *   Z: [tileK * ROOT, (tileK + 1) * ROOT)   ROOT = 16 PL (one Z chunk)
  *
  * The tile is built vertically as fixed layers of ROOT height. Each layer is
  * one Y chunk: it holds the octree roots for the two fixed chunks
@@ -22,7 +22,7 @@
  * Layers above the highest surface are not built.
  *
  * No mesh, face list or triangle is produced. Tile indices wrap on the fixed
- * world period: X over PERIOD / WIDTH = 800 tiles, Z over SIDE = 1600 tiles.
+ * world period: X over PERIOD / WIDTH = 640 tiles, Z over SIDE = 1280 tiles.
  */
 import {ROOT, WIDTH, SIDE, PERIOD, LIMIT, wrap} from './planck.js';
 import {Mixel} from './mixel.js';
@@ -79,8 +79,8 @@ export class TerrainTileBuilder {
   /**
    * Build one fixed terrain tile.
    *
-   * @param {number} i tile index along X (wraps over 800 tiles)
-   * @param {number} k tile index along Z (wraps over 1600 tiles)
+   * @param {number} i tile index along X (wraps over 640 tiles)
+   * @param {number} k tile index along Z (wraps over 1280 tiles)
    * @returns {{i:number,k:number,x:number,z:number,heights:Int16Array,
    *   low:number,high:number,base:number,top:number,
    *   layers:Array<{cy:number,base:number,roots:Array, mixels:Array}>,

@@ -24,8 +24,8 @@ const LOW_PX = Math.floor(LOW_X * PER_METER), LOW_PZ = Math.floor(LOW_Z * PER_ME
 
 function lowChunk(builder) {
   const chunk = builder.buildChunk(Math.floor(LOW_PX / CHUNK), Math.floor(LOW_PZ / CHUNK));
-  assert.ok(chunk.high < -500, 'test chunk bed is below sea level');
-  assert.ok(chunk.low > -1300, 'test chunk has a deep ocean bed');
+  assert.ok(chunk.high < -200, 'test chunk bed is below sea level');
+  assert.ok(chunk.low > -LIMIT, 'test chunk has a deep ocean bed');
   return chunk;
 }
 
@@ -42,17 +42,17 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
   assert.equal(volume.changes.size, 0);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 37) for (let lx = 4; lx < CHUNK; lx += 41) {
+  for (let lz = 3; lz < CHUNK; lz += 7) for (let lx = 4; lx < CHUNK; lx += 9) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.equal(volume.floor(x, z), bed, 'World solid floor equals the terrain height');
     assert.equal(volume.surface(x, z), 0);
-    // Legacy water works on 10 cm Plancks: one legacy Planck is 5 new Plancks.
+    // Legacy water works on 10 cm Plancks: one legacy Planck is 2 new Plancks.
     const LEGACY_SCALE = PER_METER / 10;
     const lxLegacy = Math.floor(x / LEGACY_SCALE), lzLegacy = Math.floor(z / LEGACY_SCALE);
     assert.equal(legacy.baseline(lxLegacy, -1, lzLegacy), 1);
     assert.equal(legacy.baseline(lxLegacy, 0, lzLegacy), 0);
-    for (const y of [bed - 2, bed - 1, -500, -1, 0, 5]) {
+    for (const y of [bed - 2, bed - 1, bed + 10, -1, 0, 5]) {
       const expected = y >= bed && y < 0;
       assert.equal(volume.occupied(x, y, z), expected, `occupied ${x},${y},${z}`);
       assert.equal(volume.amount(x, y, z), Number(expected), `amount ${x},${y},${z}`);
@@ -88,7 +88,7 @@ test('WetChunkPublisher reproduces the ocean in the shared World for a full-reso
     assert.equal(volume.dirty.has(chunkId(chunk.cx + dx, chunk.cz + dz)), true, `neighbour ${dx},${dz} dirty`);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 61) for (let lx = 4; lx < CHUNK; lx += 67) {
+  for (let lz = 3; lz < CHUNK; lz += 7) for (let lx = 4; lx < CHUNK; lx += 9) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     for (const y of [bed - 2, bed - 1, bed, -1, 0, 1]) {
@@ -164,7 +164,7 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.ok(maxY <= 1e-5, 'water top is at sea level 0 m');
   assert.ok(topFaces > 0, 'top faces are drawn');
   assert.equal(batch.surface.geometry.index.count % 3, 0);
-  // Only top faces: a full 1 cm chunk of ocean below sea level has no side walls.
+  // Only top faces: a full 5 cm chunk of ocean below sea level has no side walls.
   assert.equal(topFaces, position.count, 'no inner faces or walls at the streaming edge');
   assert.equal(normal.count, position.count);
 

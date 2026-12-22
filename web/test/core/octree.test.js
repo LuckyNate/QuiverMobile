@@ -16,12 +16,12 @@ test('buildChunk collapses uniform empty and uniform full into booleans', () => 
 });
 
 test('buildChunk addresses one Planck leaf and answers local occupancy queries', () => {
-  const root = buildChunk((x, y, z) => x === 12 && y === 7 && z === 26);
+  const root = buildChunk((x, y, z) => x === 12 && y === 7 && z === 13);
   assert.notEqual(typeof root, 'boolean');
-  assert.equal(chunkOccupied(root, 12, 7, 26), true);
-  assert.equal(chunkOccupied(root, 12, 7, 25), false);
-  assert.equal(chunkOccupied(root, 13, 7, 26), false);
-  assert.equal(chunkOccupied(root, 11, 7, 26), false);
+  assert.equal(chunkOccupied(root, 12, 7, 13), true);
+  assert.equal(chunkOccupied(root, 12, 7, 12), false);
+  assert.equal(chunkOccupied(root, 13, 7, 13), false);
+  assert.equal(chunkOccupied(root, 11, 7, 13), false);
   assert.equal(chunkOccupied(false, 0, 0, 0), false);
   assert.equal(chunkOccupied(true, ROOT - 1, ROOT - 1, ROOT - 1), true);
   assert.throws(() => chunkOccupied(root, ROOT, 0, 0), RangeError);
@@ -92,7 +92,7 @@ test('chunkKey hashes fixed chunk locations with periodic X/Z and bounded Y', ()
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 0, 1));
   assert.notEqual(chunkKey(1, 0, 0), chunkKey(0, 0, 1));
   const height = LIMIT / ROOT;
-  assert.equal(height, 100, 'vertical chunk range comes from LIMIT / ROOT');
+  assert.equal(height, 80, 'vertical chunk range comes from LIMIT / ROOT');
   assert.equal(chunkKey(0, height, 0), null);
   assert.equal(chunkKey(0, -height - 1, 0), null);
   assert.notEqual(chunkKey(0, -height, 0), null);
@@ -106,12 +106,12 @@ test('Partition stores one full Mixel and answers Planck queries from its chunk 
   partition.addMixel(m);
   assert.equal(partition.mixelCount, 1);
   assert.equal(partition.chunkCount, 1);
-  const entry = partition.chunk(2, 0, 0);
+  const entry = partition.chunk(4, 1, 1);
   assert.ok(entry);
   assert.equal(entry.mixels.has(m), true);
-  assert.equal(chunkOccupied(entry.root, 5, 16, 27), true);
-  assert.equal(chunkOccupied(entry.root, 7, 17, 30), true);
-  assert.equal(chunkOccupied(entry.root, 8, 17, 30), false);
+  assert.equal(chunkOccupied(entry.root, 5, 0, 11), true);
+  assert.equal(chunkOccupied(entry.root, 7, 1, 14), true);
+  assert.equal(chunkOccupied(entry.root, 8, 1, 14), false);
 
   assert.equal(partition.occupiedAt(69, 16, 27), true);
   assert.equal(partition.mixelAt(69, 16, 27), m);
@@ -142,12 +142,12 @@ test('a Mixel crossing a fixed chunk boundary fills both chunk roots', () => {
   const m = new Mixel(62, 2, 9, 4, 4, 4, sand);
   partition.addMixel(m);
   assert.equal(partition.chunkCount, 2);
-  assert.equal(partition.chunk(1, 0, 0).mixels.has(m), true);
-  assert.equal(partition.chunk(2, 0, 0).mixels.has(m), true);
-  assert.equal(chunkOccupied(partition.chunk(1, 0, 0).root, 30, 2, 9), true);
-  assert.equal(chunkOccupied(partition.chunk(1, 0, 0).root, 31, 5, 12), true);
-  assert.equal(chunkOccupied(partition.chunk(2, 0, 0).root, 0, 2, 9), true);
-  assert.equal(chunkOccupied(partition.chunk(2, 0, 0).root, 1, 5, 12), true);
+  assert.equal(partition.chunk(3, 0, 0).mixels.has(m), true);
+  assert.equal(partition.chunk(4, 0, 0).mixels.has(m), true);
+  assert.equal(chunkOccupied(partition.chunk(3, 0, 0).root, 14, 2, 9), true);
+  assert.equal(chunkOccupied(partition.chunk(3, 0, 0).root, 15, 5, 12), true);
+  assert.equal(chunkOccupied(partition.chunk(4, 0, 0).root, 0, 2, 9), true);
+  assert.equal(chunkOccupied(partition.chunk(4, 0, 0).root, 1, 5, 12), true);
   for (const [x, y, z] of [[62, 2, 9], [63, 5, 12], [64, 2, 9], [65, 5, 12]]) {
     assert.equal(partition.occupiedAt(x, y, z), true);
     assert.equal(partition.mixelAt(x, y, z), m);
@@ -197,7 +197,7 @@ test('Partition wraps X and Z queries, bounds Y, and keeps hidden Mixels stored'
 });
 
 test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejects collisions', () => {
-  const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 8};
+  const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 7};
   const mask = new Uint8Array(domain.w * domain.h * domain.l);
   for (let z = 0; z < domain.l; z++) for (let x = 0; x < domain.w; x++) {
     const h = (x * 5 + z * 3 + 1) % (domain.h + 1);
@@ -210,7 +210,7 @@ test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejec
     if (lx < 0 || lx >= domain.w || ly < 0 || ly >= domain.h || lz < 0 || lz >= domain.l) return false;
     return mask[lx + domain.w * (lz + domain.l * ly)] !== 0;
   };
-  const chunks = [1, 2].map(cx => ({
+  const chunks = [3, 4].map(cx => ({
     cx, cy: 0, cz: 0,
     root: buildChunk((lx, ly, lz) => solidAt(cx * ROOT + lx, ly, lz))
   }));
@@ -221,7 +221,7 @@ test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejec
   assert.equal(installed.mixelCount, mixels.length);
   assert.equal(filled.chunkCount, 2);
   assert.equal(filled.mixelCount, mixels.length);
-  assert.equal(installed.chunk(1, 0, 0).root, chunks[0].root, 'prebuilt root is used as given');
+  assert.equal(installed.chunk(3, 0, 0).root, chunks[0].root, 'prebuilt root is used as given');
   for (let y = 0; y < domain.h; y++) for (let z = 0; z < domain.l; z++) for (let x = 0; x < domain.w; x++) {
     const wx = domain.x + x, wy = domain.y + y, wz = domain.z + z;
     const solid = solidAt(wx, wy, wz);
@@ -231,8 +231,8 @@ test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejec
     else assert.equal(installed.occupantAt(wx, wy, wz), null);
   }
   for (const m of mixels) assert.equal(installed.mixels.has(m), true);
-  assert.equal(installed.chunk(1, 0, 0).mixels.size > 0, true);
-  assert.equal(installed.chunk(2, 0, 0).mixels.size > 0, true);
+  assert.equal(installed.chunk(3, 0, 0).mixels.size > 0, true);
+  assert.equal(installed.chunk(4, 0, 0).mixels.size > 0, true);
 
   assert.throws(() => installed.install({chunks, mixels: []}), /already exists/);
   assert.throws(() => new Partition().install({chunks: [chunks[0], chunks[0]]}), /already exists/);
@@ -247,17 +247,17 @@ test('Partition.removeMixels removes records and rebuilds or deletes their chunk
   const partition = new Partition();
   const stone = {kind: 'stone'};
   const crossing = new Mixel(62, 2, 9, 4, 4, 4, stone);
-  const neighbour = new Mixel(33, 2, 9, 3, 4, 4, stone);
+  const neighbour = new Mixel(50, 2, 9, 3, 4, 4, stone);
   partition.addMixels([crossing, neighbour]);
   assert.equal(partition.chunkCount, 2);
   partition.removeMixel(neighbour);
   assert.equal(partition.mixelCount, 1);
-  assert.equal(partition.occupiedAt(33, 2, 9), false);
-  assert.equal(partition.occupiedAt(34, 2, 9), false);
+  assert.equal(partition.occupiedAt(50, 2, 9), false);
+  assert.equal(partition.occupiedAt(51, 2, 9), false);
   assert.equal(partition.occupiedAt(62, 2, 9), true);
   assert.equal(partition.mixelAt(62, 2, 9), crossing);
-  assert.equal(partition.chunk(1, 0, 0).mixels.has(crossing), true);
-  assert.equal(chunkOccupied(partition.chunk(1, 0, 0).root, 30, 2, 9), true, 'remaining Mixel keeps its root cells');
+  assert.equal(partition.chunk(3, 0, 0).mixels.has(crossing), true);
+  assert.equal(chunkOccupied(partition.chunk(3, 0, 0).root, 14, 2, 9), true, 'remaining Mixel keeps its root cells');
   partition.removeMixels([crossing]);
   assert.equal(partition.mixelCount, 0);
   assert.equal(partition.chunkCount, 0);

@@ -9,8 +9,8 @@
  *   brick   8 PL          (ROOT/8)^3 bricks (one bit each)
  *   Planck  1 PL          ROOT^3 Planck occupancy
  *
- * With ROOT = 32 this is 32 / 16 / 8 PL layers and a 32^3 Planck bit layer
- * (32768 bits = 1024 words).
+ * With ROOT = 16 this is 16 / 8 / 8 PL layers and a 16^3 Planck bit layer
+ * (4096 bits = 128 words).
  *
  * The layers are a cache derived from the chunk octree root. The octree stays
  * the one source of truth for occupancy, solidity and collision; a change to
@@ -33,9 +33,9 @@ const COARSE_SHIFT = DEPTH - 1;
 /** Bits per axis of the brick layer (8 PL bricks). */
 const BRICK_SHIFT = DEPTH - 3;
 /** Planck bits in one fixed chunk: ROOT^3 bits. */
-const VOXEL_WORDS = (ROOT ** 3) >>> 5;
-/** Bits of the brick layer: (ROOT/8)^3 bits. */
-const BRICK_WORDS = ((ROOT / 8) ** 3) >>> 5;
+const VOXEL_WORDS = Math.ceil(ROOT ** 3 / 32);
+/** Bits of the brick layer: (ROOT/8)^3 bits, at least one 32-bit word. */
+const BRICK_WORDS = Math.max(1, Math.ceil((ROOT / 8) ** 3 / 32));
 
 /** Small step past a cell face so the next lookup lands in the next cell. */
 const FACE_EPSILON = 1e-7; // Plancks

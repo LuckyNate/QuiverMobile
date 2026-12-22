@@ -5,13 +5,13 @@ import {PER_METER, PERIOD, LIMIT, CHUNK, CHUNK_SIDE, wrap} from '../../src/engin
 import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
-// Parity gate for the live passive path on the 2 cm Planck and full-resolution
-// 4 m chunks. LiveSession streams the 3 x 3 court of 200 PL chunks around the
-// player into the shared World, publishes passive water Mixels at full 2 cm
+// Parity gate for the live passive path on the 5 cm Planck and full-resolution
+// 4 m chunks. LiveSession streams the 3 x 3 court of 80 PL chunks around the
+// player into the shared World, publishes passive water Mixels at full 5 cm
 // resolution, and grounds the Player on solid World columns. The ocean
 // baseline is compared with the working legacy elevation/water baseline.
 
-// Legacy elevation works on 10 cm Plancks: one legacy Planck is 5 new Plancks.
+// Legacy elevation works on 10 cm Plancks: one legacy Planck is 2 new Plancks.
 const LEGACY_SCALE = PER_METER / 10;
 const legacyWet = (x, y, z) => y < 0 &&
   legacyElevation(Math.floor(x / LEGACY_SCALE), Math.floor(z / LEGACY_SCALE)) * LEGACY_SCALE <= y;
@@ -29,7 +29,7 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   const homePx = Math.floor((SIZE - 3) * PER_METER);
   const homeChunk = session.streamer.chunkAt(homePx, homePx);
   assert.ok(homeChunk, 'chunk under home is loaded');
-  assert.equal(homeChunk.edge, CHUNK, 'chunks are 200 Plancks = 4 m');
+  assert.equal(homeChunk.edge, CHUNK, 'chunks are 80 Plancks = 4 m');
   assert.equal(session.streamer.chunks.size, 9, '3 x 3 court is loaded');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
   assert.equal(session.publisher.published.size, session.streamer.chunks.size);
@@ -68,9 +68,9 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   const water = session.world.materials.get('water');
   let wet = 0, dry = 0;
 
-  // Every sampled 2 cm column matches the legacy ocean baseline in the same
+  // Every sampled 5 cm column matches the legacy ocean baseline in the same
   // world (legacy samples one column per 10 cm).
-  for (let lz = 3; lz < CHUNK; lz += 37) for (let lx = 4; lx < CHUNK; lx += 41) {
+  for (let lz = 3; lz < CHUNK; lz += 7) for (let lx = 4; lx < CHUNK; lx += 9) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.ok(bed < -50, 'sample column is deep ocean');
@@ -102,7 +102,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
     session.player.floor(lowCenter.x, lowCenter.z) >= session.player.column(lowPx, lowPz) / PER_METER - 1e-9,
     'player stands on the ocean bed, not the water');
 
-  // Every water Mixel in every court chunk is a full-resolution 2 cm prism
+  // Every water Mixel in every court chunk is a full-resolution 5 cm prism
   // of water, disjoint from the terrain Mixels.
   const terrainKeys = new Set();
   for (const loaded of session.streamer.chunks.values())
@@ -140,8 +140,8 @@ test('LiveSession farWater matches the legacy ocean baseline over loaded and unl
   session.update(lowCenter.x, lowCenter.z);
   session.takeChanges();
   let wet = 0, dry = 0;
-  for (let i = 0; i < PERIOD; i += 3773)
-    for (let k = 0; k < PERIOD; k += 2917) {
+  for (let i = 0; i < PERIOD; i += 449)
+    for (let k = 0; k < PERIOD; k += 557) {
       const x = i + 37, z = k + 29;
       for (const y of [-2000, -1200, -150, 0, 50, 1500]) {
         const actual = session.farWater.occupied(x, y, z);
@@ -153,6 +153,6 @@ test('LiveSession farWater matches the legacy ocean baseline over loaded and unl
         if (actual) wet++; else dry++;
       }
     }
-  assert.ok(wet > 10 && dry > 100, 'samples cover ocean and land columns');
+  assert.ok(wet > 50 && dry > 1000, 'samples cover ocean and land columns');
   assert.equal(session.farWater.dirty, session.volume.dirty);
 });

@@ -129,7 +129,7 @@ test('WaterVolume answers the passive water interface and tracks core tile dirty
   volume.invalidate(10, -5);
   const lowTile = tileHash(0, -1);
   assert.deepEqual([...volume.dirty], [lowTile]);
-  volume.invalidate(20, -20);
+  volume.invalidate(20, -10);
   volume.invalidate(10, -5);
   assert.equal(volume.dirty.size, 1, 'dirty set holds one hash per core tile');
   volume.invalidate(WIDTH + 10, 10);
@@ -173,8 +173,8 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
   assert.ok(mixels.length > 0);
   assert.equal(publisher.mixelCount, mixels.length);
   assert.equal(world.mixelCount, terrainMixels + mixels.length);
-  // 64 shelf columns x 10 + 16 deep columns x 20 + 16 shallow columns x 15.
-  assert.equal(sumVolume(mixels), 640 + 320 + 240);
+  // 48 shelf columns (8 x 6) x 10 + 16 deep columns x 20 + 16 shallow columns x 15.
+  assert.equal(sumVolume(mixels), 480 + 320 + 240);
   for (const m of mixels) {
     assert.equal(m.occupant, water, 'water Mixels use the shared water material');
     assert.equal(m.occupant.solid, false);

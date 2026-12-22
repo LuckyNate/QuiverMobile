@@ -60,7 +60,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   assert.deepEqual(drawn.sort(), stored.sort());
   for (const m of chunk.mixels) assert.equal(world.allMixels.has(m), true);
 
-  // Box coverage of sampled Plancks equals the elevation field on the 1 cm grid.
+  // Box coverage of sampled Plancks equals the elevation field on the 5 cm grid.
   const boxes = [];
   for (let i = 0; i < batch.mesh.count; i++) {
     batch.mesh.getMatrixAt(i, matrix);
@@ -75,7 +75,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   const covered = (x, y, z) => boxes.some(b =>
     x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && z >= b.z && z < b.z + b.l);
   let solidSamples = 0, airSamples = 0, mismatches = 0, first = null;
-  for (let lx = 0; lx < CHUNK; lx += 41) for (let lz = 0; lz < CHUNK; lz += 53) {
+  for (let lx = 0; lx < CHUNK; lx += 7) for (let lz = 0; lz < CHUNK; lz += 11) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const h = chunk.heights[lx + CHUNK * lz];
     for (const y of [h - 2, h - 1, h, h + 1, -CHUNK, -LIMIT, -LIMIT + 1, LIMIT - 1]) {
@@ -220,7 +220,7 @@ test('WaterView chunk geometry draws the outside of the stored water Mixels', ()
   let storedTop = -Infinity;
   for (const m of record.mixels) storedTop = Math.max(storedTop, m.maxY);
   assert.equal(Math.round(maxY * PER_METER), storedTop, 'geometry top matches the stored water Mixel top');
-  // A full 1 cm ocean chunk below sea level has only top faces, no walls.
+  // A full 5 cm ocean chunk below sea level has only top faces, no walls.
   assert.equal(tops, position.count, 'no inner faces or walls at the streaming edge');
   assert.equal(batch.mesh.count, chunk.mixels.length);
   // A dry chunk has no geometry.
@@ -311,7 +311,7 @@ test('Inspector reports the same hits as a sampled reference walk on the shared 
   // Wet pass: water is reported first for the simple-predicate sampled path.
   // The camera sits at 20 m = 1000 PL, above the terrain at about 10 m.
   const wetWater = {
-    occupied: (x, y, z) => y >= 700 && y < 710,
+    occupied: (x, y, z) => y >= 300 && y < 310,
     amount: () => .75
   };
   function referenceWater(ndcX, ndcY) {

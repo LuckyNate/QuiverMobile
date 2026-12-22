@@ -3,7 +3,7 @@
  *
  * The markup and CSS are the working sandbox HUD (game/sandbox.js). The world
  * title shows the fixed core world size (`SIDE`³ octree roots), and chunk
- * numbers use the streamed terrain chunk edge (`CHUNK` = 200 PL = 4 m).
+ * numbers use the streamed terrain chunk edge (`CHUNK` = 80 PL = 4 m).
  * Position, MIXEL count and fps strings keep the working format.
  *
  * The HUD owns no world state. It renders values the shell gives it and

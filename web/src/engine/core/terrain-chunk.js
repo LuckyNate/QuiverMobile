@@ -1,8 +1,8 @@
 /**
  * Terrain chunk — one full-resolution 4 m chunk of the shared World.
  *
- * A terrain chunk is a fixed square column of 200 x 200 Plancks (4 m x 4 m,
- * CHUNK = 200 PL) at full 2 cm Planck resolution. Its record holds the column
+ * A terrain chunk is a fixed square column of 80 x 80 Plancks (4 m x 4 m,
+ * CHUNK = 80 PL) at full 5 cm Planck resolution. Its record holds the column
  * heights and the greedy Mixel records of one full-support vertical stack and
  * the layers the surface crosses. Mixels are stored in the one shared octree
  * partition through World.addMixels; the terrain chunk record is only the
@@ -22,7 +22,7 @@ import {ElevationField} from './elevation-field.js';
 
 /** Number of chunks along one side of the full-resolution court (3 x 3). */
 export const COURT = 3;
-/** Columns along one chunk edge (200 full-resolution 2 cm columns). */
+/** Columns along one chunk edge (80 full-resolution 5 cm columns). */
 export const CELLS = CHUNK;
 
 /** Shortest signed periodic distance from a point to one chunk interval. */
@@ -102,7 +102,7 @@ export class TerrainChunkBuilder {
   }
 
   /**
-   * Build one 4 m terrain chunk column at full 2 cm resolution.
+   * Build one 4 m terrain chunk column at full 5 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @returns {object} chunk record

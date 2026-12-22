@@ -82,23 +82,23 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.batch(tileHash(0, 0)), batch);
 
   // InstancedMesh stores single-precision floats, so compare with tolerance.
-  // One Planck is 2 cm: a 2 x 3 x 4 PL Mixel is 0.04 x 0.06 x 0.08 m.
+  // One Planck is 5 cm: a 2 x 3 x 4 PL Mixel is 0.1 x 0.15 x 0.2 m.
   const matrix = terrain.batch(tileHash(0, 0)).mesh.instanceMatrix.array;
-  assert.ok(Math.abs(matrix[0] - .04) < 1e-7, 'scale X in metres');
-  assert.ok(Math.abs(matrix[5] - .06) < 1e-7, 'scale Y in metres');
-  assert.ok(Math.abs(matrix[10] - .08) < 1e-7, 'scale Z in metres');
-  assert.ok(Math.abs(matrix[12] - .02) < 1e-7, 'centre X in metres');
-  assert.ok(Math.abs(matrix[13] - .03) < 1e-7, 'centre Y in metres');
-  assert.ok(Math.abs(matrix[14] - .04) < 1e-7, 'centre Z in metres');
+  assert.ok(Math.abs(matrix[0] - .1) < 1e-7, 'scale X in metres');
+  assert.ok(Math.abs(matrix[5] - .15) < 1e-7, 'scale Y in metres');
+  assert.ok(Math.abs(matrix[10] - .2) < 1e-7, 'scale Z in metres');
+  assert.ok(Math.abs(matrix[12] - .05) < 1e-7, 'centre X in metres');
+  assert.ok(Math.abs(matrix[13] - .075) < 1e-7, 'centre Y in metres');
+  assert.ok(Math.abs(matrix[14] - .1) < 1e-7, 'centre Z in metres');
   const m = new T.Matrix4();
   mixelMatrix(m1, m);
   assert.deepEqual(m.elements, [
-    .04, 0, 0, 0, 0, .06, 0, 0, 0, 0, .08, 0, .02, .03, .04, 1
+    .1, 0, 0, 0, 0, .15, 0, 0, 0, 0, .2, 0, .05, .075, .1, 1
   ]);
   const fadeAttr = batch.geometry.attributes.aFade;
   assert.equal(fadeAttr.count, 1);
   assert.equal(fadeAttr.array[0], 1, 'chunks installed without dither start fully visible');
-  assert.ok(Math.abs(batch.geometry.attributes.aGrid.array[0] - .64) < 1e-6, 'grid attribute is the 64 cm chunk edge');
+  assert.ok(Math.abs(batch.geometry.attributes.aGrid.array[0] - .8) < 1e-6, 'grid attribute is the 80 cm octree root edge');
 
   // Chunk placement wraps to the nearest periodic copy around the camera.
   terrain.pose(new T.Vector3(1023, 0, 0));
@@ -122,7 +122,7 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   const localCenter = new T.Vector3().setFromMatrixPosition(localMatrix);
   const worldCenter = localCenter.clone().add(batch1.mesh.position);
   assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / PER_METER) < 1e-6, 'world X is not offset twice');
-  assert.ok(Math.abs(worldCenter.z - .02) < 1e-6, 'world Z is not offset twice');
+  assert.ok(Math.abs(worldCenter.z - .05) < 1e-6, 'world Z is not offset twice');
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 1);
   assert.equal(terrain.batch(tileHash(1, 0)), null);
@@ -272,11 +272,11 @@ test('WaterView columnar passive geometry merges tops, hides terrain sides and s
   const view = new WaterView({terrain, water});
   const geometry = view.buildGeometry(tile);
   assert.ok(geometry);
-  // ROOT Z rows x two merged top runs (left y=0, right y=3) = 64 top quads.
-  // One west-facing step at x=ROOT from y=0 to y=3 for each row = 32 side quads.
+  // ROOT Z rows x two merged top runs (left y=0, right y=3) = 32 top quads.
+  // One west-facing step at x=ROOT from y=0 to y=3 for each row = 16 side quads.
   // No faces at the loaded tile edge and no inner faces inside each level.
-  assert.equal(geometry.index.count, (64 + 32) * 6);
-  assert.equal(geometry.attributes.position.count, (64 + 32) * 4);
+  assert.equal(geometry.index.count, (32 + 16) * 6);
+  assert.equal(geometry.attributes.position.count, (32 + 16) * 4);
   let tops = 0, steps = 0, other = 0;
   const normal = geometry.attributes.normal;
   for (let i = 0; i < normal.count; i++) {
@@ -285,8 +285,8 @@ test('WaterView columnar passive geometry merges tops, hides terrain sides and s
     else if (nx === -1 && ny === 0 && nz === 0) steps++;
     else other++;
   }
-  assert.equal(tops, 64 * 4);
-  assert.equal(steps, 32 * 4);
+  assert.equal(tops, 32 * 4);
+  assert.equal(steps, 16 * 4);
   assert.equal(other, 0, 'no unloaded side walls or inner faces');
 });
 

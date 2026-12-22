@@ -5,20 +5,20 @@ import {
   terrainChunkCoord, chunkId, PER_METER, ROOT, CHUNK, CHUNK_SIDE, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 2 cm Plancks, 200 PL chunks and 1024 m period', () => {
-  assert.equal(PER_METER, 50);
-  assert.equal(ROOT, 32, 'fixed octree root cube edge in Plancks');
+test('sandbox addressing constants match 5 cm Plancks, 80 PL chunks and 1024 m period', () => {
+  assert.equal(PER_METER, 20);
+  assert.equal(ROOT, 16, 'fixed octree root cube edge in Plancks');
   assert.equal(ROOT, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
-  assert.equal(DEPTH, 5);
-  assert.equal(CHUNK, 200, 'streamed terrain chunk edge is 200 Plancks = 4 m');
+  assert.equal(DEPTH, 4);
+  assert.equal(CHUNK, 80, 'streamed terrain chunk edge is 80 Plancks = 4 m');
   assert.equal(CHUNK_SIDE, 256, '256 chunks of 4 m across the 1024 m period');
-  assert.equal(SIDE, 1600, '1600 octree roots across 1024 m');
-  assert.equal(PERIOD, 51200);
-  assert.equal(LIMIT, 3200, '64 m vertical half-extent in Plancks');
-  assert.equal(WIDTH, 64);
+  assert.equal(SIDE, 1280, '1280 octree roots across 1024 m');
+  assert.equal(PERIOD, 20480);
+  assert.equal(LIMIT, 1280, '64 m vertical half-extent in Plancks');
+  assert.equal(WIDTH, 32);
   assert.equal(PERIOD / PER_METER, 1024);
   assert.equal(CHUNK / PER_METER, 4, 'a terrain chunk is 4 m wide');
-  assert.equal(ROOT / PER_METER, 0.64, 'an octree root is 64 cm wide');
+  assert.equal(ROOT / PER_METER, 0.8, 'an octree root is 80 cm wide');
   assert.equal(SIDE * ROOT / PER_METER, 1024);
   assert.equal(CHUNK_SIDE * CHUNK, PERIOD);
   assert.equal(LIMIT % CHUNK, 0, 'vertical chunk layers tile the world box');
@@ -68,18 +68,18 @@ test('horizontal wrap uses Euclidean remainder and negative coordinates keep flo
 
 test('fractal decomposition matches the addressing worked example', () => {
   const d = decompose(75, 16, 27);
-  assert.deepEqual(d.chunk, {x: 2, y: 0, z: 0});
-  assert.deepEqual(d.local, {x: 11, y: 16, z: 27});
-  assert.deepEqual(d.path, [6, 5, 0, 5, 5]);
-  assert.equal(d.morton, 27181);
-  assert.deepEqual(addressFrom(2, 0, 0, 27181), new Planck(75, 16, 27));
+  assert.deepEqual(d.chunk, {x: 4, y: 1, z: 1});
+  assert.deepEqual(d.local, {x: 11, y: 0, z: 11});
+  assert.deepEqual(d.path, [5, 0, 5, 5]);
+  assert.equal(d.morton, 2605);
+  assert.deepEqual(addressFrom(4, 1, 1, 2605), new Planck(75, 16, 27));
 });
 
 test('negative addresses decompose with floor division and round-trip', () => {
   const d = decompose(-1, -1, -1);
   assert.deepEqual(d.chunk, {x: -1, y: -1, z: -1});
-  assert.deepEqual(d.local, {x: 31, y: 31, z: 31});
-  assert.deepEqual(d.path, [7, 7, 7, 7, 7]);
+  assert.deepEqual(d.local, {x: 15, y: 15, z: 15});
+  assert.deepEqual(d.path, [7, 7, 7, 7]);
   assert.equal(d.morton, 8 ** DEPTH - 1);
   assert.deepEqual(addressFrom(-1, -1, -1, d.morton), new Planck(-1, -1, -1));
 });
@@ -130,9 +130,9 @@ test('Planck reads boolean occupancy and occupant material from its partition', 
 
 test('tile hash uses the fixed horizontal chunk-pair location', () => {
   assert.equal(tileHash(0, 0), 0);
-  assert.equal(tileHash(799, 0), 799);
-  assert.equal(tileHash(800, 0), 0, 'i wraps at PERIOD / WIDTH = 800');
-  assert.equal(tileHash(0, 1600), 0, 'k wraps at SIDE = 1600');
-  assert.equal(tileHash(1, 2), 1 + 800 * 2);
-  assert.equal(tileHash(-1, 0), 799);
+  assert.equal(tileHash(639, 0), 639);
+  assert.equal(tileHash(640, 0), 0, 'i wraps at PERIOD / WIDTH = 640');
+  assert.equal(tileHash(0, 1280), 0, 'k wraps at SIDE = 1280');
+  assert.equal(tileHash(1, 2), 1 + 640 * 2);
+  assert.equal(tileHash(-1, 0), 639);
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {LIMIT, PER_METER} from '../../src/engine/core/planck.js';
+import {CHUNK, LIMIT, PER_METER} from '../../src/engine/core/planck.js';
 import {Player, EYE, RADIUS, SIZE} from '../../src/engine/play/player.js';
 import {Controls} from '../../src/engine/play/controls.js';
 import {Hud} from '../../src/engine/play/hud.js';
@@ -53,8 +53,8 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   const world = new World();
   const earth = world.materials.get('earth');
-  // One Planck is 2 cm: a 4 m x 0.2 m x 4 m slab fills x/z [0, 200) PL.
-  world.addMixel(new Mixel(0, 0, 0, 200, 10, 200, earth));
+  // One Planck is 5 cm: a 4 m x 0.5 m x 4 m slab fills x/z [0, 80) PL.
+  world.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
   const player = new Player({world});
 
   assert.equal(player.x, SIZE - 3);
@@ -67,16 +67,16 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   player.x = 1; player.z = 1;
   player.y = player.floor(1, 1) + EYE;
-  assert.equal(player.floor(1, 1), .2, 'Mixel top at 10 PL = 0.2 m');
-  assert.equal(player.y, .2 + EYE);
+  assert.equal(player.floor(1, 1), .5, 'Mixel top at 10 PL = 0.5 m');
+  assert.equal(player.y, .5 + EYE);
   assert.equal(player.column(5, 5), 10);
   assert.equal(player.column(800, 800), -LIMIT, 'empty column');
 
-  // Matter added through the shared World inside the 0.25 m footprint changes
+  // Matter added through the shared World under the 0.25 m footprint changes
   // support immediately.
-  world.addMixel(new Mixel(30, 10, 30, 30, 5, 30, earth));
+  world.addMixel(new Mixel(15, 10, 15, 30, 5, 30, earth));
   assert.equal(player.column(35, 35), 15);
-  assert.equal(player.floor(1, 1), .3, 'footprint samples the raised column');
+  assert.equal(player.floor(1, 1), 15 / PER_METER, 'footprint samples the raised column');
 
   // Look deltas use the working sensitivity and pitch clamp.
   const beforeYaw = player.yaw, beforePitch = player.pitch;
@@ -112,15 +112,15 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   assert.ok(player.vy < 0);
 
   // A tall wall column blocks horizontal movement on the new World: a 4 m
-  // slab with a 0.2 m wall at x = 1.5 m.
+  // slab with a wall at x = 1.5 m.
   const wallWorld = new World();
-  wallWorld.addMixel(new Mixel(0, 0, 0, 200, 10, 200, earth));
-  wallWorld.addMixel(new Mixel(75, 10, 0, 10, 200, 200, earth));
+  wallWorld.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
+  wallWorld.addMixel(new Mixel(30, 10, 0, 5, 40, CHUNK, earth));
   const walker = new Player({world: wallWorld});
   walker.x = 1; walker.z = 1; walker.yaw = 0; walker.pitch = 0;
   walker.flying = false; walker.grounded = true;
   walker.y = walker.floor(walker.x, walker.z) + EYE;
-  assert.equal(walker.floor(1, 1), .2);
+  assert.equal(walker.floor(1, 1), .5);
   walker.step(.1, {strafe: 1});
   assert.ok(walker.x > 1 && walker.x < 1.4, `wall stops the walker at x=${walker.x}`);
 
@@ -133,10 +133,10 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   const wrapped = seam.step(.1, {strafe: 1});
   assert.deepEqual(wrapped, ['X']);
   assert.ok(seam.x < 1, 'wrapped to the start of the world');
-  assert.equal(seam.y, .2 + EYE, 'flat ground stays flat');
+  assert.equal(seam.y, 10 / PER_METER + EYE, 'flat ground stays flat');
   assert.equal(seam.waterBody.radius, RADIUS * PER_METER);
   assert.ok(Math.abs(seam.waterBody.feet - 10) < 1e-9);
-  assert.ok(Math.abs(seam.waterBody.vx - 300) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
+  assert.ok(Math.abs(seam.waterBody.vx - 6 * PER_METER) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
 
   // advance() splits a frame into 1/60 s substeps and returns a seam list.
   const frameSeam = seam.advance(1 / 30, {});
@@ -284,7 +284,7 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   const app = fakeApp();
   const hud = new Hud(app);
   for (const text of [
-    '<canvas>', 'QUIVER <em>1600³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
+    '<canvas>', 'QUIVER <em>1280³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
     'id="grid">Grid<', 'id="volume">Volume<', 'id="home">Home<', 'id="target">+<',
     'id="hint"', 'id="stick"', 'aria-label="Movement joystick"',
     'id="fly">Fly<', 'id="down" hidden>↓<', 'id="up">Jump<'

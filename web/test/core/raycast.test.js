@@ -108,7 +108,7 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
   // Start inside the full chunk hits at once; reach stops before the entry.
   const entryDistance = 100.5 - ROOT;
   const started = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: entryDistance + 10, reach: 100});
-  assert.deepEqual([started.x, started.y, started.z], [10, 22, 11]);
+  assert.deepEqual([started.x, started.y, started.z], [10, ROOT - 10, 11]);
   assert.ok(Math.abs(started.distance - (entryDistance + 10)) < 1e-4);
   assert.equal(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance - 1}), null);
   assert.ok(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance + 1}));
@@ -158,7 +158,7 @@ test('ray traversal wraps X and Z over the period', () => {
 });
 
 test('flattenChunk layers agree with the chunk octree at every local Planck', () => {
-  const root = buildChunk((x, y, z) => y < 3 + ((x * 5 + z * 3) % 21));
+  const root = buildChunk((x, y, z) => y < 3 + ((x * 5 + z * 3) % 13));
   assert.notEqual(typeof root, 'boolean');
   const flat = flattenChunk(root);
   assert.ok(flat);
@@ -192,7 +192,7 @@ test('flattenChunk layers agree with the chunk octree at every local Planck', ()
   assert.ok(cached);
   assert.ok(world.raycast({x: 40.5, y: 20.5, z: 40.5}, {x: 0, y: -1, z: 0}, {reach: 30}));
   assert.equal(entry.flat, cached, 'flat layers are reused while the chunk is unchanged');
-  world.addMixel(new Mixel(30, 0, 30, 1, 1, 1, null));
+  world.addMixel(new Mixel(5, 0, 5, 1, 1, 1, null));
   assert.equal(entry.flat, null, 'adding a Mixel clears the chunk layers');
 });
 
