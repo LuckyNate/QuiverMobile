@@ -210,12 +210,29 @@ export class WaterView {
     const columnAt = typeof water.column === 'function'
       ? (x, z) => water.column(x, z)
       : (x, z) => ({floor: water.floor(x, z), surface: water.surface(x, z)});
-    for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
-      const col = lx + W * lz;
-      const {floor, surface} = columnAt(gx0 + lx, gz0 + lz);
-      floors[col] = floor;
-      tops[col] = surface;
-      if (floor !== -LIMIT && surface > floor) wetColumns++;
+    const heights = tile.heights;
+    if (heights && heights.length === W * C) {
+      // A loaded terrain tile caches its column floors; ask the water volume
+      // only for the integer surface above each floor, so tile rebuilds during
+      // column waves do not query the World floor per column.
+      const surfaceAt = typeof water.surface === 'function'
+        ? (x, z, floor) => water.surface(x, z, floor)
+        : (x, z) => columnAt(x, z).surface;
+      for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
+        const col = lx + W * lz, floor = heights[col];
+        floors[col] = floor;
+        const surface = floor === -LIMIT ? -LIMIT : surfaceAt(gx0 + lx, gz0 + lz, floor);
+        tops[col] = surface;
+        if (floor !== -LIMIT && surface > floor) wetColumns++;
+      }
+    } else {
+      for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
+        const col = lx + W * lz;
+        const {floor, surface} = columnAt(gx0 + lx, gz0 + lz);
+        floors[col] = floor;
+        tops[col] = surface;
+        if (floor !== -LIMIT && surface > floor) wetColumns++;
+      }
     }
     if (!wetColumns) return null;
     const pos = [], nor = [], tri = [];

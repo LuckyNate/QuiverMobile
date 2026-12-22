@@ -10,11 +10,13 @@
  *   changes             Map of canonical address -> amount deviations
  *   dirty               Set of core tile hashes whose wet set changed
  *
- * Water is passive: an implicit ocean fills each 1-Planck column from the
- * World solid floor up to the sea level. There is no active solver, no
- * particle state and no second terrain copy. `changes` stays empty until a
- * fast local solver adds deviations; the map is kept so the view interface
- * does not change. Wet Plancks are published into the shared World by
+ * An implicit ocean fills each 1-Planck column from the World solid floor up
+ * to the sea level. An optional columnar wave solver (`wave`) adds a local
+ * surface height offset per column: its continuous offset is rounded to an
+ * integer Planck top, so wet Plancks stay full cubes in the shared World.
+ * Outside the active wave window, or with no wave solver, the surface is the
+ * flat sea level. There is no particle state and no second terrain copy.
+ * `changes` stays empty; wet Plancks are published into the shared World by
  * WetPlanckPublisher, which marks core tile hashes in `dirty`.
  */
 import {LIMIT, PERIOD, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
@@ -31,16 +33,21 @@ export class WaterVolume {
    * @param {object} options.world World that owns the shared partition
    * @param {WaterSettings} [options.settings]
    * @param {SurfaceSolver} [options.solver]
+   * @param {object} [options.wave=null] columnar wave solver with `offset(x, z)`
    */
-  constructor({world, settings = new WaterSettings(), solver = null} = {}) {
+  constructor({world, settings = new WaterSettings(), solver = null, wave = null} = {}) {
     if (!world || typeof world.topSolidAt !== 'function')
       throw new TypeError('WaterVolume needs a World with topSolidAt');
     if (!settings || !Number.isInteger(settings.seaLevel))
       throw new TypeError('WaterVolume needs WaterSettings');
+    if (wave && typeof wave.offset !== 'function')
+      throw new TypeError('WaterVolume wave must expose a column offset query');
     this.world = world;
     this.settings = settings;
     this.solver = solver ?? new SurfaceSolver({world, settings});
-    /** Deviations from the implicit ocean; empty for the passive volume. */
+    /** Optional columnar wave solver; null keeps the flat passive ocean. */
+    this.wave = wave;
+    /** Deviations from the implicit ocean; empty for the column volume. */
     this.changes = new Map();
     /** Core tile hashes whose wet set changed, for WaterView.refresh(). */
     this.dirty = new Set();
@@ -49,12 +56,24 @@ export class WaterVolume {
   /** Terrain floor height in Plancks at a horizontal Planck column. */
   floor(x, z) { return this.solver.floor(x, z); }
 
-  /** Exclusive water surface height in Plancks at a horizontal Planck column. */
-  surface(x, z, floor) { return floor === undefined ? this.solver.surface(x, z) : this.solver.surface(x, z, floor); }
+  /**
+   * Exclusive water surface height in Plancks at a horizontal Planck column.
+   * Where a columnar wave solver is active on a wet column, its continuous
+   * offset from sea level is rounded to a whole Planck; a trough at or below
+   * the bed leaves the column dry.
+   */
+  surface(x, z, floor) {
+    const bed = floor === undefined ? this.floor(x, z) : floor;
+    const base = this.solver.surface(x, z, bed);
+    if (!this.wave || bed === -LIMIT || bed >= this.settings.seaLevel) return base;
+    const offset = this.wave.offset(x, z);
+    if (offset === 0) return base;
+    const top = Math.round(this.settings.seaLevel + offset);
+    return top > bed ? top : bed;
+  }
 
   /** Terrain floor and exclusive surface for one column, in one query. */
   column(x, z) {
-    if (typeof this.solver.column === 'function') return this.solver.column(x, z);
     const floor = this.floor(x, z);
     return {floor, surface: this.surface(x, z, floor)};
   }
@@ -68,7 +87,7 @@ export class WaterVolume {
   /** Water amount at one Planck: 1 for wet ocean water, 0 otherwise. */
   amount(x, y, z, bed = this.floor(x, z)) {
     if (y < -LIMIT || y >= LIMIT || bed === -LIMIT || y < bed) return 0;
-    return y < this.solver.surface(x, z, bed) ? 1 : 0;
+    return y < this.surface(x, z, bed) ? 1 : 0;
   }
 
   /** True when the Planck holds water. */

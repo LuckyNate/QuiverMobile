@@ -2,8 +2,9 @@
  * Passive live sandbox — the shipped shell on the new core path.
  *
  * Wires the new classes into the live page: one shared World, fixed terrain
- * streaming, the passive 1-Planck column water volume and wet-Planck
- * publication, the new view classes and the new Player, Controls and Hud.
+ * streaming, the 1-Planck column water volume with columnar waves and
+ * wet-Planck publication, the new view classes and the new Player, Controls
+ * and Hud.
  * There is no SPH worker, particle state or GPU water pass in this path.
  *
  * The legacy sandbox (game/sandbox.js plus engine/space/ and
@@ -86,11 +87,13 @@ export function startPassiveSandbox(app) {
 
   let last = performance.now(), tick = 0, frames = 0;
   function frame(now) {
-    const elapsed = (now - last) / 1000, dt = Math.min(.08, elapsed);
+    // The first rAF timestamp can predate the boot `performance.now()`.
+    const elapsed = (now - last) / 1000, dt = Math.min(.08, Math.max(0, elapsed));
     last = now;
     const seam = player.advance(dt, controls.input());
     if (seam.length) message('Wrapped ' + seam.join(' + '), 1300);
     session.update(player.x, player.z);
+    session.stepWater(dt, player.waterBody);
     sync(session.takeChanges());
     terrain.pose(player);
     water.tick(now);

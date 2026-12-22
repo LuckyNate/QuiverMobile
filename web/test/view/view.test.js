@@ -223,7 +223,10 @@ test('WaterView builds clean outside water cubes and attaches them to terrain ba
 test('WaterView columnar passive geometry merges tops, hides terrain sides and skips unloaded walls', () => {
   const scene = fogScene();
   const terrain = {scene, batch() { return null; }};
-  const tile = {i: 0, k: 0, x: 0, z: 0, heights: new Int16Array(WIDTH * CHUNK).fill(-2)};
+  const heights = new Int16Array(WIDTH * CHUNK);
+  for (let lz = 0; lz < CHUNK; lz++) for (let lx = 0; lx < WIDTH; lx++)
+    heights[lx + WIDTH * lz] = lx >= 64 ? -5 : -2;
+  const tile = {i: 0, k: 0, x: 0, z: 0, heights};
   const columnAt = (x, z) => {
     if (x < 0 || x >= WIDTH || z < 0 || z >= CHUNK) return {floor: -LIMIT, surface: -LIMIT};
     return x >= 64 ? {floor: -5, surface: 3} : {floor: -2, surface: 0};
