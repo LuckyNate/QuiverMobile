@@ -50,6 +50,12 @@ export class SurfaceSolver {
     return floor < this.settings.seaLevel ? this.settings.seaLevel : floor;
   }
 
+  /** Terrain floor and exclusive surface for one column, with one floor query. */
+  column(x, z) {
+    const floor = this.floor(x, z);
+    return {floor, surface: this.surface(x, z, floor)};
+  }
+
   /** Wet Planck range [floor, surface) for a column, or null when dry. */
   wetRange(x, z) {
     const floor = this.floor(x, z);

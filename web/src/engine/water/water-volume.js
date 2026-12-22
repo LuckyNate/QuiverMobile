@@ -50,7 +50,14 @@ export class WaterVolume {
   floor(x, z) { return this.solver.floor(x, z); }
 
   /** Exclusive water surface height in Plancks at a horizontal Planck column. */
-  surface(x, z) { return this.solver.surface(x, z); }
+  surface(x, z, floor) { return floor === undefined ? this.solver.surface(x, z) : this.solver.surface(x, z, floor); }
+
+  /** Terrain floor and exclusive surface for one column, in one query. */
+  column(x, z) {
+    if (typeof this.solver.column === 'function') return this.solver.column(x, z);
+    const floor = this.floor(x, z);
+    return {floor, surface: this.surface(x, z, floor)};
+  }
 
   /** Implicit ocean wetness at one Planck, in [0, 1]. */
   baseline(x, y, z, bed = this.floor(x, z)) {

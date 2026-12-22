@@ -36,6 +36,19 @@ export class World {
       throw new TypeError('World partition must be an octree Partition');
     this.materials = materials;
     this.partition = partition;
+    // Reused predicate: canonical materials answer from their own `solid`
+    // flag, so column queries do not allocate a closure or hit the registry
+    // for every Mixel they scan.
+    this.isSolidOccupant = occupant => {
+      if (occupant == null) return true;
+      if (typeof occupant === 'string') return this.materials.get(occupant)?.solid !== false;
+      if (typeof occupant.solid === 'boolean') return occupant.solid;
+      if (typeof occupant.id === 'string') {
+        const material = this.materials.get(occupant.id);
+        if (material) return material.solid;
+      }
+      return true;
+    };
   }
 
   /** Number of fixed chunks currently present in the partition hash. */
@@ -67,15 +80,7 @@ export class World {
    * while water occupies the same tree.
    */
   topSolidAt(x, z, fromY) {
-    return this.partition.topSolidAt(x, z, fromY, occupant => {
-      if (occupant == null) return true;
-      if (typeof occupant === 'string') return this.materials.get(occupant)?.solid !== false;
-      if (typeof occupant.id === 'string') {
-        const material = this.materials.get(occupant.id);
-        if (material) return material.solid;
-      }
-      return occupant.solid !== false;
-    });
+    return this.partition.topSolidAt(x, z, fromY, this.isSolidOccupant);
   }
 
   /** Mixel record that owns this occupied Planck, or null. */

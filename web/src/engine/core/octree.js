@@ -261,6 +261,10 @@ export class Partition {
   constructor() {
     this.chunks = new Map();
     this.mixels = new Set();
+    // Conservative upper bound on occupied Planck Y. Queries start here
+    // instead of scanning every empty chunk down from the top of the world.
+    // It never decreases except on clear(), so removals stay correct.
+    this.maxY = -LIMIT - 1;
   }
 
   /** Number of fixed chunks currently present in the hash table. */
@@ -298,7 +302,7 @@ export class Partition {
       throw new TypeError('Planck column address must be integers');
     if (!Number.isFinite(fromY))
       throw new TypeError('topOccupiedAt fromY must be a finite number');
-    const start = Math.min(LIMIT - 1, Math.floor(fromY));
+    const start = Math.min(LIMIT - 1, Math.floor(fromY), this.maxY);
     if (start < -LIMIT) return null;
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
     const lx = localCoord(x), lz = localCoord(z);
@@ -324,7 +328,7 @@ export class Partition {
       throw new TypeError('Planck column address must be integers');
     if (!Number.isFinite(fromY))
       throw new TypeError('topSolidAt fromY must be a finite number');
-    const start = Math.min(LIMIT - 1, Math.floor(fromY));
+    const start = Math.min(LIMIT - 1, Math.floor(fromY), this.maxY);
     if (start < -LIMIT) return null;
     const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
     const lx = localCoord(x), lz = localCoord(z);
@@ -343,8 +347,13 @@ export class Partition {
       const oy = cy * CHUNK;
       let top = -1;
       for (const mixel of entry.mixels) {
+        let dx = qx - mixel.x;
+        if (dx < 0 || dx >= PERIOD) { dx %= PERIOD; if (dx < 0) dx += PERIOD; }
+        if (dx >= mixel.w) continue;
+        let dz = qz - mixel.z;
+        if (dz < 0 || dz >= PERIOD) { dz %= PERIOD; if (dz < 0) dz += PERIOD; }
+        if (dz >= mixel.l) continue;
         if (!isSolid(mixel.occupant)) continue;
-        if (wrap(qx - mixel.x, PERIOD) >= mixel.w || wrap(qz - mixel.z, PERIOD) >= mixel.l) continue;
         const upper = Math.min(limit, mixel.maxY - 1 - oy);
         const lower = Math.max(0, mixel.y - oy);
         if (upper >= lower && upper > top) top = upper;
@@ -390,6 +399,7 @@ export class Partition {
       throw new TypeError('addMixel expects a Mixel record with integer address and positive integer extents');
     if (this.mixels.has(mixel)) return this;
     this.mixels.add(mixel);
+    if (mixel.maxY - 1 > this.maxY) this.maxY = mixel.maxY - 1;
     const cx0 = Math.floor(mixel.x / CHUNK), cx1 = Math.floor((mixel.maxX - 1) / CHUNK);
     const cy0 = Math.floor(mixel.y / CHUNK), cy1 = Math.floor((mixel.maxY - 1) / CHUNK);
     const cz0 = Math.floor(mixel.z / CHUNK), cz1 = Math.floor((mixel.maxZ - 1) / CHUNK);
@@ -461,9 +471,16 @@ export class Partition {
       });
       seen.add(mixel);
     }
+    for (const entry of entries.values()) {
+      if (entry.root !== false) {
+        const chunkTop = (entry.cy + 1) * CHUNK - 1;
+        if (chunkTop > this.maxY) this.maxY = chunkTop;
+      }
+    }
     for (const [key, entry] of entries) this.chunks.set(key, entry);
     for (const mixel of mixels) {
       this.mixels.add(mixel);
+      if (mixel.maxY - 1 > this.maxY) this.maxY = mixel.maxY - 1;
       forEachChunkOverlap(mixel, (cx, cy, cz) => {
         entries.get(chunkKey(cx, cy, cz)).mixels.add(mixel);
       });
@@ -509,5 +526,6 @@ export class Partition {
   clear() {
     this.chunks.clear();
     this.mixels.clear();
+    this.maxY = -LIMIT - 1;
   }
 }

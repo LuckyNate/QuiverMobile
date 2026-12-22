@@ -18,6 +18,7 @@ This document states the world model and the build rules. The model is volumetri
 - A Mixel says the Plancks inside it are full. It is not a container, not a shape tag and not a mesh. It has no faces of its own.
 - A contiguous body is full Plancks or full Mixels. Neighbouring Mixels form one body.
 - The greedy packer turns an occupancy mask into disjoint Mixels of maximum volume first. Every occupied Planck is covered exactly once; no empty Planck is covered.
+- Heightfield terrain surface layers use a fast greedy voxel mesher (`packHeightfield`): merge an X run at one layer, raise it while every column is solid, then extend along Z. Passive 1-Planck column water uses `packColumnCodes` to merge equal column intervals along X then Z. Both emit disjoint full Mixels with exact coverage, but avoid the 3D maximal-volume search that is too slow for per-tile streaming.
 - A Mixel may cross fixed chunk boundaries. The partition, not the shape, decides which tree holds each Planck.
 
 ### 1.3 Rendering and visibility
@@ -76,11 +77,11 @@ Files in `web/src/engine/core/`:
 - `planck.js` — Planck address class, constants, `wrap`, `chunkCoord`, `localCoord`, `tileHash`, `decompose`, `addressFrom`. Full addressing comments live here.
 - `mixel.js` — Mixel prism record: bounds, extents, volume, metres, `contains`, `intersects`, `occupantAt`.
 - `octree.js` — `buildChunk`, `chunkOccupied`, `setChunkOccupied`, `fillChunkBox`, `chunkKey`, and the hashed `Partition` (`addMixel`, `addMixels`, `occupiedAt`, `mixelAt`, `occupantAt`, `topOccupiedAt`, `topSolidAt`, `planck`, `chunk`, `clear`).
-- `packer.js` — `packMixels`: greedy maximal-volume disjoint Mixels over a rectangular occupancy mask.
+- `packer.js` — `packMixels`: greedy maximal-volume disjoint Mixels over a rectangular occupancy mask; `packHeightfield`: fast greedy voxel meshing for heightfield layers; `packColumnCodes` and `packColumnRanges`: fast columnar greedy packing for 1-Planck column water.
 - `material.js` — frozen `Material` record (view palette and collision parameters) and the shared `MaterialRegistry`; built-in `earth` and `water` records.
 - `world.js` — `World`: owns one `Partition` and one `MaterialRegistry` and is the single query/insert surface for rendering, solidity and material collision. `topOccupiedAt` answers the highest full Planck in a column from the same tree; `topSolidAt` does the same but skips non-solid matter such as water by reading the registry, so ground contact never stands on water.
 - `elevation-field.js` — `ElevationField`: periodic terrain height in Plancks, the same height function the working sandbox uses.
-- `terrain-tile-builder.js` — `TerrainTileBuilder`: builds one fixed terrain tile into per-layer chunk octree roots and greedy Mixel records.
+- `terrain-tile-builder.js` — `TerrainTileBuilder`: builds one fixed terrain tile into per-layer chunk octree roots and full Mixel records. Full support layers are one prism; the surface layer builds its two chunk roots from column min/max heights and packs columns with `packHeightfield`, with no dense 3D mask.
 - `terrain-source.js` — `TerrainSource`: pairs one field, tile builder and `World`; builds tiles, installs their prebuilt chunk roots and Mixels in bulk, removes them, and answers `tileOccupied` from tile roots.
 - `region-streamer.js` — `RegionStreamer`: loads the fixed tiles within a reach around a position nearest-first through a `TerrainSource`, installs them into the `World`, and retires tiles after the new position is fully covered.
 
@@ -119,8 +120,8 @@ tileHash(i, k) = wrap(i, 80) + 80 * wrap(k, 160)
 Files in `web/src/engine/view/`:
 
 - `scene-rig.js` — `SceneRig`: WebGL2 renderer, camera, scene, sky shader, lights and fog; `pose`, `resize`, `render` and `draw`. Setup values match the working view.
-- `terrain-view.js` — `TerrainView`: draws stored World Mixels as instanced boxes (one batch per streamed tile, nearest periodic placement, `install`/`remove`/`apply` over RegionStreamer changes). It reads `world.mixels`; it never edits or removes records for display. Also exports the shared ground palette and `mixelMatrix`.
-- `water-view.js` — `WaterView`: draws the outside of the wet Planck volume as filled water cubes with a clean outside, no inner faces and no tiled wave texture. Surfaces attach to the TerrainView tile batch and rebuild on the water volume's dirty tiles.
+- `terrain-view.js` — `TerrainView`: draws stored World Mixels as instanced boxes (one batch per streamed tile, nearest periodic placement, `install`/`remove`/`apply` over RegionStreamer changes). Instance matrices are tile-local (Mixel world position minus tile origin) and the mesh is posed once at the nearest periodic tile origin, so non-origin tiles draw at their real world position. It reads `world.mixels`; it never edits or removes records for display. Also exports the shared ground palette and `mixelMatrix`.
+- `water-view.js` — `WaterView`: draws the outside of the wet Planck volume as filled water cubes with a clean outside, no inner faces and no tiled wave texture. For a passive column volume (has `surface`, empty `changes`) it builds geometry directly from 1-Planck columns: merged top runs and only exposed side faces, with no 3D volume scan and no wall at the unloaded streaming edge. The generic 3D path remains for deviation maps. Surfaces attach to the TerrainView tile batch and rebuild on the water volume's dirty tiles.
 - `overlay-view.js` — `OverlayView`: display-only `grid` and `volume` mode uniforms shared with TerrainView, plus far terrain patches from `ElevationField` and flat sea-level caps for unloaded far tiles. Far patches are visual smoothness only.
 - `inspector.js` — `Inspector`: ray-marches Plancks and answers from the shared World and water volume; returns the owning Mixel, its registry material and the same hint text the working sandbox uses.
 
@@ -134,8 +135,8 @@ Files in `web/src/engine/water/`:
 
 - `settings.js` — `WaterSettings`: frozen sea level and wet threshold for the passive water volume.
 - `surface-solver.js` — `SurfaceSolver`: passive 1-Planck column water surface. Each horizontal Planck column has one integer surface height: the column floor comes from `World.topSolidAt` and the column is wet over `[floor, surface)`, with `surface = seaLevel` where the terrain floor is below sea level. Empty columns stay dry (`floor = -LIMIT`). No particles, worker or GPU solver.
-- `water-volume.js` — `WaterVolume`: passive water query interface for the view and inspector (`occupied`, `amount`, `floor`, `surface`, `changes`, `dirty`). `changes` is an empty `Map` for now; `dirty` holds core tile hashes.
-- `wet-plancks.js` — `WetPlanckPublisher`: publishes one fixed tile's wet Plancks into the shared `World` as greedy full Mixels with the shared water material, removes them when the tile retires, follows streamer adds/removes, and marks the core tile hash and its four edge neighbours in `volume.dirty` so neighbouring water faces rebuild cleanly. It never exceeds solid terrain and never overlaps it.
+- `water-volume.js` — `WaterVolume`: passive water query interface for the view and inspector (`occupied`, `amount`, `floor`, `surface`, `column`, `changes`, `dirty`). `column(x, z)` returns `{floor, surface}` with one floor query; `changes` is an empty `Map` for now; `dirty` holds core tile hashes.
+- `wet-plancks.js` — `WetPlanckPublisher`: publishes one fixed tile's wet Plancks into the shared `World` as full Mixels with the shared water material, packing each wet layer with `packColumnCodes` (one prism per full layer, columnar greedy runs otherwise). It removes them when the tile retires, follows streamer adds/removes, and marks the core tile hash and its four edge neighbours in `volume.dirty` so neighbouring water faces rebuild cleanly. It never exceeds solid terrain and never overlaps it.
 
 Files in `web/src/game/` for the live passive path:
 
@@ -157,7 +158,7 @@ Simulations keep their own ideal state and write the occupancy of the world:
 
 ### Water
 
-The new path uses a passive water volume now. One integer surface height is kept per horizontal Planck column (`SurfaceSolver`), giving wet Plancks over `[floor, surface)` with the floor read from the shared `World`. `WaterVolume` exposes the water query interface and `WetPlanckPublisher` packs wet Plancks into full water Mixels in the same fixed octree as terrain, so rendering, occupancy and material queries read one tree. Wet Plancks are drawn as filled water cubes, never as a mesh. This is fast and local but does not move; an active solver is deferred until a fast local solver replaces the slow SPH one.
+The new path uses a passive water volume now. One integer surface height is kept per horizontal Planck column (`SurfaceSolver`), giving wet Plancks over `[floor, surface)` with the floor read from the shared `World`. `WaterVolume` exposes the water query interface and `WetPlanckPublisher` packs wet Plancks into full water Mixels in the same fixed octree as terrain, so rendering, occupancy and material queries read one tree. Wet Plancks are drawn as filled water cubes, never as a mesh. Per-tile publishing, packing and `WaterView` geometry all run in columnar passes; column floor queries benefit from the partition's highest-occupied-Y upper bound and the reused solid-occupant predicate. This is fast and local but does not move; an active solver is deferred until a fast local solver replaces the slow SPH one.
 
 The live passive path uses these adapters through `LiveSession` and `startPassiveSandbox`. `OverlayView` far water caps read loaded `WaterVolume` columns and fall back to the shared `ElevationField` for unloaded visual samples, the same way far terrain patches do.
 
@@ -216,9 +217,9 @@ npm run build      # vite build -> web/dist
 ## 8. Known state
 
 - The shipped entry runs the live passive path on the shared core `World` and fixed 6.4 m chunks. The legacy 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
-- The live water path is passive: a 1-Planck column surface and wet Plancks in the shared World, with no active flow and no water worker. `WaterView` uses the passive `WaterVolume` interface with core tile dirty hashes and an empty `changes` map. The legacy SPH water remains only on the legacy path.
+- The live water path is passive: a 1-Planck column surface and wet Plancks in the shared World, with no active flow and no water worker. `WaterView` uses the passive `WaterVolume` interface with core tile dirty hashes and an empty `changes` map, and builds columnar top/side geometry instead of scanning the 3D wet grid. The legacy SPH water remains only on the legacy path and is not loaded by the shipped entry.
 - Far water caps outside streamed terrain use the shared `ElevationField` as a visual fallback; they are not stored in the World.
-- `RegionStreamer` builds terrain tiles synchronously on the main thread up to a per-update budget; a terrain worker is not wired yet.
+- `RegionStreamer` builds terrain tiles synchronously on the main thread up to a per-update budget. Terrain building, water publishing and column water geometry are now small enough per tile to stream without the old stalls; a terrain worker is still not wired.
 - On-device APK performance has not been verified.
-- Terrain tiles build full chunk roots and install them in bulk through `World.install`. A worker entry that runs `TerrainTileBuilder` off the main thread is not wired yet; `RegionStreamer` builds through its source synchronously up to a per-update budget.
-- `Partition.addMixel` still uses box fill (`fillChunkBox`) for direct Mixel insertion.
+- Terrain tiles build full chunk roots from column min/max heights and install them in bulk through `World.install`. `TerrainView` instance matrices are tile-local and posed at the nearest tile origin. A worker entry that runs `TerrainTileBuilder` off the main thread is not wired yet; `RegionStreamer` builds through its source synchronously up to a per-update budget.
+- `Partition.addMixel` still uses box fill (`fillChunkBox`) for direct Mixel insertion. Top column queries start from the partition's conservative highest-occupied-Y bound so they do not scan empty chunks from the top of the world.

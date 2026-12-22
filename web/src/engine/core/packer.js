@@ -176,3 +176,143 @@ export function packMixels({x: originX = 0, y: originY = 0, z: originZ = 0, w, h
   if (remaining) throw new Error('MIXEL coverage mismatch');
   return out;
 }
+
+const COLUMN_SPAN = 65; // local starts in [0, 64), ends in (start, 64]
+
+/**
+ * Fast column-wise greedy packing for 1-Planck column water and heightfields.
+ *
+ * The mask is a `w*l` array of column codes: 0 is empty, else
+ * `start * 65 + end`, where every Planck in the column from `start` up to
+ * `end` (exclusive, 0..64) is occupied. Equal columns merge greedily along X,
+ * then along Z. Every emitted prism is a full Mixel and covers every occupied
+ * column cell exactly once. Unlike `packMixels` it does not search all 3D
+ * maximal-volume prisms, so it is much faster for heightfield and water data.
+ *
+ * @param {object} domain
+ * @param {number} [domain.x=0] world PL origin X
+ * @param {number} [domain.y=0] world PL origin Y
+ * @param {number} [domain.z=0] world PL origin Z
+ * @param {number} domain.w positive integer X extent
+ * @param {number} domain.l positive integer Z extent
+ * @param {ArrayLike<number>} domain.codes column codes in x + w*z order
+ * @param {*} [domain.occupant=null] occupant shared by every emitted Mixel
+ * @returns {Mixel[]}
+ */
+export function packColumnCodes({x: originX = 0, y: originY = 0, z: originZ = 0, w, l, codes, occupant = null}) {
+  if (!Number.isInteger(originX) || !Number.isInteger(originY) || !Number.isInteger(originZ))
+    throw new TypeError('Packing domain origin must be integers');
+  if (!Number.isInteger(w) || !Number.isInteger(l) || w <= 0 || l <= 0)
+    throw new RangeError('Packing domain extents must be positive integers');
+  if (!codes || codes.length !== w * l)
+    throw new TypeError('Column code length must equal w * l');
+  const host = new Uint16Array(w * l);
+  let remaining = 0;
+  for (let n = 0; n < codes.length; n++) {
+    const code = codes[n];
+    if (!Number.isInteger(code) || code < 0 || code >= COLUMN_SPAN * COLUMN_SPAN)
+      throw new RangeError('Column code out of range');
+    host[n] = code;
+    if (code) remaining++;
+  }
+  const out = [];
+  let col = 0;
+  while (remaining) {
+    while (!host[col]) col++;
+    const code = host[col];
+    const lx = col % w, lz = (col / w) | 0;
+    let run = 1;
+    while (lx + run < w && host[col + run] === code) run++;
+    let depth = 1;
+    while (lz + depth < l) {
+      const row = (lz + depth) * w + lx;
+      let same = true;
+      for (let i = 0; i < run; i++) if (host[row + i] !== code) { same = false; break; }
+      if (!same) break;
+      depth++;
+    }
+    for (let dz = 0; dz < depth; dz++) {
+      const row = (lz + dz) * w + lx;
+      for (let i = 0; i < run; i++) host[row + i] = 0;
+    }
+    remaining -= run * depth;
+    const hi = code % COLUMN_SPAN, lo = (code - hi) / COLUMN_SPAN;
+    if (hi <= lo) throw new RangeError('Column code has an empty range');
+    out.push(new Mixel(originX + lx, originY + lo, originZ + lz, run, hi - lo, depth, occupant));
+  }
+  return out;
+}
+
+/**
+ * Pack a heightfield layer: every column is filled from the layer base up to
+ * `heights[col]` (local, 0..h). Used by terrain surface layers.
+ *
+ * Greedy voxel meshing: scan bottom-up, merge an X run of free cells at the
+ * same layer, raise the run while every column in it is solid at that height,
+ * then extend along Z while the whole X/Y slice is free. Emits disjoint full
+ * Mixels with exact coverage and far fewer prisms than per-height rectangles.
+ */
+export function packHeightfield({x: originX = 0, y: originY = 0, z: originZ = 0, w, h, l, heights, occupant = null}) {
+  if (!Number.isInteger(originX) || !Number.isInteger(originY) || !Number.isInteger(originZ))
+    throw new TypeError('Packing domain origin must be integers');
+  if (!Number.isInteger(w) || !Number.isInteger(l) || w <= 0 || l <= 0)
+    throw new RangeError('Packing domain extents must be positive integers');
+  if (!Number.isInteger(h) || h <= 0 || h > 64)
+    throw new RangeError('Heightfield layer height must be an integer in 1..64');
+  if (!heights || heights.length !== w * l)
+    throw new TypeError('Heightfield length must equal w * l');
+  const local = new Int32Array(w * l);
+  for (let n = 0; n < heights.length; n++) {
+    const value = heights[n];
+    if (!Number.isInteger(value) || value < 0 || value > h)
+      throw new RangeError('Heightfield extent out of range');
+    local[n] = value;
+  }
+  const owned = new Uint8Array(w * l * h);
+  const out = [];
+  for (let y = 0; y < h; y++) for (let z = 0; z < l; z++) for (let x = 0; x < w; x++) {
+    const idx = x + w * (z + l * y);
+    if (owned[idx] || local[x + w * z] <= y) continue;
+    let runX = 1;
+    while (x + runX < w && local[x + runX + w * z] > y && !owned[idx + runX]) runX++;
+    let runY = 1;
+    scanY: while (y + runY < h) {
+      const row = x + w * (z + l * (y + runY));
+      for (let dx = 0; dx < runX; dx++)
+        if (local[x + dx + w * z] <= y + runY || owned[row + dx]) break scanY;
+      runY++;
+    }
+    let runZ = 1;
+    scanZ: while (z + runZ < l) {
+      const zz = z + runZ;
+      for (let dy = 0; dy < runY; dy++) for (let dx = 0; dx < runX; dx++) {
+        if (local[x + dx + w * zz] <= y + dy) break scanZ;
+        if (owned[x + dx + w * (zz + l * (y + dy))]) break scanZ;
+      }
+      runZ++;
+    }
+    for (let dy = 0; dy < runY; dy++) for (let dz = 0; dz < runZ; dz++) {
+      const row = x + w * (z + dz + l * (y + dy));
+      for (let dx = 0; dx < runX; dx++) owned[row + dx] = 1;
+    }
+    out.push(new Mixel(originX + x, originY + y, originZ + z, runX, runY, runZ, occupant));
+  }
+  return out;
+}
+
+/**
+ * Pack a layer of 1-Planck columns, each occupied from `starts[col]` up to
+ * `ends[col]` (local, 0..64). Columns with start >= end are dry.
+ */
+export function packColumnRanges({x = 0, y = 0, z = 0, w, l, starts, ends, occupant = null}) {
+  if (!starts || !ends || starts.length !== w * l || ends.length !== w * l)
+    throw new TypeError('Column range arrays must equal w * l');
+  const codes = new Uint16Array(w * l);
+  for (let n = 0; n < starts.length; n++) {
+    const a = starts[n], b = ends[n];
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > 64 || b < a)
+      throw new RangeError('Column range out of bounds');
+    if (b > a) codes[n] = a * COLUMN_SPAN + b;
+  }
+  return packColumnCodes({x, y, z, w, l, codes, occupant});
+}

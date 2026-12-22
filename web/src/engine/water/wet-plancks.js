@@ -16,7 +16,7 @@
  */
 import {CHUNK, WIDTH, LIMIT, tileHash} from '../core/planck.js';
 import {Mixel} from '../core/mixel.js';
-import {packMixels} from '../core/packer.js';
+import {packColumnCodes} from '../core/packer.js';
 
 export class WetPlanckPublisher {
   /**
@@ -72,10 +72,15 @@ export class WetPlanckPublisher {
     const floors = new Int32Array(W * C);
     const tops = new Int32Array(W * C);
     let minFloor = Infinity, maxTop = -Infinity;
+    const column = typeof this.volume.column === 'function'
+      ? (x, z) => this.volume.column(x, z)
+      : (x, z) => {
+          const floor = this.volume.floor(x, z);
+          return {floor, surface: this.volume.surface(x, z)};
+        };
     for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
       const col = lx + W * lz;
-      const floor = this.volume.floor(tile.x + lx, tile.z + lz);
-      const top = this.volume.surface(tile.x + lx, tile.z + lz);
+      const {floor, surface: top} = column(tile.x + lx, tile.z + lz);
       floors[col] = floor;
       tops[col] = top;
       if (floor !== -LIMIT && top > floor) {
@@ -88,6 +93,7 @@ export class WetPlanckPublisher {
     const mixels = [];
     const firstCy = Math.floor(Math.max(-LIMIT, minFloor) / CHUNK);
     const lastCy = Math.floor((Math.min(LIMIT, maxTop) - 1) / CHUNK);
+    const codes = new Uint16Array(W * C);
     for (let cy = firstCy; cy <= lastCy; cy++) {
       const base = cy * CHUNK;
       let full = true;
@@ -101,22 +107,20 @@ export class WetPlanckPublisher {
         mixels.push(new Mixel(tile.x, base, tile.z, W, CHUNK, C, this.material));
         continue;
       }
-      const solid = new Uint8Array(W * CHUNK * C);
+      codes.fill(0);
       let count = 0;
-      for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
-        const col = lx + W * lz;
+      for (let col = 0; col < W * C; col++) {
         if (floors[col] === -LIMIT) continue;
-        const lo = Math.max(base, floors[col]);
-        const hi = Math.min(base + CHUNK, tops[col]);
-        for (let y = lo; y < hi; y++) {
-          solid[lx + W * (lz + C * (y - base))] = 1;
+        const lo = Math.max(base, floors[col]) - base;
+        const hi = Math.min(base + CHUNK, tops[col]) - base;
+        if (hi > lo) {
+          codes[col] = lo * 65 + hi;
           count++;
         }
       }
       if (!count) continue;
-      mixels.push(...packMixels({
-        x: tile.x, y: base, z: tile.z, w: W, h: CHUNK, l: C,
-        solid, occupant: this.material
+      mixels.push(...packColumnCodes({
+        x: tile.x, y: base, z: tile.z, w: W, l: C, codes, occupant: this.material
       }));
     }
     return mixels;

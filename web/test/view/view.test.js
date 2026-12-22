@@ -105,6 +105,19 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   const tile1 = {i: 1, k: 0, x: WIDTH, z: 0, mixels: [m2]};
   assert.equal(terrain.apply([{type: 'add', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 2);
+  // A non-origin tile stores tile-local instance matrices and is posed at its
+  // tile origin, so its boxes land at the Mixel world position once, not at
+  // double the offset.
+  terrain.pose(new T.Vector3(WIDTH / 10 + .5, 0, .5));
+  const batch1 = terrain.batch(tileHash(1, 0));
+  assert.ok(Math.abs(batch1.mesh.position.x - WIDTH / 10) < 1e-6);
+  assert.ok(Math.abs(batch1.mesh.position.z) < 1e-6);
+  const localMatrix = new T.Matrix4();
+  batch1.mesh.getMatrixAt(0, localMatrix);
+  const localCenter = new T.Vector3().setFromMatrixPosition(localMatrix);
+  const worldCenter = localCenter.clone().add(batch1.mesh.position);
+  assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / 10) < 1e-6, 'world X is not offset twice');
+  assert.ok(Math.abs(worldCenter.z - .1) < 1e-6, 'world Z is not offset twice');
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 1);
   assert.equal(terrain.batch(tileHash(1, 0)), null);
@@ -205,6 +218,41 @@ test('WaterView builds clean outside water cubes and attaches them to terrain ba
   assert.equal(view.buildGeometry({i: 5, k: 5, x: 5 * WIDTH, z: 5 * CHUNK,
     heights: new Int16Array(WIDTH * CHUNK)}), null, 'dry tile has no surface');
   assert.throws(() => new WaterView({}), TypeError);
+});
+
+test('WaterView columnar passive geometry merges tops, hides terrain sides and skips unloaded walls', () => {
+  const scene = fogScene();
+  const terrain = {scene, batch() { return null; }};
+  const tile = {i: 0, k: 0, x: 0, z: 0, heights: new Int16Array(WIDTH * CHUNK).fill(-2)};
+  const columnAt = (x, z) => {
+    if (x < 0 || x >= WIDTH || z < 0 || z >= CHUNK) return {floor: -LIMIT, surface: -LIMIT};
+    return x >= 64 ? {floor: -5, surface: 3} : {floor: -2, surface: 0};
+  };
+  const water = {
+    changes: new Map(), dirty: new Set(),
+    column: columnAt,
+    floor: (x, z) => columnAt(x, z).floor,
+    surface: (x, z) => columnAt(x, z).surface
+  };
+  const view = new WaterView({terrain, water});
+  const geometry = view.buildGeometry(tile);
+  assert.ok(geometry);
+  // 64 Z rows x two merged top runs (left y=0, right y=3) = 128 top quads.
+  // One west-facing step at x=64 from y=0 to y=3 for each row = 64 side quads.
+  // No faces at the loaded tile edge and no inner faces inside each level.
+  assert.equal(geometry.index.count, (128 + 64) * 6);
+  assert.equal(geometry.attributes.position.count, (128 + 64) * 4);
+  let tops = 0, steps = 0, other = 0;
+  const normal = geometry.attributes.normal;
+  for (let i = 0; i < normal.count; i++) {
+    const nx = normal.getX(i), ny = normal.getY(i), nz = normal.getZ(i);
+    if (ny === 1 && nx === 0 && nz === 0) tops++;
+    else if (nx === -1 && ny === 0 && nz === 0) steps++;
+    else other++;
+  }
+  assert.equal(tops, 128 * 4);
+  assert.equal(steps, 64 * 4);
+  assert.equal(other, 0, 'no unloaded side walls or inner faces');
 });
 
 test('OverlayView streams far terrain patches within range and builds water caps', () => {

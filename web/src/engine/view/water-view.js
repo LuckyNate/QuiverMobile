@@ -114,6 +114,9 @@ export class WaterView {
    * the water volume deviations. Returns null when the tile holds no water.
    */
   buildGeometry(tile) {
+    if (this.water && typeof this.water.surface === 'function' &&
+        (this.water.changes?.size ?? 0) === 0)
+      return this.buildColumnGeometry(tile);
     const W = WIDTH, C = CHUNK, water = this.water, heights = tile.heights;
     const gx0 = tile.x, gz0 = tile.z;
     let yLo = 0, yHi = 0;
@@ -183,6 +186,96 @@ export class WaterView {
           if (filled(nx, ny, nz) || solid(nx, ny, nz)) continue;
           addFace(lx, y, lz, dx, dy, dz, points);
         }
+      }
+    }
+    if (!tri.length) return null;
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+    geometry.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+    geometry.setIndex(tri);
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+
+  /**
+   * Fast outside geometry for the passive 1-Planck column volume. Every wet
+   * column is one interval [floor, surface); only top faces and exposed side
+   * faces are emitted, with no per-layer 3D volume scan.
+   */
+  buildColumnGeometry(tile) {
+    const W = WIDTH, C = CHUNK, water = this.water, gx0 = tile.x, gz0 = tile.z, S = 1 / PER_METER;
+    const floors = new Int32Array(W * C);
+    const tops = new Int32Array(W * C);
+    let wetColumns = 0;
+    const columnAt = typeof water.column === 'function'
+      ? (x, z) => water.column(x, z)
+      : (x, z) => ({floor: water.floor(x, z), surface: water.surface(x, z)});
+    for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
+      const col = lx + W * lz;
+      const {floor, surface} = columnAt(gx0 + lx, gz0 + lz);
+      floors[col] = floor;
+      tops[col] = surface;
+      if (floor !== -LIMIT && surface > floor) wetColumns++;
+    }
+    if (!wetColumns) return null;
+    const pos = [], nor = [], tri = [];
+    const quad = (a, b, c, d, nx, ny, nz) => {
+      const base = pos.length / 3;
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+      for (let i = 0; i < 4; i++) nor.push(nx, ny, nz);
+      tri.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    // Top plane of each column at its exclusive surface height, merged along X.
+    for (let lz = 0; lz < C; lz++) {
+      let lx = 0;
+      while (lx < W) {
+        let col = lx + W * lz;
+        const hi = tops[col];
+        if (floors[col] === -LIMIT || hi <= floors[col]) { lx++; continue; }
+        const start = lx;
+        while (lx < W) {
+          col = lx + W * lz;
+          if (floors[col] === -LIMIT || tops[col] !== hi || tops[col] <= floors[col]) break;
+          lx++;
+        }
+        quad(
+          [start * S, hi * S, (lz + 1) * S], [lx * S, hi * S, (lz + 1) * S],
+          [lx * S, hi * S, lz * S], [start * S, hi * S, lz * S], 0, 1, 0
+        );
+      }
+    }
+    // Side faces: only where the neighbouring column is not solid and not wet.
+    const sides = [
+      [1, 0, 1, 0, [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]]],
+      [-1, 0, -1, 0, [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]],
+      [0, 1, 0, 1, [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]],
+      [0, -1, 0, -1, [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]]
+    ];
+    for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < W; lx++) {
+      const col = lx + W * lz;
+      const lo = floors[col], hi = tops[col];
+      if (lo === -LIMIT || hi <= lo) continue;
+      for (const [dx, dz, nx, nz, points] of sides) {
+        const qx = lx + dx, qz = lz + dz;
+        let floorB, topB;
+        if (qx >= 0 && qx < W && qz >= 0 && qz < C) {
+          const nb = qx + W * qz;
+          floorB = floors[nb]; topB = tops[nb];
+        } else {
+          const c = columnAt(gx0 + qx, gz0 + qz);
+          floorB = c.floor; topB = c.surface;
+        }
+        // Empty columns are unloaded territory (no terrain, no stored water);
+        // the far overlay fills distant sea, so do not build a wall at the
+        // streaming edge of an ocean tile.
+        if (floorB === -LIMIT) continue;
+        let a, b;
+        if (topB > floorB) { a = Math.max(lo, topB); b = hi; }
+        else { a = Math.max(lo, floorB); b = hi; }
+        if (b <= a) continue;
+        const span = b - a;
+        const p = points.map(([px, py, pz]) => [(lx + px) * S, (a + py * span) * S, (lz + pz) * S]);
+        quad(p[0], p[1], p[2], p[3], nx, 0, nz);
       }
     }
     if (!tri.length) return null;

@@ -132,7 +132,16 @@ export class TerrainView {
     if (!mixels.length) return null;
     const mesh = new T.InstancedMesh(this.unit, this.material, mixels.length);
     const m = new T.Matrix4();
-    for (let i = 0; i < mixels.length; i++) mesh.setMatrixAt(i, mixelMatrix(mixels[i], m));
+    const ox = tile.x / PER_METER, oz = tile.z / PER_METER;
+    const local = new T.Vector3();
+    for (let i = 0; i < mixels.length; i++) {
+      // Instances are stored relative to the tile origin; mesh.position poses
+      // the whole tile at its nearest periodic copy around the camera.
+      mixelMatrix(mixels[i], m);
+      local.setFromMatrixPosition(m);
+      m.setPosition(local.x - ox, local.y, local.z - oz);
+      mesh.setMatrixAt(i, m);
+    }
     mesh.instanceMatrix.needsUpdate = true;
     this.scene.add(mesh);
     const batch = {tile, mesh};

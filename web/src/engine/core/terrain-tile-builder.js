@@ -26,12 +26,40 @@
  */
 import {CHUNK, WIDTH, SIDE, PERIOD, LIMIT, wrap} from './planck.js';
 import {Mixel} from './mixel.js';
-import {buildChunk} from './octree.js';
-import {packMixels} from './packer.js';
+import {packHeightfield} from './packer.js';
 import {ElevationField} from './elevation-field.js';
 
 const TILE_X = PERIOD / WIDTH;
 const TILE_Z = SIDE;
+
+// Build one fixed chunk octree root for a heightfield without visiting every
+// empty/solid Planck: a node is full or empty from the min/max column height
+// over its XZ footprint, and splits only where the surface crosses it.
+function buildHeightRoot(local, xOffset) {
+  const visit = (lx, y0, lz, size) => {
+    let min = CHUNK, max = 0;
+    for (let dz = 0; dz < size; dz++) {
+      const row = lz + dz;
+      for (let dx = 0; dx < size; dx++) {
+        const h = local[xOffset + lx + dx + WIDTH * row];
+        if (h < min) min = h;
+        if (h > max) max = h;
+      }
+    }
+    if (y0 >= max) return false;
+    if (y0 + size <= min) return true;
+    const half = size >> 1;
+    const children = new Array(8);
+    for (let i = 0; i < 8; i++)
+      children[i] = visit(
+        lx + (i & 1) * half, y0 + ((i >> 1) & 1) * half, lz + ((i >> 2) & 1) * half, half
+      );
+    return children[0] === children[1] && children[1] === children[2] && children[2] === children[3] &&
+      children[3] === children[4] && children[4] === children[5] && children[5] === children[6] &&
+      children[6] === children[7] && typeof children[0] === 'boolean' ? children[0] : children;
+  };
+  return visit(0, 0, 0, CHUNK);
+}
 
 export class TerrainTileBuilder {
   /**
@@ -83,25 +111,20 @@ export class TerrainTileBuilder {
         roots = [true, true];
         layerMixels = [new Mixel(x, base, z, WIDTH, CHUNK, CHUNK, this.material)];
       } else {
-        // The surface crosses this layer: dense local mask, greedy packing and
-        // one pure octree root per fixed chunk.
-        const solid = new Uint8Array(WIDTH * CHUNK * CHUNK);
+        // The surface crosses this layer: column extents feed both octree
+        // roots and fast columnar packing directly, with no dense 3D mask.
+        const local = new Int32Array(WIDTH * CHUNK);
         let count = 0;
-        for (let lz = 0; lz < CHUNK; lz++) for (let lx = 0; lx < WIDTH; lx++) {
-          const col = lx + WIDTH * lz;
+        for (let col = 0; col < local.length; col++) {
           const n = Math.max(0, Math.min(CHUNK, heights[col] - base));
-          for (let ly = 0; ly < n; ly++) {
-            solid[col + WIDTH * CHUNK * ly] = 1;
-            count++;
-          }
+          local[col] = n;
+          count += n;
         }
         if (!count) continue;
-        layerMixels = packMixels({
-          x, y: base, z, w: WIDTH, h: CHUNK, l: CHUNK, solid, occupant: this.material
+        layerMixels = packHeightfield({
+          x, y: base, z, w: WIDTH, h: CHUNK, l: CHUNK, heights: local, occupant: this.material
         });
-        const root0 = buildChunk((lx, ly, lz) => solid[lx + WIDTH * (lz + CHUNK * ly)] !== 0);
-        const root1 = buildChunk((lx, ly, lz) => solid[lx + CHUNK + WIDTH * (lz + CHUNK * ly)] !== 0);
-        roots = [root0, root1];
+        roots = [buildHeightRoot(local, 0), buildHeightRoot(local, CHUNK)];
       }
       layers.push({cy, base, roots, mixels: layerMixels});
       for (const mixel of layerMixels) mixels.push(mixel);
