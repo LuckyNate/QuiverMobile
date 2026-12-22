@@ -15,9 +15,10 @@
  * visibility or level of detail. Simulations write occupancy through the same
  * partition; addresses never move.
  *
- * The working sandbox still runs on its legacy path (engine/space/). World is
- * the core for the new path and is not wired to the live view until the
- * terrain adapter has parity. Parity tests live in test/core/world-parity.test.js.
+ * World is the shared core of the live passive sandbox path. The legacy
+ * sandbox (engine/space/, engine/render/) stays in place until the new path
+ * has full parity and is retired. Parity tests live in
+ * test/core/world-parity.test.js and test/game/live-parity.test.js.
  */
 import {Partition} from './octree.js';
 import {createMaterialRegistry} from './material.js';

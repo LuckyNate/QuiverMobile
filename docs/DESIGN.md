@@ -135,7 +135,13 @@ Files in `web/src/engine/water/`:
 - `settings.js` — `WaterSettings`: frozen sea level and wet threshold for the passive water volume.
 - `surface-solver.js` — `SurfaceSolver`: passive 1-Planck column water surface. Each horizontal Planck column has one integer surface height: the column floor comes from `World.topSolidAt` and the column is wet over `[floor, surface)`, with `surface = seaLevel` where the terrain floor is below sea level. Empty columns stay dry (`floor = -LIMIT`). No particles, worker or GPU solver.
 - `water-volume.js` — `WaterVolume`: passive water query interface for the view and inspector (`occupied`, `amount`, `floor`, `surface`, `changes`, `dirty`). `changes` is an empty `Map` for now; `dirty` holds core tile hashes.
-- `wet-plancks.js` — `WetPlanckPublisher`: publishes one fixed tile's wet Plancks into the shared `World` as greedy full Mixels with the shared water material, removes them when the tile retires, follows streamer adds/removes, and marks the core tile hash in `volume.dirty`. It never exceeds solid terrain and never overlaps it.
+- `wet-plancks.js` — `WetPlanckPublisher`: publishes one fixed tile's wet Plancks into the shared `World` as greedy full Mixels with the shared water material, removes them when the tile retires, follows streamer adds/removes, and marks the core tile hash and its four edge neighbours in `volume.dirty` so neighbouring water faces rebuild cleanly. It never exceeds solid terrain and never overlaps it.
+
+Files in `web/src/game/` for the live passive path:
+
+- `live-session.js` — `LiveSession`: headless state for the live shell. Owns the shared `World`, `TerrainSource`, `RegionStreamer`, `WaterVolume`, `WetPlanckPublisher` and `Player`; streams terrain and passive water around a position, queues changes for the views, and answers the visual far-water query for unloaded columns from the shared `ElevationField`. No DOM code.
+- `passive-sandbox.js` — `startPassiveSandbox`: the shipped live shell. Connects `Hud`, `Controls`, `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector` and `Player` to one `LiveSession`. There is no SPH worker or GPU pass on this path.
+- `sandbox.js` — legacy shell kept in place for parity comparison until it is retired.
 
 Core tests in `web/test/core/` cover Planck addressing, Mixel bounds, the unit-Planck chunk octree, the hashed partition, greedy packing, the material registry and `World`. Parity tests check the built-in `earth`/`water` palette values against the working sandbox and check `World` occupancy against a working legacy terrain tile at sampled Plancks.
 
@@ -153,7 +159,9 @@ Simulations keep their own ideal state and write the occupancy of the world:
 
 The new path uses a passive water volume now. One integer surface height is kept per horizontal Planck column (`SurfaceSolver`), giving wet Plancks over `[floor, surface)` with the floor read from the shared `World`. `WaterVolume` exposes the water query interface and `WetPlanckPublisher` packs wet Plancks into full water Mixels in the same fixed octree as terrain, so rendering, occupancy and material queries read one tree. Wet Plancks are drawn as filled water cubes, never as a mesh. This is fast and local but does not move; an active solver is deferred until a fast local solver replaces the slow SPH one.
 
-The shipped legacy sandbox still uses the Sebastian Lague SPH solver ported to JavaScript and WebGL2, running in a worker. An implicit ocean fills columns below sea level; only deviations around the player are particles. Each 1/60 s substep updates particle density and pressure, wakes near-surface particles, and publishes wet Plancks as water occupancy. That solver is kept on the legacy path because it is better than no water, but its tests do not fully pass yet; do not rewrite it during restructuring.
+The live passive path uses these adapters through `LiveSession` and `startPassiveSandbox`. `OverlayView` far water caps read loaded `WaterVolume` columns and fall back to the shared `ElevationField` for unloaded visual samples, the same way far terrain patches do.
+
+The legacy sandbox still uses the Sebastian Lague SPH solver ported to JavaScript and WebGL2, running in a worker. An implicit ocean fills columns below sea level; only deviations around the player are particles. Each 1/60 s substep updates particle density and pressure, wakes near-surface particles, and publishes wet Plancks as water occupancy. That solver stays in place on the legacy path until parity is confirmed and the legacy path is retired; do not rewrite it.
 
 ## 5. Collision and materials
 
@@ -164,28 +172,33 @@ The shipped legacy sandbox still uses the Sebastian Lague SPH solver ported to J
 
 ## 6. Working code and migration
 
-The shipped sandbox still runs on the legacy 4 m chunk path:
+The shipped sandbox now runs on the new core path:
 
-- `web/src/main.js` starts `web/src/game/sandbox.js`.
-- `web/src/engine/space/sandbox.js`, `space/mixel.js`, `space/sandbox-worker.js` generate periodic terrain, pack legacy Mixels and stream tiles through workers. `space/sandbox.js` also holds the `Water` bridge.
+- `web/src/main.js` starts `web/src/game/passive-sandbox.js`.
+- `web/src/game/passive-sandbox.js` connects the new view and play classes to `web/src/game/live-session.js`.
+- `web/src/engine/core/`, `web/src/engine/water/`, `web/src/engine/view/` and `web/src/engine/play/` hold the shared `World`, terrain streaming, passive water, views and play classes.
+
+The legacy 4 m chunk path stays in place for parity comparison until it is retired:
+
+- `web/src/game/sandbox.js` is the legacy shell for tile streaming, player movement on terrain columns, controls, HUD and the tap inspector.
+- `web/src/engine/space/sandbox.js`, `space/mixel.js`, `space/sandbox-worker.js` generate periodic terrain, pack legacy Mixels and stream tiles through workers. `space/sandbox.js` also holds the legacy `Water` bridge.
 - `web/src/engine/space/water-fluid.js`, `water-gpu.js`, `water-worker.js` hold the SPH solver and its WebGL2 passes.
-- `web/src/engine/render/sandbox-view.js` draws terrain, water, sky and overlays.
-- `web/src/game/sandbox.js` runs tile streaming, player movement on terrain columns, controls, HUD and the tap inspector.
+- `web/src/engine/render/sandbox-view.js` draws legacy terrain, water, sky and overlays.
 
 These working modules are documented with comments at the top of each file. Old docs were deleted so comments and this design are the only description.
 
 Migration is bottom-up. New code goes into `web/src/engine/core/` and later adapters, with parity tests against the working path. Old working files are not deleted until their adapter works. Old game modules outside the sandbox path (`world/`, `avatar/`, `creature/`, `flora/`, `physics/`, and similar) stay untouched and are not loaded.
 
-The working sandbox stays on its legacy path until an adapter has parity. `World`, `Material`, the terrain classes, the view classes, the play classes and the water adapters are not wired into the live view yet.
+The new path is wired into the live sandbox. The legacy path files are kept unchanged in place until the new path has full parity and is retired.
 
 Extraction order:
 
 1. `World` (owns the `Partition`) and `Material` registry — done in the core; parity tests in `web/test/core/world-parity.test.js`.
-2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — done in the core; builds full chunk roots and installs them in bulk; parity tests in `web/test/core/terrain-parity.test.js`; not wired to the live view.
-3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector` — done in `web/src/engine/view/`; `TerrainView` and `Inspector` read the shared World, `WaterView` reads the water volume interface; parity tests in `web/test/view/view-parity.test.js`; not wired to the live view.
-4. Player, controls and HUD — done in `web/src/engine/play/` (`Player`, `Controls`, `Hud`); `Player` reads ground solidity from the shared World; parity tests in `web/test/play/play-parity.test.js`; not wired to the live view.
-5. Water adapters: `WaterSettings`, `SurfaceSolver` (passive 1-Planck columns), `WaterVolume` and `WetPlanckPublisher` — done in `web/src/engine/water/`; unit tests in `web/test/water/water-adapters.test.js` and parity tests in `web/test/water/water-adapters-parity.test.js`; not wired to the live view. An active solver wrapper is deferred until a fast local solver replaces the slow SPH solver.
-6. Wire the new path and remove the legacy path once parity holds.
+2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — done in the core; builds full chunk roots and installs them in bulk; parity tests in `web/test/core/terrain-parity.test.js`; wired into the live passive path.
+3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector` — done in `web/src/engine/view/`; `TerrainView` and `Inspector` read the shared World, `WaterView` reads the water volume interface; parity tests in `web/test/view/view-parity.test.js`; wired into the live passive path.
+4. Player, controls and HUD — done in `web/src/engine/play/` (`Player`, `Controls`, `Hud`); `Player` reads ground solidity from the shared World; parity tests in `web/test/play/play-parity.test.js`; wired into the live passive path.
+5. Water adapters: `WaterSettings`, `SurfaceSolver` (passive 1-Planck columns), `WaterVolume` and `WetPlanckPublisher` — done in `web/src/engine/water/`; unit tests in `web/test/water/water-adapters.test.js` and parity tests in `web/test/water/water-adapters-parity.test.js`; wired into the live passive path. An active solver wrapper is deferred until a fast local solver replaces the slow SPH solver.
+6. Live wiring and retirement: wire the new passive path into the sandbox — done in `web/src/game/live-session.js` and `web/src/game/passive-sandbox.js`, with parity tests in `web/test/game/live-parity.test.js`. The legacy path stays in place until full parity is confirmed; then remove it.
 
 ## 7. Build, test and release
 
@@ -202,10 +215,10 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- Core octree/packer, `World`, the `Material` registry, the terrain classes, the view classes and the play classes are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
-- `Player` finds ground from the shared World columns, so it needs streamed terrain installed around the player. `Controls` and `Hud` are built but the live shell still uses the legacy ones.
-- `WaterView`, `WaterVolume` and `WetPlanckPublisher` are not connected to the live view. The passive `WaterVolume` satisfies the water interface with core tile dirty hashes and an empty `changes` map; the legacy `Water` bridge still uses the legacy tile grid on the live path.
-- The new water path is passive: a 1-Planck column surface and wet Plancks in the shared World, with no active flow. The legacy SPH water works better than no water, but its tests do not fully pass.
+- The shipped entry runs the live passive path on the shared core `World` and fixed 6.4 m chunks. The legacy 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
+- The live water path is passive: a 1-Planck column surface and wet Plancks in the shared World, with no active flow and no water worker. `WaterView` uses the passive `WaterVolume` interface with core tile dirty hashes and an empty `changes` map. The legacy SPH water remains only on the legacy path.
+- Far water caps outside streamed terrain use the shared `ElevationField` as a visual fallback; they are not stored in the World.
+- `RegionStreamer` builds terrain tiles synchronously on the main thread up to a per-update budget; a terrain worker is not wired yet.
 - On-device APK performance has not been verified.
 - Terrain tiles build full chunk roots and install them in bulk through `World.install`. A worker entry that runs `TerrainTileBuilder` off the main thread is not wired yet; `RegionStreamer` builds through its source synchronously up to a per-update budget.
 - `Partition.addMixel` still uses box fill (`fillChunkBox`) for direct Mixel insertion.

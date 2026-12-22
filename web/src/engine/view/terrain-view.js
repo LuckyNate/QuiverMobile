@@ -98,7 +98,7 @@ export class TerrainView {
     diffuseColor.rgb=face>.5?ground(wp.y)*tint:mix(soil,ground(wp.y),.24);
     if(showVolume>.5)diffuseColor.rgb=mix(vec3(.048,.37,.59),vec3(.97,.42,.09),log2(volume+1.)/17.);
     if(showGrid>.5&&face>.5){
-      vec2 d=abs(fract(wp.xz/${CHUNK_M}.+.5)-.5)*${CHUNK_M}.;
+      vec2 d=abs(fract(wp.xz/${CHUNK_M}+.5)-.5)*${CHUNK_M};
       float g=1.-smoothstep(.012,.036,min(d.x,d.y));
       vec2 seam=abs(fract(wp.xz/${SIZE}.+.5)-.5)*${SIZE}.;
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.80,1.,.94),g*.84);

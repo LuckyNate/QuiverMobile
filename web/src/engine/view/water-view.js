@@ -17,9 +17,8 @@
  *
  * `changes` keys use the canonical water address
  * `wrap(x, PERIOD) + PERIOD * (wrap(z, PERIOD) + PERIOD * (y + LIMIT))`,
- * the same address the working Water bridge uses. The water adapter
- * (extraction step 5) will supply this interface from the shared World; until
- * then the working bridge can be wrapped to it.
+ * the same address the working Water bridge uses. The passive `WaterVolume`
+ * adapter supplies this interface from the shared World on the live path.
  *
  * Surfaces attach to the TerrainView batch mesh of the same tile, so they
  * share the nearest periodic tile placement. Calling `refresh` rebuilds the

@@ -40,6 +40,19 @@ export class WetPlanckPublisher {
     this.published = new Map();
   }
 
+  /**
+   * Mark a tile and its four edge neighbours dirty: changing one tile's wet
+   * set changes the outside faces of the water tiles beside it.
+   */
+  markTileDirty(i, k) {
+    const dirty = this.volume.dirty;
+    dirty.add(tileHash(i, k));
+    dirty.add(tileHash(i - 1, k));
+    dirty.add(tileHash(i + 1, k));
+    dirty.add(tileHash(i, k - 1));
+    dirty.add(tileHash(i, k + 1));
+  }
+
   /** Number of published water Mixels across all tiles. */
   get mixelCount() {
     let n = 0;
@@ -117,7 +130,7 @@ export class WetPlanckPublisher {
     const mixels = this.buildTile(tile);
     if (mixels.length) this.world.addMixels(mixels);
     this.published.set(id, {tile, mixels});
-    this.volume.dirty.add(id);
+    this.markTileDirty(tile.i, tile.k);
     return mixels;
   }
 
@@ -128,7 +141,7 @@ export class WetPlanckPublisher {
     if (!record) return false;
     if (record.mixels.length) this.world.removeMixels(record.mixels);
     this.published.delete(id);
-    this.volume.dirty.add(id);
+    this.markTileDirty(record.tile.i, record.tile.k);
     return true;
   }
 

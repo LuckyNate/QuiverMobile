@@ -183,6 +183,8 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
     assert.equal(m.y >= -20 && m.maxY <= 0, true);
   }
   assert.equal(volume.dirty.has(tileHash(0, 0)), true);
+  for (const [di, dk] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
+    assert.equal(volume.dirty.has(tileHash(di, dk)), true, `neighbour ${di},${dk} dirty`);
 
   // Every cell in tile (0, 0) matches floor -> water -> air, and terrain is unchanged.
   for (let z = 0; z < CHUNK; z++) for (let x = 0; x < WIDTH; x++) {
@@ -230,6 +232,8 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
   assert.equal(publisher.mixelCount, 0);
   assert.equal(publisher.published.size, 0);
   assert.equal(volume.dirty.has(tileHash(0, 0)), true);
+  for (const [di, dk] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
+    assert.equal(volume.dirty.has(tileHash(di, dk)), true, `removed neighbour ${di},${dk} dirty`);
   assert.equal(world.materialAt(10, -5, 10), null);
   assert.equal(world.materialAt(10, -11, 10), earth);
   assert.equal(world.topSolidAt(10, 10), -11);
