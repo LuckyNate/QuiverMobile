@@ -78,7 +78,7 @@
  * greedy packer (`packer.js`).
  */
 import {
-  Planck, CHUNK, SIDE, LIMIT, wrap, localCoord
+  Planck, CHUNK, SIDE, PERIOD, LIMIT, wrap, localCoord
 } from './planck.js';
 
 const CHUNK_CELLS = CHUNK ** 3;
@@ -309,6 +309,47 @@ export class Partition {
       const limit = cy === firstCy ? start - cy * CHUNK : CHUNK - 1;
       const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limit);
       if (found >= 0) return cy * CHUNK + found;
+    }
+    return null;
+  }
+
+  /**
+   * Highest solid occupied Planck Y in a horizontal column at or below
+   * `fromY`, or null when no solid matter is there. `isSolid(occupant)`
+   * filters Mixels; the default treats an occupant as solid unless its
+   * `solid` field is false (so water is skipped). X and Z wrap.
+   */
+  topSolidAt(x, z, fromY = LIMIT - 1, isSolid = occupant => occupant?.solid !== false) {
+    if (!Number.isInteger(x) || !Number.isInteger(z))
+      throw new TypeError('Planck column address must be integers');
+    if (!Number.isFinite(fromY))
+      throw new TypeError('topSolidAt fromY must be a finite number');
+    const start = Math.min(LIMIT - 1, Math.floor(fromY));
+    if (start < -LIMIT) return null;
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const lx = localCoord(x), lz = localCoord(z);
+    const qx = wrap(x), qz = wrap(z);
+    const firstCy = Math.floor(start / CHUNK);
+    for (let cy = firstCy; cy >= -SIDE / 2; cy--) {
+      const entry = this.chunks.get(chunkKey(cx, cy, cz));
+      if (!entry || entry.root === false) continue;
+      const limit = cy === firstCy ? start - cy * CHUNK : CHUNK - 1;
+      if (entry.mixels.size === 0) {
+        if (entry.root === true) return cy * CHUNK + limit;
+        const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limit);
+        if (found >= 0) return cy * CHUNK + found;
+        continue;
+      }
+      const oy = cy * CHUNK;
+      let top = -1;
+      for (const mixel of entry.mixels) {
+        if (!isSolid(mixel.occupant)) continue;
+        if (wrap(qx - mixel.x, PERIOD) >= mixel.w || wrap(qz - mixel.z, PERIOD) >= mixel.l) continue;
+        const upper = Math.min(limit, mixel.maxY - 1 - oy);
+        const lower = Math.max(0, mixel.y - oy);
+        if (upper >= lower && upper > top) top = upper;
+      }
+      if (top >= 0) return oy + top;
     }
     return null;
   }

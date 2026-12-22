@@ -59,6 +59,24 @@ export class World {
    */
   topOccupiedAt(x, z, fromY) { return this.partition.topOccupiedAt(x, z, fromY); }
 
+  /**
+   * Highest solid Planck Y in a horizontal column at or below `fromY`, or
+   * null. Resolves occupants through the shared MaterialRegistry and skips
+   * non-solid matter such as water, so ground contact reads solid terrain
+   * while water occupies the same tree.
+   */
+  topSolidAt(x, z, fromY) {
+    return this.partition.topSolidAt(x, z, fromY, occupant => {
+      if (occupant == null) return true;
+      if (typeof occupant === 'string') return this.materials.get(occupant)?.solid !== false;
+      if (typeof occupant.id === 'string') {
+        const material = this.materials.get(occupant.id);
+        if (material) return material.solid;
+      }
+      return occupant.solid !== false;
+    });
+  }
+
   /** Mixel record that owns this occupied Planck, or null. */
   mixelAt(x, y, z) { return this.partition.mixelAt(x, y, z); }
 

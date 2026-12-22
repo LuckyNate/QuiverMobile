@@ -122,7 +122,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   assert.ok(walker.x > 1 && walker.x < 1.4, `wall stops the walker at x=${walker.x}`);
 
   // Walking across the seam wraps X and reports it; the water body follows.
-  const flat = {occupiedAt: () => true, topOccupiedAt: () => 9};
+  const flat = {occupiedAt: () => true, topOccupiedAt: () => 9, topSolidAt: () => 9};
   const seam = new Player({world: flat});
   seam.x = 1023.9; seam.z = 1; seam.yaw = 0; seam.pitch = 0;
   seam.flying = false; seam.grounded = true;

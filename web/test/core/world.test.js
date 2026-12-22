@@ -89,6 +89,22 @@ test('World.topOccupiedAt answers column solidity from the shared partition', ()
   assert.equal(world.topOccupiedAt(0, 1), null);
 });
 
+test('World.topSolidAt resolves the registry and ignores non-solid water', () => {
+  const world = new World();
+  const earth = world.materials.get('earth');
+  const water = world.materials.get('water');
+  world.addMixel(new Mixel(0, -5, 0, 2, 5, 2, earth));
+  world.addMixel(new Mixel(0, 0, 0, 2, 3, 2, water));
+  assert.equal(world.topOccupiedAt(0, 0), 2);
+  assert.equal(world.topSolidAt(0, 0), -1, 'ground is below the water column');
+  assert.equal(world.topSolidAt(1, 1, -2), -2);
+
+  world.addMixel(new Mixel(5, -5, 0, 1, 3, 1, 'water'));
+  assert.equal(world.topOccupiedAt(5, 0), -3);
+  assert.equal(world.topSolidAt(5, 0), null, 'a string id resolves through the registry');
+  assert.equal(world.topSolidAt(6, 0), null);
+});
+
 test('World stores every full Mixel, including hidden matter, and never skips records', () => {
   const world = new World();
   const water = world.materials.get('water');

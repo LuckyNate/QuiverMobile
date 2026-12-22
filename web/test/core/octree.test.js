@@ -305,6 +305,27 @@ test('Partition.topOccupiedAt finds the highest full Planck in a column across c
   assert.throws(() => partition.topOccupiedAt(0, 0, NaN), TypeError);
 });
 
+test('Partition.topSolidAt skips non-solid water and finds terrain below it', () => {
+  const partition = new Partition();
+  const earth = {kind: 'earth', solid: true};
+  const water = {kind: 'water', solid: false};
+  partition.addMixels([
+    new Mixel(5, -10, 7, 1, 10, 1, earth),
+    new Mixel(5, 0, 7, 1, 5, 1, water),
+    new Mixel(PERIOD - 1, -4, 0, 1, 4, 1, earth),
+    new Mixel(PERIOD - 1, 0, 0, 1, 2, 1, water)
+  ]);
+  assert.equal(partition.topOccupiedAt(5, 7), 4, 'occupancy still sees the water top');
+  assert.equal(partition.topSolidAt(5, 7), -1, 'solidity skips water down to terrain');
+  assert.equal(partition.topSolidAt(5, 7, 4), -1);
+  assert.equal(partition.topSolidAt(5, 7, -2), -2, 'fromY limits the solid query');
+  assert.equal(partition.topSolidAt(6, 7), null);
+  assert.equal(partition.topSolidAt(-1, 0), -1, 'wraps X through the period');
+  assert.equal(partition.topSolidAt(5, 7, undefined, o => o.kind === 'water'), 4, 'custom filter');
+  assert.throws(() => partition.topSolidAt(0.5, 0), TypeError);
+  assert.throws(() => partition.topSolidAt(0, 0, NaN), TypeError);
+});
+
 test('packed Mixels install into the partition and match occupancy at every Planck', () => {
   const domain = {x: 62, y: 0, z: 9, w: 10, h: 6, l: 8};
   const mask = new Uint8Array(domain.w * domain.h * domain.l);

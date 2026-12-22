@@ -4,10 +4,11 @@
  * The player is a point with an eye height, a small swept footprint radius and
  * a vertical velocity. It keeps no terrain copy and no collider copy: the
  * ground under the footprint is found by asking the shared fixed octree for
- * the highest occupied Planck in each sampled column (`world.topOccupiedAt`),
- * so physical solidity reads the same tree as rendering and material
- * collision. Walking, jumping, flying and the axis-separated wall check keep
- * the working sandbox behaviour and constants:
+ * the highest solid Planck in each sampled column (`world.topSolidAt`), so
+ * non-solid water in the same tree is never treated as ground and physical
+ * solidity reads the same tree as rendering and material collision. Walking,
+ * jumping, flying and the axis-separated wall check keep the working sandbox
+ * behaviour and constants:
  *
  *   eye 1.65 m, head room 0.15 m, footprint radius 0.25 m
  *   walk 6 m/s, fly 14 m/s, gravity 9.81 m/s^2, jump 5.2 m/s
@@ -40,7 +41,7 @@ export class Player {
    * @param {object} options.world World that answers column solidity
    */
   constructor({world} = {}) {
-    if (!world || typeof world.occupiedAt !== 'function' || typeof world.topOccupiedAt !== 'function')
+    if (!world || typeof world.occupiedAt !== 'function' || typeof world.topSolidAt !== 'function')
       throw new TypeError('Player needs a World with solidity queries');
     this.world = world;
     this.x = 0;
@@ -70,12 +71,12 @@ export class Player {
 
   /**
    * Surface height in Plancks at one horizontal Planck column: the top of the
-   * highest occupied Planck read from the shared World, or -LIMIT when the
-   * column holds no matter. The legacy terrain height equals this for terrain
-   * stored as full Mixels.
+   * highest solid Planck read from the shared World, or -LIMIT when the
+   * column holds no solid matter. The legacy terrain height equals this for
+   * terrain stored as full Mixels, and water above it is skipped.
    */
   column(x, z) {
-    const top = this.world.topOccupiedAt(x, z);
+    const top = this.world.topSolidAt(x, z);
     return top === null ? -LIMIT : top + 1;
   }
 
