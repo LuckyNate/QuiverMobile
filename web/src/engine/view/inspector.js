@@ -2,9 +2,10 @@
  * Inspector — tap query against the shared World.
  *
  * Walks the ray with the shared World's flattened hierarchical traversal
- * (`world.raycast`) and checks the water volume first, like the working
- * sandbox tap inspector. Hits resolve from the shared World and water volume,
- * not from a view batch copy:
+ * (`world.raycast`) and checks the water volume first with its column ray
+ * traversal (`water.raycast`) when available; simple water predicates without
+ * column data keep the sampled fallback. Hits resolve from the shared World
+ * and water volume, not from a view batch copy:
  *
  *   water hit   the water volume is wet at the Planck
  *   Mixel hit   the Planck is occupied in the World; the owning Mixel record
@@ -16,6 +17,9 @@
  */
 import {PERIOD, PER_METER, wrap} from '../core/planck.js';
 
+/** Distance past the world hit in Plancks where water still wins a tie. */
+const WATER_TIE = 1e-5;
+
 export class Inspector {
   /**
    * @param {object} options
@@ -23,7 +27,7 @@ export class Inspector {
    * @param {object} options.camera camera used to unproject screen points
    * @param {object} [options.water] water volume for water hits
    * @param {number} [options.start=0.04] ray start distance in metres
-   * @param {number} [options.step=0.035] ray step in metres
+   * @param {number} [options.step=0.035] fallback water step in metres for simple predicates
    * @param {number} [options.reach=24] ray reach in metres
    */
   constructor({world, camera, water = null, start = 0.04, step = 0.035, reach = 24} = {}) {
@@ -57,24 +61,35 @@ export class Inspector {
    */
   pick(ndcX, ndcY, origin) {
     const dir = this.direction(ndcX, ndcY);
-    const hit = this.world.raycast(
-      {x: origin.x * PER_METER, y: origin.y * PER_METER, z: origin.z * PER_METER},
-      dir,
-      {start: this.start * PER_METER, reach: this.reach * PER_METER}
-    );
-    // Water is a column volume, not only Mixels in the World: sample it first
-    // and do not look past the world hit by more than one sample.
+    const originPL = {x: origin.x * PER_METER, y: origin.y * PER_METER, z: origin.z * PER_METER};
+    const start = this.start * PER_METER, reach = this.reach * PER_METER;
+    const hit = this.world.raycast(originPL, dir, {start, reach});
+    const waterMaterial = this.world.materials?.get?.('water') ?? null;
     if (this.water) {
-      const limit = hit ? Math.min(this.reach, hit.distance / PER_METER + this.step) : this.reach;
-      for (let d = this.start; d < limit; d += this.step) {
-        const a = wrap(Math.floor((origin.x + dir.x * d) * PER_METER), PERIOD);
-        const b = Math.floor((origin.y + dir.y * d) * PER_METER);
-        const c = wrap(Math.floor((origin.z + dir.z * d) * PER_METER), PERIOD);
-        if (this.water.occupied(a, b, c)) {
+      if (typeof this.water.raycast === 'function') {
+        // Column walk in Plancks; stop just past the world hit so water wins
+        // a tie at the same Planck.
+        const limit = hit ? Math.min(reach, hit.distance + WATER_TIE) : reach;
+        const waterHit = this.water.raycast(originPL, dir, {start, reach: limit});
+        if (waterHit) {
           return {
-            type: 'water', x: a, y: b, z: c, amount: this.water.amount(a, b, c),
-            material: this.world.materials?.get?.('water') ?? null
+            type: 'water', x: waterHit.x, y: waterHit.y, z: waterHit.z,
+            amount: waterHit.amount, material: waterMaterial
           };
+        }
+      } else {
+        // Simple water predicates without column data keep the sampled walk.
+        const limit = hit ? Math.min(this.reach, hit.distance / PER_METER + this.step) : this.reach;
+        for (let d = this.start; d < limit; d += this.step) {
+          const a = wrap(Math.floor((origin.x + dir.x * d) * PER_METER), PERIOD);
+          const b = Math.floor((origin.y + dir.y * d) * PER_METER);
+          const c = wrap(Math.floor((origin.z + dir.z * d) * PER_METER), PERIOD);
+          if (this.water.occupied(a, b, c)) {
+            return {
+              type: 'water', x: a, y: b, z: c, amount: this.water.amount(a, b, c),
+              material: waterMaterial
+            };
+          }
         }
       }
     }

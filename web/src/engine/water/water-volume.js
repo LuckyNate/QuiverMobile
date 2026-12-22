@@ -7,6 +7,8 @@
  *   amount(x, y, z)     1 for a wet Planck, 0 for a dry Planck
  *   floor(x, z)         terrain floor height in Plancks for a column
  *   surface(x, z)       exclusive water surface height in Plancks
+ *   raycast(origin, d)  first wet Planck along a ray, walked by horizontal
+ *                       column (Planck space, distances in Plancks)
  *   changes             Map of canonical address -> amount deviations
  *   dirty               Set of core tile hashes whose wet set changed
  *
@@ -22,6 +24,7 @@
 import {LIMIT, PERIOD, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
 import {WaterSettings} from './settings.js';
 import {SurfaceSolver} from './surface-solver.js';
+import {traceWaterColumns} from './water-ray.js';
 
 /** Canonical wet-Planck key used by the water view interface. */
 export const waterAddress = (x, y, z) =>
@@ -76,6 +79,20 @@ export class WaterVolume {
   column(x, z) {
     const floor = this.floor(x, z);
     return {floor, surface: this.surface(x, z, floor)};
+  }
+
+  /**
+   * First wet Planck along a straight ray in Planck space. The ray walks the
+   * 1-Planck horizontal columns with a DDA and intersects each column's wet
+   * height range directly, so it does not sample every step in metres.
+   *
+   * @param {{x:number,y:number,z:number}} origin ray origin in Plancks
+   * @param {{x:number,y:number,z:number}} direction ray direction in Plancks
+   * @param {{start?:number,reach?:number}} [options] distances in Plancks
+   * @returns {null|{x:number,y:number,z:number,distance:number,amount:number}}
+   */
+  raycast(origin, direction, options) {
+    return traceWaterColumns(this, origin, direction, options);
   }
 
   /** Implicit ocean wetness at one Planck, in [0, 1]. */
