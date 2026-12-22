@@ -1,18 +1,27 @@
 /**
  * TerrainStreamer — keeps the 3 x 3 court of full-resolution 4 m terrain
- * chunks loaded in the one shared World.
+ * chunks loaded in the one shared World, and prefetches the ring around it.
  *
  * Each update asks `chunkCells` for the 9 wanted chunks around the chunk that
- * holds the player, builds missing chunks nearest-first through
- * `TerrainChunkBuilder`, and installs each record into the shared World.
- * Chunks that leave the court retire only after every wanted chunk is
- * loaded, so terrain under and ahead of the player streams in before old
- * chunks leave. `changes` lists every add and remove for the view shell,
- * which dithered-fades chunks in and out.
+ * holds the player. A wanted chunk that already sits in the prefetch cache is
+ * installed at once; a missing wanted chunk is built nearest-first through
+ * `TerrainChunkBuilder` first and installed into the shared World when the
+ * build is complete. Until then the area stays obscured by the dither and the
+ * heightfield. Every add is marked `instant`, so the view reveals it at once
+ * with no fade. Chunks that leave the court retire only after every wanted
+ * chunk is loaded, so terrain under and ahead of the player streams in before
+ * old chunks leave. Retired records stay in the cache while they are part of
+ * the next ring.
+ *
+ * Any build budget left after the court is loaded prefetches the 16 chunk
+ * ring around the court (`ringCells`), nearest to the direction of travel
+ * first, so the chunk in front of the player is ready before the court
+ * shifts. `changes` lists every add and remove for the view shell, which
+ * shows `instant` adds at once and dithered-fades chunks in and out.
  */
 import {wrap, PERIOD, CHUNK, chunkId} from './planck.js';
 import {ElevationField} from './elevation-field.js';
-import {TerrainChunkBuilder, chunkCells} from './terrain-chunk.js';
+import {TerrainChunkBuilder, chunkCells, ringCells} from './terrain-chunk.js';
 
 export class TerrainStreamer {
   /**
@@ -34,16 +43,21 @@ export class TerrainStreamer {
     this.material = material;
     this.budget = budget;
     this.builder = new TerrainChunkBuilder({field, material});
-    /** Loaded chunks keyed by chunkId. */
+    /** Loaded court chunks keyed by chunkId. */
     this.chunks = new Map();
+    /** Built chunks of the prefetch ring around the court, keyed by chunkId. */
+    this.cache = new Map();
     /** Canonical chunk ids wanted around the last position. */
     this.wanted = new Set();
+    /** Canonical chunk ids of the prefetch ring around the last position. */
+    this.ring = new Set();
     /** Missing wanted chunks, nearest first. */
     this.pending = [];
-    /** Adds and removes of the last update: {type, id, chunk}. */
+    /** Adds and removes of the last update: {type, id, chunk, instant?}. */
     this.changes = [];
     this.version = 0;
     this.position = null;
+    this.last = null;
   }
 
   /** Number of wanted chunks still waiting to be built. */
@@ -56,7 +70,8 @@ export class TerrainStreamer {
   }
 
   /**
-   * Stream the 3 x 3 chunk court around horizontal position (x, z) in Plancks.
+   * Stream the 3 x 3 chunk court around horizontal position (x, z) in Plancks
+   * and prefetch its ring with any budget the court leaves.
    * @returns {boolean} true when the loaded chunk set changed
    */
   update(x, z) {
@@ -71,6 +86,15 @@ export class TerrainStreamer {
     for (const leaf of leaves) {
       wanted.add(leaf.id);
       if (this.chunks.has(leaf.id)) continue;
+      const cached = this.cache.get(leaf.id);
+      if (cached) {
+        // Prefetched chunk: install now and tell the view to show it at once.
+        this.cache.delete(leaf.id);
+        this.world.installTerrain(cached);
+        this.chunks.set(cached.key, cached);
+        this.changes.push({type: 'add', id: cached.key, chunk: cached, instant: true});
+        continue;
+      }
       pending.push(leaf);
     }
     pending.sort((a, b) => a.distance - b.distance || a.id - b.id);
@@ -81,21 +105,47 @@ export class TerrainStreamer {
       const job = pending.shift();
       if (this.chunks.has(job.id) || !wanted.has(job.id)) continue;
       const record = this.builder.buildChunk(job.cx, job.cz);
+      // Show the chunk only now that it is fully built, with no fade.
       this.world.installTerrain(record);
       this.chunks.set(record.key, record);
-      this.changes.push({type: 'add', id: record.key, chunk: record});
+      this.changes.push({type: 'add', id: record.key, chunk: record, instant: true});
       built++;
     }
     this.pending = pending;
 
     // Retire chunks outside the court only when every wanted chunk is loaded.
+    // Their records move to the cache so the next ring can reuse them.
     if (pending.length === 0) {
       for (const [id, record] of [...this.chunks]) {
         if (wanted.has(id)) continue;
         this.world.removeTerrain(record);
         this.chunks.delete(id);
+        this.cache.set(id, record);
         this.changes.push({type: 'remove', id, chunk: record});
       }
+    }
+
+    // Prefetch the ring around the court, nearest to the direction of travel
+    // first. Builds that the court did not need this update fill the cache.
+    let biasX = x, biasZ = z;
+    if (this.last) {
+      let dx = x - this.last.x, dz = z - this.last.z;
+      if (dx > PERIOD / 2) dx -= PERIOD; else if (dx < -PERIOD / 2) dx += PERIOD;
+      if (dz > PERIOD / 2) dz -= PERIOD; else if (dz < -PERIOD / 2) dz += PERIOD;
+      const len = Math.hypot(dx, dz);
+      // Sort around a point 2 m ahead so the chunks in the walk direction come first.
+      if (len > 0) { biasX += dx / len * 200; biasZ += dz / len * 200; }
+    }
+    this.last = {x, z};
+    const ring = ringCells(x, z, biasX, biasZ);
+    this.ring = new Set(ring.map(cell => cell.id));
+    for (const id of [...this.cache.keys()]) if (!this.ring.has(id)) this.cache.delete(id);
+    for (const job of ring) {
+      if (built >= this.budget) break;
+      if (this.chunks.has(job.id) || this.cache.has(job.id)) continue;
+      const record = this.builder.buildChunk(job.cx, job.cz);
+      this.cache.set(record.key, record);
+      built++;
     }
 
     if (this.changes.length) {
@@ -105,11 +155,14 @@ export class TerrainStreamer {
     return false;
   }
 
-  /** Remove every loaded chunk from the World. */
+  /** Remove every loaded and cached chunk from the World. */
   clear() {
     for (const record of this.chunks.values()) this.world.removeTerrain(record);
     this.chunks.clear();
+    this.cache.clear();
     this.wanted.clear();
+    this.ring.clear();
     this.pending = [];
+    this.last = null;
   }
 }

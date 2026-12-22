@@ -19,7 +19,7 @@ test('Mixel bounds are half-open with an exclusive maximum corner', () => {
   const m = new Mixel(1, 2, 3, 4, 5, 6);
   assert.deepEqual([m.maxX, m.maxY, m.maxZ], [5, 7, 9]);
   assert.equal(m.volume, 120);
-  assert.deepEqual(m.meters, {x: 0.04, y: 0.05, z: 0.06}, 'one Planck is 1 cm');
+  assert.deepEqual(m.meters, {x: 0.08, y: 0.1, z: 0.12}, 'one Planck is 2 cm');
   for (const pl of [new Planck(1, 2, 3), new Planck(4, 6, 8), {x: 4, y: 6, z: 8}])
     assert.equal(m.contains(pl), true);
   for (const pl of [new Planck(5, 2, 3), new Planck(1, 7, 3), new Planck(1, 2, 9), new Planck(0, 2, 3), null])

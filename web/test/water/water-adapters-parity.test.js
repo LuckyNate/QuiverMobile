@@ -42,24 +42,27 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
   assert.equal(volume.changes.size, 0);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 61) for (let lx = 4; lx < CHUNK; lx += 67) {
+  for (let lz = 3; lz < CHUNK; lz += 37) for (let lx = 4; lx < CHUNK; lx += 41) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.equal(volume.floor(x, z), bed, 'World solid floor equals the terrain height');
     assert.equal(volume.surface(x, z), 0);
-    assert.equal(legacy.baseline(Math.floor(x / 10), -1, Math.floor(z / 10)), 1);
-    assert.equal(legacy.baseline(Math.floor(x / 10), 0, Math.floor(z / 10)), 0);
+    // Legacy water works on 10 cm Plancks: one legacy Planck is 5 new Plancks.
+    const LEGACY_SCALE = PER_METER / 10;
+    const lxLegacy = Math.floor(x / LEGACY_SCALE), lzLegacy = Math.floor(z / LEGACY_SCALE);
+    assert.equal(legacy.baseline(lxLegacy, -1, lzLegacy), 1);
+    assert.equal(legacy.baseline(lxLegacy, 0, lzLegacy), 0);
     for (const y of [bed - 2, bed - 1, -500, -1, 0, 5]) {
       const expected = y >= bed && y < 0;
       assert.equal(volume.occupied(x, y, z), expected, `occupied ${x},${y},${z}`);
       assert.equal(volume.amount(x, y, z), Number(expected), `amount ${x},${y},${z}`);
-      const legacyWet = y < 0 && legacyElevation(Math.floor(x / 10), Math.floor(z / 10)) * 10 <= y;
+      const legacyWet = y < 0 && legacyElevation(lxLegacy, lzLegacy) * LEGACY_SCALE <= y;
       if (y !== bed - 2 && y !== bed - 1 && y !== -1)
         assert.equal(expected, legacyWet, `legacy baseline agrees at ${x},${y},${z}`);
       if (expected) wetSamples++; else drySamples++;
     }
   }
-  assert.ok(wetSamples > 80 && drySamples > 100, 'samples cover wet ocean and dry bed/air');
+  assert.ok(wetSamples > 40 && drySamples > 80, 'samples cover wet ocean and dry bed/air');
 });
 
 test('WetChunkPublisher reproduces the ocean in the shared World for a full-resolution low chunk', () => {

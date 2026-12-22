@@ -140,7 +140,7 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
     for (const y of [-LIMIT, -LIMIT + 1, -ROOT, 0, h - 1, h, h + ROOT, LIMIT - 1])
       if (y >= -LIMIT && y < LIMIT) samples.push({lx, y, lz, solid: y < h});
   }
-  assert.ok(samples.length > 100);
+  assert.ok(samples.length > 50);
 
   source.install(tile);
   const expectedChunks = tile.layers.reduce(

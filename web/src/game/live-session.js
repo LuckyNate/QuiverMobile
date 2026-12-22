@@ -78,7 +78,7 @@ export class LiveSession {
    * Stream terrain and passive water around a horizontal position in metres.
    * Terrain installs and removes happen in the shared World through the
    * streamer; the publisher then adds or removes the same chunks' wet
-   * Plancks at full 1 cm resolution.
+   * Plancks at full 2 cm resolution.
    * @returns {Array<{type:'add'|'remove',id:number,chunk:object}>} this update's changes
    */
   update(x, z) {

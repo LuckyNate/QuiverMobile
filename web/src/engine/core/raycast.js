@@ -2,12 +2,15 @@
  * Mixel ray traversal — flattened, stackless hierarchy over the fixed chunks.
  *
  * A ray does not walk every Planck. Each mixed fixed chunk is flattened into
- * flat bit layers at four decreasing cell sizes:
+ * flat bit layers at three cell sizes:
  *
- *   chunk   64 PL   fixed chunk root (boolean true/false or mixed)
- *   coarse  32 PL   2^3 coarse blocks (one byte mask)
- *   brick    8 PL   8^3 bricks (512 bits = 16 words)
- *   Planck   1 PL   64^3 Planck occupancy (262144 bits = 8192 words)
+ *   chunk   ROOT PL       fixed chunk root (boolean true/false or mixed)
+ *   coarse  ROOT/2 PL     2^3 coarse blocks (one byte mask)
+ *   brick   8 PL          (ROOT/8)^3 bricks (one bit each)
+ *   Planck  1 PL          ROOT^3 Planck occupancy
+ *
+ * With ROOT = 32 this is 32 / 16 / 8 PL layers and a 32^3 Planck bit layer
+ * (32768 bits = 1024 words).
  *
  * The layers are a cache derived from the chunk octree root. The octree stays
  * the one source of truth for occupancy, solidity and collision; a change to
@@ -21,13 +24,17 @@
  * ray starts at `start` and stops before `reach`, both in Plancks.
  *
  * This is the flattened pseudo-octree hierarchy described in Sam Miller's
- * voxel ray traversal research, scaled to the 64 PL fixed chunk.
+ * voxel ray traversal research, scaled to the fixed chunk root.
  */
-import {ROOT, PERIOD, LIMIT, wrap} from './planck.js';
+import {ROOT, DEPTH, PERIOD, LIMIT, wrap} from './planck.js';
 
-/** Planck bits in one 64^3 fixed chunk: 262144 bits = 8192 words. */
+/** Bits per axis of the coarse block layer (ROOT/2 PL cells). */
+const COARSE_SHIFT = DEPTH - 1;
+/** Bits per axis of the brick layer (8 PL bricks). */
+const BRICK_SHIFT = DEPTH - 3;
+/** Planck bits in one fixed chunk: ROOT^3 bits. */
 const VOXEL_WORDS = (ROOT ** 3) >>> 5;
-/** 8^3 bricks in one fixed chunk: 512 bits = 16 words. */
+/** Bits of the brick layer: (ROOT/8)^3 bits. */
 const BRICK_WORDS = ((ROOT / 8) ** 3) >>> 5;
 
 /** Small step past a cell face so the next lookup lands in the next cell. */
@@ -36,11 +43,6 @@ const FACE_EPSILON = 1e-7; // Plancks
 /**
  * Flatten one mixed chunk octree root into its ray traversal layers.
  * Uniform boolean roots have no layers and return null.
- *
- * Indexing:
- *   coarse block (32 PL) bit = bx | by << 1 | bz << 2
- *   brick (8 PL) bit         = bx | by << 3 | bz << 6
- *   Planck bit               = lx | ly << 6 | lz << 12
  *
  * @param {boolean|Array} root fixed chunk octree root
  * @returns {null|{coarse:number,bricks:Uint32Array,voxels:Uint32Array}}
@@ -52,27 +54,25 @@ export function flattenChunk(root) {
   let coarse = 0;
 
   // Set a run of len Plancks along X in one row. len and x are aligned powers
-  // of two, so a run never crosses a 32-bit word boundary.
+  // of two, so a run never crosses a row boundary.
   const setRun = (x, y, z, len) => {
-    const base = x + (y << 6) + (z << 12);
-    const word = base >>> 5;
-    if (len === 64) {
-      voxels[word] = 0xffffffff;
-      voxels[word + 1] = 0xffffffff;
-      return;
+    let at = x + (y << DEPTH) + (z << (2 * DEPTH)), left = len;
+    while (left > 0) {
+      const word = at >>> 5, bit = at & 31;
+      const take = Math.min(left, 32 - bit);
+      voxels[word] |= (take === 32 ? 0xffffffff : (1 << take) - 1) << bit;
+      at += take; left -= take;
     }
-    const mask = len === 32 ? 0xffffffff : (1 << len) - 1;
-    voxels[word] |= mask << (x & 31);
   };
 
   // Mark an aligned full box of edge size in every layer that it touches.
   const mark = (x, y, z, size) => {
     if (size === ROOT) coarse = 0xff;
-    else coarse |= 1 << ((x >> 5) | ((y >> 5) << 1) | ((z >> 5) << 2));
+    else coarse |= 1 << ((x >> COARSE_SHIFT) | ((y >> COARSE_SHIFT) << 1) | ((z >> COARSE_SHIFT) << 2));
     const span = size < 8 ? 1 : size >> 3;
     const bx0 = x >> 3, by0 = y >> 3, bz0 = z >> 3;
     for (let bz = 0; bz < span; bz++) for (let by = 0; by < span; by++) for (let bx = 0; bx < span; bx++) {
-      const bit = (bx0 + bx) | ((by0 + by) << 3) | ((bz0 + bz) << 6);
+      const bit = (bx0 + bx) | ((by0 + by) << BRICK_SHIFT) | ((bz0 + bz) << (2 * BRICK_SHIFT));
       bricks[bit >>> 5] |= 1 << (bit & 31);
     }
     for (let dz = 0; dz < size; dz++) for (let dy = 0; dy < size; dy++) setRun(x, y + dy, z + dz, size);
@@ -162,6 +162,7 @@ export function traceRay(partition, origin, direction, {start = 0, reach = Infin
     return {x, y: fy, z, distance: t, mixel, occupant: mixel?.occupant ?? null};
   };
 
+  const coarseSize = ROOT >> 1;
   let t = tStart;
   while (t < tEnd) {
     const px = ox + dx * t, py = oy + dy * t, pz = oz + dz * t;
@@ -183,17 +184,17 @@ export function traceRay(partition, origin, direction, {start = 0, reach = Infin
     }
     const lx = fx - cx * ROOT, ly = fy - cy * ROOT, lz = fz - cz * ROOT;
 
-    const coarse = (lx >> 5) | ((ly >> 5) << 1) | ((lz >> 5) << 2);
+    const coarse = (lx >> COARSE_SHIFT) | ((ly >> COARSE_SHIFT) << 1) | ((lz >> COARSE_SHIFT) << 2);
     if (((flat.coarse >>> coarse) & 1) === 0) {
-      t += Math.max(0, exitDistance(px, py, pz, 32, dx, dy, dz)) + FACE_EPSILON;
+      t += Math.max(0, exitDistance(px, py, pz, coarseSize, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
-    const brick = (lx >> 3) | ((ly >> 3) << 3) | ((lz >> 3) << 6);
+    const brick = (lx >> 3) | ((ly >> 3) << BRICK_SHIFT) | ((lz >> 3) << (2 * BRICK_SHIFT));
     if (((flat.bricks[brick >>> 5] >>> (brick & 31)) & 1) === 0) {
       t += Math.max(0, exitDistance(px, py, pz, 8, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
-    const voxel = lx | (ly << 6) | (lz << 12);
+    const voxel = lx | (ly << DEPTH) | (lz << (2 * DEPTH));
     if (((flat.voxels[voxel >>> 5] >>> (voxel & 31)) & 1) !== 0) return hitAt(fx, fy, fz, t);
     t += Math.max(0, exitDistance(px, py, pz, 1, dx, dy, dz)) + FACE_EPSILON;
   }

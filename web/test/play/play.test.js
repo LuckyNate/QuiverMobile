@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {LIMIT} from '../../src/engine/core/planck.js';
+import {LIMIT, PER_METER} from '../../src/engine/core/planck.js';
 import {Player, EYE, RADIUS, SIZE} from '../../src/engine/play/player.js';
 import {Controls} from '../../src/engine/play/controls.js';
 import {Hud} from '../../src/engine/play/hud.js';
@@ -53,7 +53,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   const world = new World();
   const earth = world.materials.get('earth');
-  // One Planck is 1 cm: a 2 m x 0.1 m x 2 m slab fills x/z [0, 200) PL.
+  // One Planck is 2 cm: a 4 m x 0.2 m x 4 m slab fills x/z [0, 200) PL.
   world.addMixel(new Mixel(0, 0, 0, 200, 10, 200, earth));
   const player = new Player({world});
 
@@ -63,20 +63,20 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   assert.equal(player.pitch, -.24);
   assert.equal(player.flying, false);
   assert.equal(player.grounded, true);
-  assert.equal(player.floor(player.x, player.z), -LIMIT / 100, 'empty home ground in metres');
+  assert.equal(player.floor(player.x, player.z), -LIMIT / PER_METER, 'empty home ground in metres');
 
   player.x = 1; player.z = 1;
   player.y = player.floor(1, 1) + EYE;
-  assert.equal(player.floor(1, 1), .1, 'Mixel top at 10 PL = 0.1 m');
-  assert.equal(player.y, .1 + EYE);
+  assert.equal(player.floor(1, 1), .2, 'Mixel top at 10 PL = 0.2 m');
+  assert.equal(player.y, .2 + EYE);
   assert.equal(player.column(5, 5), 10);
   assert.equal(player.column(800, 800), -LIMIT, 'empty column');
 
   // Matter added through the shared World inside the 0.25 m footprint changes
   // support immediately.
-  world.addMixel(new Mixel(80, 10, 80, 60, 5, 60, earth));
-  assert.equal(player.column(85, 85), 15);
-  assert.equal(player.floor(1, 1), .15, 'footprint samples the raised column');
+  world.addMixel(new Mixel(30, 10, 30, 30, 5, 30, earth));
+  assert.equal(player.column(35, 35), 15);
+  assert.equal(player.floor(1, 1), .3, 'footprint samples the raised column');
 
   // Look deltas use the working sensitivity and pitch clamp.
   const beforeYaw = player.yaw, beforePitch = player.pitch;
@@ -114,13 +114,13 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   // A tall wall column blocks horizontal movement on the new World: a 4 m
   // slab with a 0.2 m wall at x = 1.5 m.
   const wallWorld = new World();
-  wallWorld.addMixel(new Mixel(0, 0, 0, 400, 10, 400, earth));
-  wallWorld.addMixel(new Mixel(150, 10, 0, 20, 200, 400, earth));
+  wallWorld.addMixel(new Mixel(0, 0, 0, 200, 10, 200, earth));
+  wallWorld.addMixel(new Mixel(75, 10, 0, 10, 200, 200, earth));
   const walker = new Player({world: wallWorld});
   walker.x = 1; walker.z = 1; walker.yaw = 0; walker.pitch = 0;
   walker.flying = false; walker.grounded = true;
   walker.y = walker.floor(walker.x, walker.z) + EYE;
-  assert.equal(walker.floor(1, 1), .1);
+  assert.equal(walker.floor(1, 1), .2);
   walker.step(.1, {strafe: 1});
   assert.ok(walker.x > 1 && walker.x < 1.4, `wall stops the walker at x=${walker.x}`);
 
@@ -133,10 +133,10 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   const wrapped = seam.step(.1, {strafe: 1});
   assert.deepEqual(wrapped, ['X']);
   assert.ok(seam.x < 1, 'wrapped to the start of the world');
-  assert.equal(seam.y, .1 + EYE, 'flat ground stays flat');
-  assert.equal(seam.waterBody.radius, RADIUS * 100);
+  assert.equal(seam.y, .2 + EYE, 'flat ground stays flat');
+  assert.equal(seam.waterBody.radius, RADIUS * PER_METER);
   assert.ok(Math.abs(seam.waterBody.feet - 10) < 1e-9);
-  assert.ok(Math.abs(seam.waterBody.vx - 600) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
+  assert.ok(Math.abs(seam.waterBody.vx - 300) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
 
   // advance() splits a frame into 1/60 s substeps and returns a seam list.
   const frameSeam = seam.advance(1 / 30, {});

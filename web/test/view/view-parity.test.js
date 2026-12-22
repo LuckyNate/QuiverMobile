@@ -15,7 +15,7 @@ import {Inspector} from '../../src/engine/view/inspector.js';
 import {SandboxView} from '../../src/engine/render/sandbox-view.js';
 import {nearest as legacyNearest} from '../../src/engine/space/sandbox.js';
 
-// Parity gate for the view classes on the 1 cm Planck and full-resolution
+// Parity gate for the view classes on the 2 cm Planck and full-resolution
 // 4 m chunks. Drawn boxes must be exactly the stored World Mixels and match
 // the terrain height field; far patches keep the working view structure; the
 // water view builds the outside of the water Mixels stored in the shared
@@ -90,7 +90,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
     }
   }
   assert.equal(mismatches, 0, `drawn box occupancy mismatch: ${JSON.stringify(first)}`);
-  assert.ok(solidSamples > 100 && airSamples > 100, 'sample covers terrain solid and air');
+  assert.ok(solidSamples > 50 && airSamples > 50, 'sample covers terrain solid and air');
 
   // Periodic chunk placement matches the working view's nearest() helper.
   terrain.pose(new T.Vector3(1023, 0, 0));
@@ -309,8 +309,9 @@ test('Inspector reports the same hits as a sampled reference walk on the shared 
   assert.equal(dryInspector.inspect(0, 0.9, origin), referenceDDA(0, 0.9).text, 'sky miss text');
 
   // Wet pass: water is reported first for the simple-predicate sampled path.
+  // The camera sits at 20 m = 1000 PL, above the terrain at about 10 m.
   const wetWater = {
-    occupied: (x, y, z) => y >= 1500 && y < 1510,
+    occupied: (x, y, z) => y >= 700 && y < 710,
     amount: () => .75
   };
   function referenceWater(ndcX, ndcY) {

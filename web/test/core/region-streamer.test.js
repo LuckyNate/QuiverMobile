@@ -78,10 +78,10 @@ test('RegionStreamer loads the tile under a position, skips reloads and retires 
 
 test('RegionStreamer builds nearest-first, respects budget and keeps old tiles until covered', () => {
   const source = fakeSource();
-  const streamer = new RegionStreamer({source, reach: 100, budget: 1});
+  const streamer = new RegionStreamer({source, reach: 50, budget: 1});
 
   streamer.update(0, 0);
-  assert.equal(streamer.wanted.size, 8, 'reach 100 touches 2 x 4 tiles');
+  assert.equal(streamer.wanted.size, 8, 'reach 50 touches 2 x 4 tiles');
   assert.equal(source.built.length, 1);
   assert.equal(streamer.pendingCount, 7);
   for (let n = 1; n < streamer.pending.length; n++)

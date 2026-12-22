@@ -5,7 +5,7 @@ import {Mixel} from '../../src/engine/core/mixel.js';
 import {Partition, buildChunk, chunkOccupied} from '../../src/engine/core/octree.js';
 import {flattenChunk} from '../../src/engine/core/raycast.js';
 import {packHeightfield} from '../../src/engine/core/packer.js';
-import {ROOT, LIMIT, PERIOD, wrap} from '../../src/engine/core/planck.js';
+import {ROOT, DEPTH, LIMIT, PERIOD, wrap} from '../../src/engine/core/planck.js';
 
 // Reference Planck-by-Planck Amanatides-Woo traversal using only the shared
 // octree occupancy query. Used to check the flattened layer jumps.
@@ -95,8 +95,8 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
     mixels: [new Mixel(0, 0, 0, ROOT, ROOT, ROOT, earth)]
   });
   const down = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {reach: 100});
-  assert.deepEqual([down.x, down.y, down.z], [10, 63, 11]);
-  assert.ok(Math.abs(down.distance - 36.5) < 1e-4);
+  assert.deepEqual([down.x, down.y, down.z], [10, ROOT - 1, 11]);
+  assert.ok(Math.abs(down.distance - (100.5 - ROOT)) < 1e-4);
   assert.equal(down.material, earth);
 
   // A uniform full root answers at the first Planck of the chunk on X.
@@ -106,11 +106,12 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
   assert.equal(world.raycast({x: 200, y: 4.5, z: 4.5}, {x: 1, y: 0, z: 0}, {reach: 40}), null);
 
   // Start inside the full chunk hits at once; reach stops before the entry.
-  const started = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 40, reach: 100});
-  assert.deepEqual([started.x, started.y, started.z], [10, 60, 11]);
-  assert.ok(Math.abs(started.distance - 40) < 1e-4);
-  assert.equal(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: 36}), null);
-  assert.ok(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: 38}));
+  const entryDistance = 100.5 - ROOT;
+  const started = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: entryDistance + 10, reach: 100});
+  assert.deepEqual([started.x, started.y, started.z], [10, 22, 11]);
+  assert.ok(Math.abs(started.distance - (entryDistance + 10)) < 1e-4);
+  assert.equal(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance - 1}), null);
+  assert.ok(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance + 1}));
 
   // Outside the bounded Y slab is empty.
   assert.equal(world.raycast({x: 10.5, y: LIMIT + 5, z: 11.5}, {x: 0, y: 1, z: 0}, {reach: 50}), null);
@@ -165,20 +166,21 @@ test('flattenChunk layers agree with the chunk octree at every local Planck', ()
   assert.equal(flattenChunk(false), null);
 
   let coarse = 0;
-  const bricks = new Uint32Array(16);
+  const brickShift = DEPTH - 3;
+  const bricks = new Uint32Array(flat.bricks.length);
   for (let z = 0; z < ROOT; z++) for (let y = 0; y < ROOT; y++) for (let x = 0; x < ROOT; x++) {
     const occupied = chunkOccupied(root, x, y, z);
-    const voxel = x | (y << 6) | (z << 12);
+    const voxel = x | (y << DEPTH) | (z << (2 * DEPTH));
     assert.equal((flat.voxels[voxel >>> 5] >>> (voxel & 31)) & 1, occupied ? 1 : 0,
       `voxel bit at (${x}, ${y}, ${z})`);
     if (occupied) {
-      const brick = (x >> 3) | ((y >> 3) << 3) | ((z >> 3) << 6);
+      const brick = (x >> 3) | ((y >> 3) << brickShift) | ((z >> 3) << (2 * brickShift));
       bricks[brick >>> 5] |= 1 << (brick & 31);
-      coarse |= 1 << ((x >> 5) | ((y >> 5) << 1) | ((z >> 5) << 2));
+      coarse |= 1 << ((x >> (DEPTH - 1)) | ((y >> (DEPTH - 1)) << 1) | ((z >> (DEPTH - 1)) << 2));
     }
   }
   assert.deepEqual(Array.from(flat.bricks), Array.from(bricks), '8 PL brick bits');
-  assert.equal(flat.coarse, coarse, '32 PL coarse block bits');
+  assert.equal(flat.coarse, coarse, `${ROOT / 2} PL coarse block bits`);
 
   // A second call returns the cached layers on the chunk entry.
   const world = new World();

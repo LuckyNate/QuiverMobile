@@ -16,13 +16,16 @@
  *
  * The court edge is dithered: each batch carries a per-instance `aFade`
  * attribute (0..1) that the shader compares against screen-space interleaved
- * gradient noise. The outer ring of the 3 x 3 court dissolves across its own
- * width, from solid at the centre chunk edge (2 m) to gone at the court edge
- * (6 m), into the smooth heightfield that OverlayView draws behind it.
+ * gradient noise. All 9 squares of the 3 x 3 court draw solid terrain; only
+ * the last 1.5 m at the court edge dithers, from solid at 4.5 m from the
+ * court centre to gone at the court edge (6 m), into the smooth heightfield
+ * that OverlayView draws behind it.
  * `apply(changes, {dither: true})` fades new chunks in from 0 while removed
  * chunks fade out to 0, and `step(dt)` advances those fades; a chunk is
- * disposed only after its fade reaches 0. `apply(changes)` without `dither`
- * installs and removes immediately. Visibility stays a display choice: no
+ * disposed only after its fade reaches 0. An add marked `instant` (a fully
+ * built chunk from the streamer, cached or not) is shown at once with no
+ * fade; an unbuilt chunk is never drawn.
+ * `apply(changes)` without `dither` installs and removes immediately. Visibility stays a display choice: no
  * world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
@@ -34,12 +37,13 @@ import {PERIOD, PER_METER, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js'
 
 const SIZE = PERIOD / PER_METER;
 // Edge dither: the 3 x 3 court is 1.5 chunks from its centre chunk to each
-// outer edge (3 x 3 x CHUNK / 2). The outer ring dissolves across its own
-// width, from solid at the centre chunk edge to fully gone at the court edge,
-// so the loaded terrain meets the smooth heightfield with no hard seam.
+// outer edge (3 x 3 x CHUNK / 2). The whole court draws solid terrain and
+// only the last 1.5 m before the court edge dithers into the smooth
+// heightfield, so the loaded terrain meets the heightfield with no hard seam
+// while the chunk in front of the player stays fully rendered.
 const COURT_HALF = (3 * CHUNK / 2) / PER_METER;
-const COURT_RING = CHUNK / PER_METER;
-const FADE_START = COURT_HALF - COURT_RING;
+const DITHER_WIDTH = 1.5;
+const FADE_START = COURT_HALF - DITHER_WIDTH;
 const FADE_END = COURT_HALF;
 
 /** Seconds to dither-fade a replacement chunk in or an old chunk out. */
@@ -158,13 +162,25 @@ export class TerrainView {
   install(chunk, {fade = 1} = {}) {
     if (!chunk || !Array.isArray(chunk.mixels))
       throw new TypeError('TerrainView.install expects a built terrain chunk');
-    const id = chunk.key ?? tileHash(chunk.i, chunk.k);
-    if (this.batches.has(id)) return null;
     if (!Number.isFinite(fade)) throw new TypeError('TerrainView fade must be a number');
+    const id = chunk.key ?? tileHash(chunk.i, chunk.k);
+    const start = Math.max(0, Math.min(1, fade));
+    const live = this.batches.get(id);
+    if (live) {
+      // A batch that is fading out comes back at once when its chunk returns.
+      if (!live.removing) return null;
+      live.removing = false;
+      live.target = 1;
+      live.rate = 1 / DITHER_IN;
+      live.fade = start;
+      const attr = live.geometry.attributes.aFade;
+      attr.array.fill(start);
+      attr.needsUpdate = true;
+      return live;
+    }
     const mixels = chunk.mixels.filter(m => this.world.mixels.has(m));
     if (!mixels.length) return null;
     const geometry = new T.BoxGeometry();
-    const start = Math.max(0, Math.min(1, fade));
     const attr = new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(start), 1);
     geometry.setAttribute('aFade', attr);
     const edge = (chunk.edge ?? ROOT) / PER_METER;
@@ -237,7 +253,7 @@ export class TerrainView {
     for (const change of changes) {
       if (change.type === 'add') {
         const chunk = change.chunk ?? change.tile;
-        const start = dither && this.batches.size ? 0 : 1;
+        const start = dither && this.batches.size && !change.instant ? 0 : 1;
         if (this.install(chunk, {fade: start})) changed = true;
       } else if (change.type === 'remove') {
         if (this.remove(change.id, {dither})) changed = true;

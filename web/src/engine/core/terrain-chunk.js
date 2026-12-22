@@ -1,8 +1,8 @@
 /**
  * Terrain chunk — one full-resolution 4 m chunk of the shared World.
  *
- * A terrain chunk is a fixed square column of 400 x 400 Plancks (4 m x 4 m,
- * CHUNK = 400 PL) at full 1 cm Planck resolution. Its record holds the column
+ * A terrain chunk is a fixed square column of 200 x 200 Plancks (4 m x 4 m,
+ * CHUNK = 200 PL) at full 2 cm Planck resolution. Its record holds the column
  * heights and the greedy Mixel records of one full-support vertical stack and
  * the layers the surface crosses. Mixels are stored in the one shared octree
  * partition through World.addMixels; the terrain chunk record is only the
@@ -22,7 +22,7 @@ import {ElevationField} from './elevation-field.js';
 
 /** Number of chunks along one side of the full-resolution court (3 x 3). */
 export const COURT = 3;
-/** Columns along one chunk edge (400 full-resolution 1 cm columns). */
+/** Columns along one chunk edge (200 full-resolution 2 cm columns). */
 export const CELLS = CHUNK;
 
 /** Shortest signed periodic distance from a point to one chunk interval. */
@@ -55,6 +55,37 @@ export function chunkCells(px, pz) {
   return out;
 }
 
+/**
+ * The ring of 4 m terrain chunks around the 3 x 3 court: the outer border of
+ * the 5 x 5 block around the player's chunk, nearest first. The streamer
+ * builds this ring ahead of time so a chunk is ready before the court shifts.
+ * @param {number} px horizontal Planck position
+ * @param {number} pz horizontal Planck position
+ * @param {number} [biasX=px] horizontal Planck point to sort the ring around
+ * @param {number} [biasZ=pz] horizontal Planck point to sort the ring around
+ * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
+ */
+export function ringCells(px, pz, biasX = px, biasZ = pz) {
+  if (!Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(biasX) || !Number.isFinite(biasZ))
+    throw new TypeError('ringCells position must be finite numbers');
+  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
+  const half = (COURT - 1) >> 1, reach = half + 1;
+  const out = [];
+  for (let dz = -reach; dz <= reach; dz++) for (let dx = -reach; dx <= reach; dx++) {
+    if (Math.abs(dx) <= half && Math.abs(dz) <= half) continue;
+    const ix = qx + dx, iz = qz + dz;
+    const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
+    const x = cx * CHUNK, z = cz * CHUNK;
+    const distance = Math.max(intervalDistance(biasX, x, x + CHUNK), intervalDistance(biasZ, z, z + CHUNK));
+    out.push({cx, cz, id: chunkId(cx, cz), x, z, edge: CHUNK, distance});
+  }
+  out.sort((a, b) => a.distance - b.distance || a.id - b.id);
+  return out;
+}
+
+/** Number of chunks along one side of the prefetched ring around the court (5 x 5). */
+export const RING = COURT + 2;
+
 export class TerrainChunkBuilder {
   /**
    * @param {object} [options]
@@ -71,7 +102,7 @@ export class TerrainChunkBuilder {
   }
 
   /**
-   * Build one 4 m terrain chunk column at full 1 cm resolution.
+   * Build one 4 m terrain chunk column at full 2 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @returns {object} chunk record

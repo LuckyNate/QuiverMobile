@@ -4,7 +4,7 @@ import * as T from 'three';
 import {World} from '../../src/engine/core/world.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {WIDTH, ROOT, CHUNK, PERIOD, LIMIT, tileHash, wrap} from '../../src/engine/core/planck.js';
+import {WIDTH, ROOT, CHUNK, PERIOD, LIMIT, PER_METER, tileHash, wrap} from '../../src/engine/core/planck.js';
 import {SceneRig} from '../../src/engine/view/scene-rig.js';
 import {TerrainView, mixelMatrix} from '../../src/engine/view/terrain-view.js';
 import {OverlayView} from '../../src/engine/view/overlay-view.js';
@@ -82,18 +82,18 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.batch(tileHash(0, 0)), batch);
 
   // InstancedMesh stores single-precision floats, so compare with tolerance.
-  // One Planck is 1 cm: a 2 x 3 x 4 PL Mixel is 0.02 x 0.03 x 0.04 m.
+  // One Planck is 2 cm: a 2 x 3 x 4 PL Mixel is 0.04 x 0.06 x 0.08 m.
   const matrix = terrain.batch(tileHash(0, 0)).mesh.instanceMatrix.array;
-  assert.ok(Math.abs(matrix[0] - .02) < 1e-7, 'scale X in metres');
-  assert.ok(Math.abs(matrix[5] - .03) < 1e-7, 'scale Y in metres');
-  assert.ok(Math.abs(matrix[10] - .04) < 1e-7, 'scale Z in metres');
-  assert.ok(Math.abs(matrix[12] - .01) < 1e-7, 'centre X in metres');
-  assert.ok(Math.abs(matrix[13] - .015) < 1e-7, 'centre Y in metres');
-  assert.ok(Math.abs(matrix[14] - .02) < 1e-7, 'centre Z in metres');
+  assert.ok(Math.abs(matrix[0] - .04) < 1e-7, 'scale X in metres');
+  assert.ok(Math.abs(matrix[5] - .06) < 1e-7, 'scale Y in metres');
+  assert.ok(Math.abs(matrix[10] - .08) < 1e-7, 'scale Z in metres');
+  assert.ok(Math.abs(matrix[12] - .02) < 1e-7, 'centre X in metres');
+  assert.ok(Math.abs(matrix[13] - .03) < 1e-7, 'centre Y in metres');
+  assert.ok(Math.abs(matrix[14] - .04) < 1e-7, 'centre Z in metres');
   const m = new T.Matrix4();
   mixelMatrix(m1, m);
   assert.deepEqual(m.elements, [
-    .02, 0, 0, 0, 0, .03, 0, 0, 0, 0, .04, 0, .01, .015, .02, 1
+    .04, 0, 0, 0, 0, .06, 0, 0, 0, 0, .08, 0, .02, .03, .04, 1
   ]);
   const fadeAttr = batch.geometry.attributes.aFade;
   assert.equal(fadeAttr.count, 1);
@@ -112,7 +112,7 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.count, 2);
   // A non-origin chunk stores chunk-local instance matrices and is posed at
   // its chunk origin, so its boxes land at the Mixel world position once.
-  const ox = WIDTH / 100;
+  const ox = WIDTH / PER_METER;
   terrain.pose(new T.Vector3(ox + .5, 0, .5));
   const batch1 = terrain.batch(tileHash(1, 0));
   assert.ok(Math.abs(batch1.mesh.position.x - ox) < 1e-6);
@@ -121,8 +121,8 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   batch1.mesh.getMatrixAt(0, localMatrix);
   const localCenter = new T.Vector3().setFromMatrixPosition(localMatrix);
   const worldCenter = localCenter.clone().add(batch1.mesh.position);
-  assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / 100) < 1e-6, 'world X is not offset twice');
-  assert.ok(Math.abs(worldCenter.z - .01) < 1e-6, 'world Z is not offset twice');
+  assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / PER_METER) < 1e-6, 'world X is not offset twice');
+  assert.ok(Math.abs(worldCenter.z - .02) < 1e-6, 'world Z is not offset twice');
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 1);
   assert.equal(terrain.batch(tileHash(1, 0)), null);
@@ -255,13 +255,13 @@ test('WaterView builds clean outside water cubes and attaches them to terrain ba
 test('WaterView columnar passive geometry merges tops, hides terrain sides and skips unloaded walls', () => {
   const scene = fogScene();
   const terrain = {scene, batch() { return null; }};
-  const heights = new Int16Array(WIDTH * CHUNK);
-  for (let lz = 0; lz < CHUNK; lz++) for (let lx = 0; lx < WIDTH; lx++)
-    heights[lx + WIDTH * lz] = lx >= 64 ? -5 : -2;
+  const heights = new Int16Array(WIDTH * ROOT);
+  for (let lz = 0; lz < ROOT; lz++) for (let lx = 0; lx < WIDTH; lx++)
+    heights[lx + WIDTH * lz] = lx >= ROOT ? -5 : -2;
   const tile = {i: 0, k: 0, x: 0, z: 0, heights};
   const columnAt = (x, z) => {
-    if (x < 0 || x >= WIDTH || z < 0 || z >= CHUNK) return {floor: -LIMIT, surface: -LIMIT};
-    return x >= 64 ? {floor: -5, surface: 3} : {floor: -2, surface: 0};
+    if (x < 0 || x >= WIDTH || z < 0 || z >= ROOT) return {floor: -LIMIT, surface: -LIMIT};
+    return x >= ROOT ? {floor: -5, surface: 3} : {floor: -2, surface: 0};
   };
   const water = {
     changes: new Map(), dirty: new Set(),
@@ -272,11 +272,11 @@ test('WaterView columnar passive geometry merges tops, hides terrain sides and s
   const view = new WaterView({terrain, water});
   const geometry = view.buildGeometry(tile);
   assert.ok(geometry);
-  // 64 Z rows x two merged top runs (left y=0, right y=3) = 128 top quads.
-  // One west-facing step at x=64 from y=0 to y=3 for each row = 64 side quads.
+  // ROOT Z rows x two merged top runs (left y=0, right y=3) = 64 top quads.
+  // One west-facing step at x=ROOT from y=0 to y=3 for each row = 32 side quads.
   // No faces at the loaded tile edge and no inner faces inside each level.
-  assert.equal(geometry.index.count, (128 + 64) * 6);
-  assert.equal(geometry.attributes.position.count, (128 + 64) * 4);
+  assert.equal(geometry.index.count, (64 + 32) * 6);
+  assert.equal(geometry.attributes.position.count, (64 + 32) * 4);
   let tops = 0, steps = 0, other = 0;
   const normal = geometry.attributes.normal;
   for (let i = 0; i < normal.count; i++) {
@@ -285,8 +285,8 @@ test('WaterView columnar passive geometry merges tops, hides terrain sides and s
     else if (nx === -1 && ny === 0 && nz === 0) steps++;
     else other++;
   }
-  assert.equal(tops, 128 * 4);
-  assert.equal(steps, 64 * 4);
+  assert.equal(tops, 64 * 4);
+  assert.equal(steps, 32 * 4);
   assert.equal(other, 0, 'no unloaded side walls or inner faces');
 });
 

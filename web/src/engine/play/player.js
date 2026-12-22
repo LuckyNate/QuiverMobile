@@ -83,7 +83,7 @@ export class Player {
   /**
    * Ground surface height in metres under the swept footprint: the highest
    * surface over a Planck grid of the footprint circle wins. Columns are
-   * sampled every `STRIDE` Plancks (5 cm at the 1 cm Planck), which keeps
+   * sampled every `STRIDE` Plancks (10 cm at the 2 cm Planck), which keeps
    * the per-frame ground check cheap over the 0.25 m footprint.
    */
   floor(x, z) {

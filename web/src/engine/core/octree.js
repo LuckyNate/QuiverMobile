@@ -34,11 +34,11 @@
  * ============================================================================
  *
  * One octree root is fixed to one ROOT x ROOT x ROOT Planck chunk
- * (ROOT = 64 PL = 6.4 m). The root address is the chunk coordinate
+ * (ROOT = 32 PL = 0.64 m). The root address is the chunk coordinate
  * (cx, cy, cz) = (floor(x / ROOT), floor(y / ROOT), floor(z / ROOT)).
  * The tree follows the self-similar fractal split in planck.js:
  *
- *   size 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
+ *   size 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
  *
  * The leaf is one Planck. Node representation:
  *   - boolean true                 uniformly full node
@@ -54,8 +54,8 @@
  * identity. A missing chunk entry answers empty. Adding or clearing Mixels
  * changes the tree contents, never the fixed location of any Planck.
  *
- * X and Z repeat with the world period SIDE = 160 chunks; Y is bounded to
- * chunk coordinates [-80, 80). The hash key packs the canonical chunk
+ * X and Z repeat with the world period SIDE = 1600 chunks; Y is bounded to
+ * chunk coordinates [-100, 100). The hash key packs the canonical chunk
  * coordinate into one integer:
  *
  *   key = wrap(cx, 160) + 160 * (wrap(cz, 160) + 160 * (cy + 80))

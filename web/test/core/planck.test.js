@@ -5,17 +5,17 @@ import {
   terrainChunkCoord, chunkId, PER_METER, ROOT, CHUNK, CHUNK_SIDE, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 1 cm Plancks, 400 PL chunks and 1024 m period', () => {
-  assert.equal(PER_METER, 100);
-  assert.equal(ROOT, 64, 'fixed octree root cube edge in Plancks');
+test('sandbox addressing constants match 2 cm Plancks, 200 PL chunks and 1024 m period', () => {
+  assert.equal(PER_METER, 50);
+  assert.equal(ROOT, 32, 'fixed octree root cube edge in Plancks');
   assert.equal(ROOT, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
-  assert.equal(DEPTH, 6);
-  assert.equal(CHUNK, 400, 'streamed terrain chunk edge is 400 Plancks = 4 m');
+  assert.equal(DEPTH, 5);
+  assert.equal(CHUNK, 200, 'streamed terrain chunk edge is 200 Plancks = 4 m');
   assert.equal(CHUNK_SIDE, 256, '256 chunks of 4 m across the 1024 m period');
   assert.equal(SIDE, 1600, '1600 octree roots across 1024 m');
-  assert.equal(PERIOD, 102400);
-  assert.equal(LIMIT, 6400, '64 m vertical half-extent in Plancks');
-  assert.equal(WIDTH, 128);
+  assert.equal(PERIOD, 51200);
+  assert.equal(LIMIT, 3200, '64 m vertical half-extent in Plancks');
+  assert.equal(WIDTH, 64);
   assert.equal(PERIOD / PER_METER, 1024);
   assert.equal(CHUNK / PER_METER, 4, 'a terrain chunk is 4 m wide');
   assert.equal(ROOT / PER_METER, 0.64, 'an octree root is 64 cm wide');
@@ -31,7 +31,7 @@ test('terrain chunk coordinates and ids wrap on the chunk grid', () => {
   assert.equal(terrainChunkCoord(CHUNK), 1);
   assert.equal(terrainChunkCoord(-1), -1);
   assert.equal(chunkId(0, 0), 0);
-  assert.equal(chunkId(CHUNK_SIDE, 0), chunkId(0, 0), 'X wraps at 128 chunks');
+  assert.equal(chunkId(CHUNK_SIDE, 0), chunkId(0, 0), 'X wraps at 256 chunks');
   assert.equal(chunkId(0, -1), chunkId(0, CHUNK_SIDE - 1), 'Z wraps');
   assert.equal(chunkId(-1, 0), CHUNK_SIDE - 1);
   const ids = new Set();
@@ -68,18 +68,18 @@ test('horizontal wrap uses Euclidean remainder and negative coordinates keep flo
 
 test('fractal decomposition matches the addressing worked example', () => {
   const d = decompose(75, 16, 27);
-  assert.deepEqual(d.chunk, {x: 1, y: 0, z: 0});
+  assert.deepEqual(d.chunk, {x: 2, y: 0, z: 0});
   assert.deepEqual(d.local, {x: 11, y: 16, z: 27});
-  assert.deepEqual(d.path, [0, 6, 5, 0, 5, 5]);
+  assert.deepEqual(d.path, [6, 5, 0, 5, 5]);
   assert.equal(d.morton, 27181);
-  assert.deepEqual(addressFrom(1, 0, 0, 27181), new Planck(75, 16, 27));
+  assert.deepEqual(addressFrom(2, 0, 0, 27181), new Planck(75, 16, 27));
 });
 
 test('negative addresses decompose with floor division and round-trip', () => {
   const d = decompose(-1, -1, -1);
   assert.deepEqual(d.chunk, {x: -1, y: -1, z: -1});
-  assert.deepEqual(d.local, {x: 63, y: 63, z: 63});
-  assert.deepEqual(d.path, [7, 7, 7, 7, 7, 7]);
+  assert.deepEqual(d.local, {x: 31, y: 31, z: 31});
+  assert.deepEqual(d.path, [7, 7, 7, 7, 7]);
   assert.equal(d.morton, 8 ** DEPTH - 1);
   assert.deepEqual(addressFrom(-1, -1, -1, d.morton), new Planck(-1, -1, -1));
 });

@@ -132,9 +132,9 @@ test('WaterVolume answers the passive water interface and tracks core tile dirty
   volume.invalidate(20, -20);
   volume.invalidate(10, -5);
   assert.equal(volume.dirty.size, 1, 'dirty set holds one hash per core tile');
-  volume.invalidate(200, 10);
+  volume.invalidate(WIDTH + 10, 10);
   assert.equal(volume.dirty.has(tileHash(1, 0)), true);
-  volume.invalidate(10, 100);
+  volume.invalidate(10, ROOT + 5);
   assert.equal(volume.dirty.has(tileHash(0, 1)), true);
 
   const custom = new WaterVolume({world, settings: new WaterSettings({seaLevel: -15})});
