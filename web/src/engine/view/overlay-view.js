@@ -23,7 +23,7 @@
  * shares its uniforms and tests stencil NotEqual 1.
  */
 import * as T from 'three';
-import {PERIOD, PER_METER, SIDE, CHUNK, LODS, LOD_COUNT, wrap} from '../core/planck.js';
+import {PERIOD, PER_METER, CHUNK, CHUNK_SIDE, wrap} from '../core/planck.js';
 import {HAZE, RANGE} from './scene-rig.js';
 import {TERRAIN_PALETTE} from './terrain-view.js';
 
@@ -33,17 +33,13 @@ export const STEP = 2;
 const SIZE = PERIOD / PER_METER;
 const PATCHES = SIZE / PATCH;
 
-/** World-metre rectangle of one lodChunkId, or null for an unknown id. */
+/** World-metre rectangle of one terrain chunkId, or null for an unknown id. */
 function chunkRect(id) {
-  if (!Number.isInteger(id) || id < 0) return null;
-  const lod = Math.floor(id / (SIDE * SIDE));
-  if (lod >= LOD_COUNT) return null;
-  const rem = id - lod * SIDE * SIDE;
-  const cell = LODS[lod], edge = CHUNK * cell, side = PERIOD / edge;
-  const cx = rem % side, cz = Math.floor(rem / side);
-  if (cz >= side) return null;
-  const x0 = cx * edge / PER_METER, z0 = cz * edge / PER_METER;
-  return {x0, z0, x1: x0 + edge / PER_METER, z1: z0 + edge / PER_METER};
+  if (!Number.isInteger(id) || id < 0 || id >= CHUNK_SIDE * CHUNK_SIDE) return null;
+  const cx = id % CHUNK_SIDE, cz = Math.floor(id / CHUNK_SIDE);
+  const edge = CHUNK / PER_METER;
+  const x0 = cx * edge, z0 = cz * edge;
+  return {x0, z0, x1: x0 + edge, z1: z0 + edge};
 }
 
 export class OverlayView {
@@ -184,7 +180,7 @@ export class OverlayView {
    * Cover the area around a horizontal position in metres with far patches.
    * `loaded` is accepted for signature compatibility and ignored: detailed
    * coverage is resolved by the stencil test. `dirty` is an optional set of
-   * lodChunkId values whose wet set changed; when omitted the water volume's
+   * chunkId values whose wet set changed; when omitted the water volume's
    * dirty set is read. The caller clears the dirty set after both WaterView
    * and OverlayView have read it.
    */

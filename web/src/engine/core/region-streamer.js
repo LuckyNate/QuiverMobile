@@ -18,7 +18,7 @@
  * edits occupancy for visibility: retiring a tile removes it because it left
  * the streaming region, not because the camera cannot see it.
  */
-import {CHUNK, WIDTH, SIDE, PERIOD, PER_METER, wrap, tileHash} from './planck.js';
+import {ROOT, WIDTH, SIDE, PERIOD, PER_METER, wrap, tileHash} from './planck.js';
 
 const TILE_X = PERIOD / WIDTH;
 
@@ -61,7 +61,7 @@ export class RegionStreamer {
 
   /** Canonical tile hash covering a horizontal Planck address. */
   tileKeyAt(x, z) {
-    return tileHash(Math.floor(x / WIDTH), Math.floor(z / CHUNK));
+    return tileHash(Math.floor(x / WIDTH), Math.floor(z / ROOT));
   }
 
   /** Loaded tile covering a horizontal Planck address, or null. */
@@ -83,14 +83,14 @@ export class RegionStreamer {
     const pending = [];
     const reach = this.reach;
     const firstX = Math.floor((x - reach) / WIDTH), lastX = Math.floor((x + reach) / WIDTH);
-    const firstZ = Math.floor((z - reach) / CHUNK), lastZ = Math.floor((z + reach) / CHUNK);
+    const firstZ = Math.floor((z - reach) / ROOT), lastZ = Math.floor((z + reach) / ROOT);
     for (let a = firstX; a <= lastX; a++) for (let b = firstZ; b <= lastZ; b++) {
       const i = wrap(a, TILE_X), k = wrap(b, SIDE);
       const id = tileHash(i, k);
       if (wanted.has(id)) continue;
       wanted.add(id);
       if (this.tiles.has(id)) continue;
-      const distance = Math.hypot((a + 0.5) * WIDTH - x, (b + 0.5) * CHUNK - z);
+      const distance = Math.hypot((a + 0.5) * WIDTH - x, (b + 0.5) * ROOT - z);
       pending.push({id, i, k, distance});
     }
     pending.sort((a, b) => a.distance - b.distance);

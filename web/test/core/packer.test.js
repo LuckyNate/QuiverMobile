@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
 import {packMixels} from '../../src/engine/core/packer.js';
-import {CHUNK} from '../../src/engine/core/planck.js';
+import {ROOT} from '../../src/engine/core/planck.js';
 
 function checkPacking({x = 0, y = 0, z = 0, w, h, l, solid, occupant = null}, mixels) {
   const cover = new Uint8Array(w * h * l);
@@ -50,9 +50,9 @@ test('empty domain packs to nothing and a full domain packs to one Mixel', () =>
 });
 
 test('a full chunk-sized domain is one Mixel without enumerating smaller prisms', () => {
-  const result = packMixels({w: CHUNK, h: CHUNK, l: CHUNK, solid: new Uint8Array(CHUNK ** 3).fill(1)});
+  const result = packMixels({w: ROOT, h: ROOT, l: ROOT, solid: new Uint8Array(ROOT ** 3).fill(1)});
   assert.equal(result.length, 1);
-  assert.equal(result[0].volume, CHUNK ** 3);
+  assert.equal(result[0].volume, ROOT ** 3);
   assert.deepEqual(result[0].meters, {x: 0.64, y: 0.64, z: 0.64}, '64 Plancks at 1 cm');
 });
 
@@ -107,8 +107,8 @@ test('sparse and hollow volumes pack exactly', () => {
 
 test('packing a 2 x 1 x 1 pair across a chunk boundary keeps world extents', () => {
   const w = 2, h = 1, l = 1, solid = Uint8Array.of(1, 1);
-  const result = packMixels({x: CHUNK - 1, y: 1, z: 2, w, h, l, solid});
-  checkPacking({x: CHUNK - 1, y: 1, z: 2, w, h, l, solid}, result);
+  const result = packMixels({x: ROOT - 1, y: 1, z: 2, w, h, l, solid});
+  checkPacking({x: ROOT - 1, y: 1, z: 2, w, h, l, solid}, result);
   assert.equal(result.length, 1);
-  assert.deepEqual([result[0].x, result[0].w], [CHUNK - 1, 2]);
+  assert.deepEqual([result[0].x, result[0].w], [ROOT - 1, 2]);
 });

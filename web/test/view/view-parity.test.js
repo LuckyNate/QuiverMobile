@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import {World} from '../../src/engine/core/world.js';
-import {Mixel} from '../../src/engine/core/mixel.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {TerrainChunkBuilder} from '../../src/engine/core/lod-terrain.js';
+import {TerrainChunkBuilder} from '../../src/engine/core/terrain-chunk.js';
 import {CHUNK, LIMIT, PERIOD, PER_METER, wrap} from '../../src/engine/core/planck.js';
 import {WaterVolume} from '../../src/engine/water/water-volume.js';
 import {WetChunkPublisher} from '../../src/engine/water/wet-chunks.js';
@@ -16,11 +15,12 @@ import {Inspector} from '../../src/engine/view/inspector.js';
 import {SandboxView} from '../../src/engine/render/sandbox-view.js';
 import {nearest as legacyNearest} from '../../src/engine/space/sandbox.js';
 
-// Parity gate for the view classes on the 1 cm Planck and LOD chunks. Drawn
-// boxes must be exactly the stored World Mixels and match the terrain height
-// field; far patches keep the working view structure; the water view builds
-// the outside of the water Mixels stored in the shared World; the inspector
-// reports the same hits as a sampled reference walk over the same World.
+// Parity gate for the view classes on the 1 cm Planck and full-resolution
+// 8 m chunks. Drawn boxes must be exactly the stored World Mixels and match
+// the terrain height field; far patches keep the working view structure; the
+// water view builds the outside of the water Mixels stored in the shared
+// World; the inspector reports the same hits as a sampled reference walk over
+// the same World.
 
 const fogScene = () => {
   const scene = new T.Scene();
@@ -30,19 +30,12 @@ const fogScene = () => {
 
 const LOW_X = 838.4, LOW_Z = 899.2;
 
-function installChunk(world, chunk) {
-  world.install({
-    chunks: chunk.layers.map(l => ({cx: chunk.cx, cy: l.cy, cz: chunk.cz, lod: chunk.lod, root: l.root})),
-    mixels: chunk.mixels
-  });
-}
-
 test('TerrainView draws boxes that match the stored World Mixels and the elevation field', () => {
   const world = new World();
   const field = new ElevationField();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});
-  const chunk = builder.buildChunk(0, 0, 0);
-  installChunk(world, chunk);
+  const chunk = builder.buildChunk(0, 0);
+  world.installTerrain(chunk);
   const scene = new T.Scene();
   const overlay = new OverlayView({scene, field});
   const terrain = new TerrainView({scene, world, overlay});
@@ -65,7 +58,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   }
   const stored = [...chunk.mixels].map(m => `${m.x},${m.y},${m.z},${m.w},${m.h},${m.l}`);
   assert.deepEqual(drawn.sort(), stored.sort());
-  for (const m of chunk.mixels) assert.equal(world.mixels.has(m), true);
+  for (const m of chunk.mixels) assert.equal(world.allMixels.has(m), true);
 
   // Box coverage of sampled Plancks equals the elevation field on the 1 cm grid.
   const boxes = [];
@@ -82,7 +75,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   const covered = (x, y, z) => boxes.some(b =>
     x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && z >= b.z && z < b.z + b.l);
   let solidSamples = 0, airSamples = 0, mismatches = 0, first = null;
-  for (let lx = 0; lx < CHUNK; lx += 5) for (let lz = 0; lz < CHUNK; lz += 7) {
+  for (let lx = 0; lx < CHUNK; lx += 41) for (let lz = 0; lz < CHUNK; lz += 53) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const h = chunk.heights[lx + CHUNK * lz];
     for (const y of [h - 2, h - 1, h, h + 1, -CHUNK, -LIMIT, -LIMIT + 1, LIMIT - 1]) {
@@ -200,17 +193,19 @@ test('WaterView chunk geometry draws the outside of the stored water Mixels', ()
   const world = new World();
   const field = new ElevationField();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});
-  const edge = CHUNK * 8;
-  const coarse = builder.buildChunk(Math.floor(LOW_X * PER_METER / edge), Math.floor(LOW_Z * PER_METER / edge), 3);
-  installChunk(world, coarse);
+  const chunk = builder.buildChunk(Math.floor(LOW_X * PER_METER / CHUNK), Math.floor(LOW_Z * PER_METER / CHUNK));
+  world.installTerrain(chunk);
   const volume = new WaterVolume({world});
   const publisher = new WetChunkPublisher({world, volume});
-  const mixels = publisher.publish(coarse);
-  assert.ok(mixels.length > 0, 'coarse ocean chunk publishes water');
+  const record = publisher.buildRecord(chunk);
+  publisher.publish(chunk);
+  assert.ok(record.mixels.length > 0, 'ocean chunk publishes water');
 
   const scene = fogScene();
-  const view = new WaterView({terrain: {scene, batch() { return null; }}, water: volume});
-  const geometry = view.buildChunkGeometry(coarse);
+  const terrain = new TerrainView({scene, world, overlay: new OverlayView({scene, field})});
+  const batch = terrain.install(chunk);
+  const view = new WaterView({terrain, water: volume});
+  const geometry = view.buildChunkGeometry(record);
   assert.ok(geometry);
   const normal = geometry.attributes.normal;
   const position = geometry.attributes.position;
@@ -223,12 +218,13 @@ test('WaterView chunk geometry draws the outside of the stored water Mixels', ()
   assert.ok(tops > 0, 'chunk geometry has top faces');
   // The geometry top matches the stored water Mixel top exactly.
   let storedTop = -Infinity;
-  for (const m of mixels) storedTop = Math.max(storedTop, m.maxY);
+  for (const m of record.mixels) storedTop = Math.max(storedTop, m.maxY);
   assert.equal(Math.round(maxY * PER_METER), storedTop, 'geometry top matches the stored water Mixel top');
-  // A full 8 cm ocean chunk below sea level has only top faces, no walls.
+  // A full 1 cm ocean chunk below sea level has only top faces, no walls.
   assert.equal(tops, position.count, 'no inner faces or walls at the streaming edge');
+  assert.equal(batch.mesh.count, chunk.mixels.length);
   // A dry chunk has no geometry.
-  const dry = builder.buildChunk(0, 0, 3);
+  const dry = builder.buildChunk(0, 0);
   assert.equal(new WaterView({
     terrain: {scene, batch() { return null; }},
     water: new WaterVolume({world: new World()})
@@ -239,8 +235,8 @@ test('Inspector reports the same hits as a sampled reference walk on the shared 
   const world = new World();
   const field = new ElevationField();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});
-  const chunk = builder.buildChunk(0, 0, 0);
-  installChunk(world, chunk);
+  const chunk = builder.buildChunk(0, 0);
+  world.installTerrain(chunk);
 
   const camera = new T.PerspectiveCamera(68, 1, .035, 660);
   camera.position.set(.32, 20, .32);

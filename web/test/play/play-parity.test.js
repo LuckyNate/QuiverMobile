@@ -2,15 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {LodTerrainStreamer} from '../../src/engine/core/lod-streamer.js';
+import {TerrainStreamer} from '../../src/engine/core/terrain-streamer.js';
 import {Player, EYE, SIZE, CEILING, RADIUS, HEAD} from '../../src/engine/play/player.js';
 import {Controls} from '../../src/engine/play/controls.js';
 import {PER_METER, LIMIT} from '../../src/engine/core/planck.js';
 
 // Parity gate for the Player and Controls on the 1 cm Planck. The new Player
-// reads ground solidity from the shared World (installed from LOD terrain
-// chunks around the origin); the reference floor samples the same elevation
-// field over the footprint circle at 5-Planck stride. Movement constants,
+// reads ground solidity from the shared World (installed from full-resolution
+// 8 m terrain chunks around the origin); the reference floor samples the same
+// elevation field over the footprint circle at 5-Planck stride. Movement constants,
 // wrapping, jumping, flying, falling and the Planck-unit water body keep the
 // working sandbox values.
 
@@ -52,7 +52,7 @@ function exactFloor(x, z) {
 
 function streamedWorld() {
   const world = new World();
-  const streamer = new LodTerrainStreamer({world, field, budget: 64});
+  const streamer = new TerrainStreamer({world, field, budget: 1});
   streamer.update(0, 0);
   while (streamer.pendingCount) streamer.update(0, 0);
   return {world, streamer};
@@ -61,8 +61,8 @@ function streamedWorld() {
 test('Player floor follows the terrain elevation field over the swept footprint', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Stay inside the 1.28 m LOD 0 square (its four 1 cm chunks cover
-  // [0, 1.28) m here): the 0.25 m footprint stays inside the 1 cm region.
+  // Stay inside the first full-resolution 8 m chunk: the 0.25 m footprint
+  // stays inside the loaded 1 cm region.
   let samples = 0;
   for (const x of [.32, .38, .44, .50, .56]) for (const z of [.32, .38, .44, .50, .56]) {
     const floor = player.floor(x, z);
@@ -73,7 +73,7 @@ test('Player floor follows the terrain elevation field over the swept footprint'
     samples++;
   }
   assert.ok(samples > 20);
-  // Across LOD levels the floor stays the sampled World column height.
+  // Across the court the floor stays the sampled World column height.
   for (const x of [.05, 1.3, 1.9]) for (const z of [.22, .8, 2.2])
     assert.equal(player.floor(x, z), referenceFloor(x, z, world), `floor matches World columns at (${x}, ${z})`);
   assert.equal(player.column(10, 20), field.height(10, 20), 'column surface is the field height in Plancks');
@@ -83,7 +83,7 @@ test('Player floor follows the terrain elevation field over the swept footprint'
 test('Player advance matches the reference movement step for step', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Start inside the LOD 0 square, standing on the terrain.
+  // Start inside the chunky court, standing on the terrain.
   player.x = .32; player.z = .32; player.yaw = 0; player.pitch = 0;
   player.vy = 0; player.flying = false; player.grounded = true;
   player.y = player.floor(player.x, player.z) + EYE;

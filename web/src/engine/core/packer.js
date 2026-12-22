@@ -199,18 +199,20 @@ const COLUMN_SPAN = 65; // local starts in [0, 64), ends in (start, 64]
  * @param {*} [domain.occupant=null] occupant shared by every emitted Mixel
  * @returns {Mixel[]}
  */
-export function packColumnCodes({x: originX = 0, y: originY = 0, z: originZ = 0, w, l, codes, occupant = null}) {
+export function packColumnCodes({x: originX = 0, y: originY = 0, z: originZ = 0, w, l, codes, occupant = null, span = COLUMN_SPAN}) {
   if (!Number.isInteger(originX) || !Number.isInteger(originY) || !Number.isInteger(originZ))
     throw new TypeError('Packing domain origin must be integers');
   if (!Number.isInteger(w) || !Number.isInteger(l) || w <= 0 || l <= 0)
     throw new RangeError('Packing domain extents must be positive integers');
+  if (!Number.isInteger(span) || span <= 1)
+    throw new RangeError('Column code span must be an integer greater than 1');
   if (!codes || codes.length !== w * l)
     throw new TypeError('Column code length must equal w * l');
-  const host = new Uint16Array(w * l);
+  const host = new Uint32Array(w * l);
   let remaining = 0;
   for (let n = 0; n < codes.length; n++) {
     const code = codes[n];
-    if (!Number.isInteger(code) || code < 0 || code >= COLUMN_SPAN * COLUMN_SPAN)
+    if (!Number.isInteger(code) || code < 0 || code >= span * span)
       throw new RangeError('Column code out of range');
     host[n] = code;
     if (code) remaining++;
@@ -236,7 +238,7 @@ export function packColumnCodes({x: originX = 0, y: originY = 0, z: originZ = 0,
       for (let i = 0; i < run; i++) host[row + i] = 0;
     }
     remaining -= run * depth;
-    const hi = code % COLUMN_SPAN, lo = (code - hi) / COLUMN_SPAN;
+    const hi = code % span, lo = (code - hi) / span;
     if (hi <= lo) throw new RangeError('Column code has an empty range');
     out.push(new Mixel(originX + lx, originY + lo, originZ + lz, run, hi - lo, depth, occupant));
   }
@@ -296,6 +298,84 @@ export function packHeightfield({x: originX = 0, y: originY = 0, z: originZ = 0,
       for (let dx = 0; dx < runX; dx++) owned[row + dx] = 1;
     }
     out.push(new Mixel(originX + x, originY + y, originZ + z, runX, runY, runZ, occupant));
+  }
+  return out;
+}
+
+/**
+ * Greedy slab packer for a tall heightfield (chunk edge up to 800 Plancks).
+ *
+ * Each column is filled from 0 up to `heights[col]` (local, 0..h). The
+ * packer scans columns in Z/X order and emits one full Mixel per slab:
+ *
+ *   1. Start at the lowest uncovered cell of the column.
+ *   2. Extend along X while neighbours share that base and have solid cells.
+ *   3. Raise the slab to the lowest column top in the run, so the slab is
+ *      full for every column in it.
+ *   4. Extend along Z while every column of the next row still covers the
+ *      whole slab.
+ *
+ * A per-column covered height keeps coverage contiguous from the bottom, so
+ * memory is O(w*l) rather than a dense w*l*h volume. Smooth terrain packs
+ * into a small number of big slabs, which keeps the stored Mixel count low
+ * while every emitted prism is a disjoint set of full Plancks.
+ */
+export function packHeightSlabs({x: originX = 0, y: originY = 0, z: originZ = 0, w, h, l, heights, occupant = null}) {
+  if (!Number.isInteger(originX) || !Number.isInteger(originY) || !Number.isInteger(originZ))
+    throw new TypeError('Packing domain origin must be integers');
+  if (!Number.isInteger(w) || !Number.isInteger(l) || w <= 0 || l <= 0)
+    throw new RangeError('Packing domain extents must be positive integers');
+  if (!Number.isInteger(h) || h <= 0)
+    throw new RangeError('Heightfield layer height must be a positive integer');
+  if (!heights || heights.length !== w * l)
+    throw new TypeError('Heightfield length must equal w * l');
+  const H = new Int32Array(w * l);
+  let any = 0, full = true, min = h;
+  for (let n = 0; n < heights.length; n++) {
+    const v = heights[n];
+    if (!Number.isInteger(v) || v < 0 || v > h)
+      throw new RangeError('Heightfield extent out of range');
+    H[n] = v;
+    if (v > 0) any++;
+    if (v < h) full = false;
+    if (v < min) min = v;
+  }
+  if (!any) return [];
+  if (full) return [new Mixel(originX, originY, originZ, w, h, l, occupant)];
+  const cover = new Int32Array(w * l);
+  const out = [];
+  for (let z0 = 0; z0 < l; z0++) for (let x0 = 0; x0 < w; x0++) {
+    const col = x0 + w * z0;
+    while (cover[col] < H[col]) {
+      const y0 = cover[col];
+      let rx = 1;
+      while (x0 + rx < w) {
+        const c = col + rx;
+        if (cover[c] !== y0 || H[c] <= y0) break;
+        rx++;
+      }
+      let minH = y0 + 1;
+      for (let i = 0; i < rx; i++) {
+        const v = H[col + i];
+        if (v < minH) minH = v;
+      }
+      const ry = minH - y0;
+      let rz = 1;
+      scanZ: while (z0 + rz < l) {
+        const row = (z0 + rz) * w + x0;
+        for (let i = 0; i < rx; i++) {
+          const c = row + i;
+          if (cover[c] !== y0 || H[c] < y0 + ry) break scanZ;
+        }
+        rz++;
+      }
+      const top = y0 + ry;
+      for (let dz = 0; dz < rz; dz++) {
+        const row = (z0 + dz) * w + x0;
+        cover.fill(top, row, row + rx);
+      }
+      out.push(new Mixel(originX + x0, originY + y0, originZ + z0, rx, ry, rz, occupant));
+    }
   }
   return out;
 }

@@ -5,7 +5,7 @@ import {Mixel} from '../../src/engine/core/mixel.js';
 import {Partition, buildChunk, chunkOccupied} from '../../src/engine/core/octree.js';
 import {flattenChunk} from '../../src/engine/core/raycast.js';
 import {packHeightfield} from '../../src/engine/core/packer.js';
-import {CHUNK, LIMIT, PERIOD, wrap} from '../../src/engine/core/planck.js';
+import {ROOT, LIMIT, PERIOD, wrap} from '../../src/engine/core/planck.js';
 
 // Reference Planck-by-Planck Amanatides-Woo traversal using only the shared
 // octree occupancy query. Used to check the flattened layer jumps.
@@ -92,7 +92,7 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
       {cx: 0, cy: 0, cz: 0, root: true},
       {cx: 1, cy: 0, cz: 0, root: false}
     ],
-    mixels: [new Mixel(0, 0, 0, CHUNK, CHUNK, CHUNK, earth)]
+    mixels: [new Mixel(0, 0, 0, ROOT, ROOT, ROOT, earth)]
   });
   const down = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {reach: 100});
   assert.deepEqual([down.x, down.y, down.z], [10, 63, 11]);
@@ -166,7 +166,7 @@ test('flattenChunk layers agree with the chunk octree at every local Planck', ()
 
   let coarse = 0;
   const bricks = new Uint32Array(16);
-  for (let z = 0; z < CHUNK; z++) for (let y = 0; y < CHUNK; y++) for (let x = 0; x < CHUNK; x++) {
+  for (let z = 0; z < ROOT; z++) for (let y = 0; y < ROOT; y++) for (let x = 0; x < ROOT; x++) {
     const occupied = chunkOccupied(root, x, y, z);
     const voxel = x | (y << 6) | (z << 12);
     assert.equal((flat.voxels[voxel >>> 5] >>> (voxel & 31)) & 1, occupied ? 1 : 0,

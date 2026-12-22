@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {TerrainSource} from '../../src/engine/core/terrain-source.js';
 import {RegionStreamer} from '../../src/engine/core/region-streamer.js';
-import {WIDTH, CHUNK, PERIOD, LIMIT, SIDE, tileHash} from '../../src/engine/core/planck.js';
+import {WIDTH, ROOT, PERIOD, LIMIT, SIDE, tileHash} from '../../src/engine/core/planck.js';
 
 const chunkCountOf = tile => tile.layers.reduce(
   (n, l) => n + (l.roots[0] !== false ? 1 : 0) + (l.roots[1] !== false ? 1 : 0), 0);
@@ -13,7 +13,7 @@ function fakeSource() {
     world: null,
     built: [], installed: [], removed: [],
     buildTile(i, k) {
-      const tile = {i, k, x: i * WIDTH, z: k * CHUNK, layers: [], mixels: []};
+      const tile = {i, k, x: i * WIDTH, z: k * ROOT, layers: [], mixels: []};
       source.built.push(tile);
       return tile;
     },

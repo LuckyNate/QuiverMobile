@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {MaterialRegistry} from '../../src/engine/core/material.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {LIMIT, PERIOD, CHUNK, WIDTH, tileHash} from '../../src/engine/core/planck.js';
+import {LIMIT, PERIOD, ROOT, WIDTH, tileHash} from '../../src/engine/core/planck.js';
 import {Player} from '../../src/engine/play/player.js';
 import {WaterSettings, WATER_DEFAULTS} from '../../src/engine/water/settings.js';
 import {SurfaceSolver} from '../../src/engine/water/surface-solver.js';
@@ -179,7 +179,7 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
     assert.equal(m.occupant, water, 'water Mixels use the shared water material');
     assert.equal(m.occupant.solid, false);
     assert.equal(world.mixels.has(m), true);
-    assert.equal(m.x >= 0 && m.z >= 0 && m.maxX <= WIDTH && m.maxZ <= CHUNK, true);
+    assert.equal(m.x >= 0 && m.z >= 0 && m.maxX <= WIDTH && m.maxZ <= ROOT, true);
     assert.equal(m.y >= -20 && m.maxY <= 0, true);
   }
   assert.equal(volume.dirty.has(tileHash(0, 0)), true);
@@ -187,7 +187,7 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
     assert.equal(volume.dirty.has(tileHash(di, dk)), true, `neighbour ${di},${dk} dirty`);
 
   // Every cell in tile (0, 0) matches floor -> water -> air, and terrain is unchanged.
-  for (let z = 0; z < CHUNK; z++) for (let x = 0; x < WIDTH; x++) {
+  for (let z = 0; z < ROOT; z++) for (let x = 0; x < WIDTH; x++) {
     const floor = volume.floor(x, z);
     if (floor === -LIMIT) {
       for (const y of [-20, -10, -1, 0, 5]) {
@@ -249,19 +249,19 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
 test('WetPlanckPublisher emits one full Mixel for a tile-wide uniform wet layer', () => {
   const world = new World();
   const earth = world.materials.get('earth');
-  world.addMixel(new Mixel(0, -100, 0, WIDTH, 10, CHUNK, earth));
+  world.addMixel(new Mixel(0, -100, 0, WIDTH, 10, ROOT, earth));
   const volume = new WaterVolume({world});
   const publisher = new WetPlanckPublisher({world, volume, materialId: 'water'});
   const mixels = publisher.publish(TILE);
   assert.ok(mixels.length >= 2);
-  const full = mixels.find(m => m.y === -CHUNK && m.maxY === 0);
+  const full = mixels.find(m => m.y === -ROOT && m.maxY === 0);
   assert.ok(full, 'layer -64..-1 is one full Mixel');
   assert.equal(full.w, WIDTH);
-  assert.equal(full.h, CHUNK);
-  assert.equal(full.l, CHUNK);
+  assert.equal(full.h, ROOT);
+  assert.equal(full.l, ROOT);
   assert.equal(full.x, 0);
   assert.equal(full.z, 0);
-  assert.equal(sumVolume(mixels), WIDTH * CHUNK * 90);
+  assert.equal(sumVolume(mixels), WIDTH * ROOT * 90);
   assert.equal(world.materialAt(0, -1, 0), world.materials.get('water'));
   assert.equal(world.materialAt(0, -90, 0), world.materials.get('water'));
   assert.equal(world.materialAt(0, -91, 0), earth);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {LIMIT, PER_METER, WIDTH, CHUNK, tileHash} from '../../src/engine/core/planck.js';
+import {LIMIT, PER_METER, WIDTH, ROOT, CHUNK, tileHash} from '../../src/engine/core/planck.js';
 import {LiveSession} from '../../src/game/live-session.js';
 import {WaterVolume} from '../../src/engine/water/water-volume.js';
 import {ColumnWaveSolver, WAVE_STEP} from '../../src/engine/water/column-waves.js';
@@ -299,7 +299,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   const session = lowSession(solver);
   const px = Math.floor(lowCenter.x * PER_METER), pz = Math.floor(lowCenter.z * PER_METER);
   const chunk = session.streamer.chunkAt(px, pz);
-  assert.equal(chunk.lod, 0, 'the chunk under the player is 1 cm');
+  assert.equal(chunk.edge, 800, 'the chunk under the player is a full-resolution 8 m chunk');
   const id = chunk.key;
   const record = session.publisher.published.get(id);
   const mixels = record.mixels;
@@ -336,7 +336,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   assert.equal(session.world.mixelCount, terrainMixels + session.publisher.mixelCount);
 
   // Sampled columns across the 1 cm chunk match the volume's integer tops.
-  for (let lz = 1; lz < CHUNK; lz += 9) for (let lx = 2; lx < CHUNK; lx += 13) {
+  for (let lz = 1; lz < CHUNK; lz += 97) for (let lx = 2; lx < CHUNK; lx += 89) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const top = session.volume.surface(x, z);
     assert.equal(session.world.topOccupiedAt(x, z), top - 1, `top at ${x},${z}`);
@@ -380,7 +380,7 @@ test('LiveSession stepWater excites waves with the player body wake and skips dr
   assert.ok(solver.active, 'the moving body leaves a wake');
   assert.ok(dirty, 'the wake was published to the shared chunk');
   let waveColumns = 0;
-  for (let lz = 0; lz < CHUNK; lz += 2) for (let lx = 0; lx < CHUNK; lx += 2) {
+  for (let lz = 0; lz < CHUNK; lz += 25) for (let lx = 0; lx < CHUNK; lx += 25) {
     if (session.volume.surface(chunk.x + lx, chunk.z + lz) !== 0) waveColumns++;
   }
   assert.ok(waveColumns > 0, 'quantized wave tops are visible in the chunk');

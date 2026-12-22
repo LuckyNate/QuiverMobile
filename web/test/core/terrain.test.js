@@ -5,7 +5,7 @@ import {ElevationField} from '../../src/engine/core/elevation-field.js';
 import {TerrainTileBuilder} from '../../src/engine/core/terrain-tile-builder.js';
 import {TerrainSource} from '../../src/engine/core/terrain-source.js';
 import {chunkOccupied} from '../../src/engine/core/octree.js';
-import {WIDTH, CHUNK, SIDE, PERIOD, LIMIT} from '../../src/engine/core/planck.js';
+import {WIDTH, ROOT, SIDE, PERIOD, LIMIT} from '../../src/engine/core/planck.js';
 
 test('ElevationField is periodic, deterministic, integer height in Plancks', () => {
   const field = new ElevationField();
@@ -45,19 +45,19 @@ test('TerrainTileBuilder builds full support layers, exact heights and matching 
   assert.equal(tile.k, 0);
   assert.equal(tile.x, 0);
   assert.equal(tile.z, 0);
-  assert.equal(tile.heights.length, WIDTH * CHUNK);
+  assert.equal(tile.heights.length, WIDTH * ROOT);
   assert.equal(tile.heights[3 + WIDTH * 5], field.height(3, 5));
   assert.equal(tile.base, -LIMIT, 'support starts at the bottom of the world');
-  assert.equal(tile.top % CHUNK, 0);
-  assert.ok(tile.top >= tile.high && tile.top < tile.high + CHUNK);
-  assert.equal(tile.layers.length, (tile.top - tile.base) / CHUNK);
+  assert.equal(tile.top % ROOT, 0);
+  assert.ok(tile.top >= tile.high && tile.top < tile.high + ROOT);
+  assert.equal(tile.layers.length, (tile.top - tile.base) / ROOT);
   assert.ok(tile.layers.length > 1);
 
-  assert.equal(tile.layers[0].cy, -LIMIT / CHUNK, 'vertical chunk range comes from LIMIT, not SIDE');
+  assert.equal(tile.layers[0].cy, -LIMIT / ROOT, 'vertical chunk range comes from LIMIT, not SIDE');
   assert.equal(tile.layers[0].base, -LIMIT);
   assert.deepEqual(tile.layers[0].roots, [true, true], 'bottom layer is uniformly full');
   assert.equal(tile.layers[0].mixels.length, 1);
-  assert.equal(tile.layers[0].mixels[0].volume, WIDTH * CHUNK * CHUNK);
+  assert.equal(tile.layers[0].mixels[0].volume, WIDTH * ROOT * ROOT);
   assert.equal(tile.layers[0].mixels[0].occupant, material);
   assert.deepEqual([tile.layers[0].mixels[0].x, tile.layers[0].mixels[0].y, tile.layers[0].mixels[0].z],
     [0, -LIMIT, 0]);
@@ -65,22 +65,22 @@ test('TerrainTileBuilder builds full support layers, exact heights and matching 
   let flat = 0, partial = 0;
   for (let n = 0; n < tile.layers.length; n++) {
     const layer = tile.layers[n];
-    assert.equal(layer.cy, -LIMIT / CHUNK + n, 'layers are contiguous from the bottom');
-    assert.equal(layer.base, tile.base + n * CHUNK);
+    assert.equal(layer.cy, -LIMIT / ROOT + n, 'layers are contiguous from the bottom');
+    assert.equal(layer.base, tile.base + n * ROOT);
     assert.equal(layer.roots.length, 2);
     assert.ok(layer.mixels.length > 0);
     let volume = 0;
     for (const m of layer.mixels) {
       assert.equal(m.occupant, material);
-      assert.ok(m.y >= layer.base && m.maxY <= layer.base + CHUNK, 'Mixel stays inside its layer');
-      assert.ok(m.h > 0 && m.h <= CHUNK);
+      assert.ok(m.y >= layer.base && m.maxY <= layer.base + ROOT, 'Mixel stays inside its layer');
+      assert.ok(m.h > 0 && m.h <= ROOT);
       assert.ok(m.x >= tile.x && m.maxX <= tile.x + WIDTH);
-      assert.ok(m.z >= tile.z && m.maxZ <= tile.z + CHUNK);
+      assert.ok(m.z >= tile.z && m.maxZ <= tile.z + ROOT);
       volume += m.volume;
     }
     let solidCount = 0;
-    for (let lz = 0; lz < CHUNK; lz++) for (let lx = 0; lx < WIDTH; lx++) {
-      const nSolid = Math.max(0, Math.min(CHUNK, tile.heights[lx + WIDTH * lz] - layer.base));
+    for (let lz = 0; lz < ROOT; lz++) for (let lx = 0; lx < WIDTH; lx++) {
+      const nSolid = Math.max(0, Math.min(ROOT, tile.heights[lx + WIDTH * lz] - layer.base));
       solidCount += nSolid;
     }
     assert.equal(volume, solidCount, `layer ${layer.cy} Mixels cover every solid Planck once`);
@@ -88,12 +88,12 @@ test('TerrainTileBuilder builds full support layers, exact heights and matching 
     else {
       partial++;
       // Check the built roots against the height field at every Planck.
-      for (let lz = 0; lz < CHUNK; lz++) for (let lx = 0; lx < WIDTH; lx++) {
+      for (let lz = 0; lz < ROOT; lz++) for (let lx = 0; lx < WIDTH; lx++) {
         const h = tile.heights[lx + WIDTH * lz];
-        for (let ly = 0; ly < CHUNK; ly++) {
+        for (let ly = 0; ly < ROOT; ly++) {
           const solid = layer.base + ly < h;
-          const root = layer.roots[lx < CHUNK ? 0 : 1];
-          assert.equal(chunkOccupied(root, lx % CHUNK, ly, lz), solid, `root at ${lx},${ly},${lz}`);
+          const root = layer.roots[lx < ROOT ? 0 : 1];
+          assert.equal(chunkOccupied(root, lx % ROOT, ly, lz), solid, `root at ${lx},${ly},${lz}`);
         }
       }
     }
@@ -118,8 +118,8 @@ test('TerrainTileBuilder wraps tile indices on the fixed world period', () => {
   assert.equal(negative.i, PERIOD / WIDTH - 1);
   assert.equal(negative.k, SIDE - 1);
   assert.equal(negative.x, (PERIOD / WIDTH - 1) * WIDTH);
-  assert.equal(negative.z, (SIDE - 1) * CHUNK);
-  assert.equal(negative.heights[0], field.height(-WIDTH, -CHUNK));
+  assert.equal(negative.z, (SIDE - 1) * ROOT);
+  assert.equal(negative.heights[0], field.height(-WIDTH, -ROOT));
   assert.equal(negative.layers[0].mixels[0].x, negative.x);
 
   assert.throws(() => builder.buildTile(0.5, 0), TypeError);
@@ -135,9 +135,9 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
   const earth = source.material;
 
   const samples = [];
-  for (let lz = 0; lz < CHUNK; lz += 13) for (let lx = 0; lx < WIDTH; lx += 17) {
+  for (let lz = 0; lz < ROOT; lz += 13) for (let lx = 0; lx < WIDTH; lx += 17) {
     const h = tile.heights[lx + WIDTH * lz];
-    for (const y of [-LIMIT, -LIMIT + 1, -CHUNK, 0, h - 1, h, h + CHUNK, LIMIT - 1])
+    for (const y of [-LIMIT, -LIMIT + 1, -ROOT, 0, h - 1, h, h + ROOT, LIMIT - 1])
       if (y >= -LIMIT && y < LIMIT) samples.push({lx, y, lz, solid: y < h});
   }
   assert.ok(samples.length > 100);
@@ -176,7 +176,7 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
 
   assert.throws(() => source.tileOccupied(tile, -1, 0, 0), RangeError);
   assert.throws(() => source.tileOccupied(tile, WIDTH, 0, 0), RangeError);
-  assert.throws(() => source.tileOccupied(tile, 0, 0, CHUNK), RangeError);
+  assert.throws(() => source.tileOccupied(tile, 0, 0, ROOT), RangeError);
   assert.throws(() => source.tileOccupied(tile, 0.5, 0, 0), TypeError);
   assert.throws(() => new TerrainSource({world, materialId: 'unknown'}), /not registered/);
   assert.throws(() => new TerrainSource({}), TypeError);

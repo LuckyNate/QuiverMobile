@@ -21,7 +21,7 @@
  * `changes` stays empty; wet Plancks are published into the shared World by
  * WetPlanckPublisher, which marks core tile hashes in `dirty`.
  */
-import {LIMIT, PERIOD, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
+import {LIMIT, PERIOD, WIDTH, ROOT, wrap, tileHash} from '../core/planck.js';
 import {WaterSettings} from './settings.js';
 import {SurfaceSolver} from './surface-solver.js';
 import {traceWaterColumns} from './water-ray.js';
@@ -129,6 +129,6 @@ export class WaterVolume {
 
   /** Mark the core tile covering a Planck column as dirty for the view. */
   invalidate(x, z) {
-    this.dirty.add(tileHash(Math.floor(x / WIDTH), Math.floor(z / CHUNK)));
+    this.dirty.add(tileHash(Math.floor(x / WIDTH), Math.floor(z / ROOT)));
   }
 }

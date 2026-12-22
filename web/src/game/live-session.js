@@ -1,19 +1,17 @@
 /**
  * LiveSession — headless state for the passive live sandbox.
  *
- * Owns the one shared World, the square LOD terrain streamer (1 cm, 2 cm,
- * 4 cm and 8 cm chunks around the player by square distance), the passive
- * water volume and LOD wet-chunk publisher, and the Player. The live shell
- * (game/passive-sandbox.js) attaches the new view classes to the same World.
- * No view or DOM code lives here, so streaming and water publication can be
- * tested without a browser.
+ * Owns the one shared World, the 3 x 3 court streamer of full-resolution 8 m
+ * terrain chunks around the player, the passive water volume and wet-chunk
+ * publisher, and the Player. The live shell (game/passive-sandbox.js) attaches
+ * the new view classes to the same World. No view or DOM code lives here, so
+ * streaming and water publication can be tested without a browser.
  *
  * The legacy sandbox (game/sandbox.js) stays in place for parity tests.
  */
 import {World} from '../engine/core/world.js';
 import {ElevationField} from '../engine/core/elevation-field.js';
-import {LodTerrainStreamer} from '../engine/core/lod-streamer.js';
-import {LOD_REACH} from '../engine/core/lod-terrain.js';
+import {TerrainStreamer} from '../engine/core/terrain-streamer.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, wrap} from '../engine/core/planck.js';
 import {Player, SIZE} from '../engine/play/player.js';
 import {WaterSettings} from '../engine/water/settings.js';
@@ -29,7 +27,6 @@ export class LiveSession {
    * @param {World} [options.world] shared World
    * @param {ElevationField} [options.field] shared terrain height field
    * @param {WaterSettings} [options.settings] passive water settings
-   * @param {number} [options.reach=LOD_REACH] square LOD reach in Plancks
    * @param {number} [options.budget=1] chunks built per streamer update
    * @param {ColumnWaveSolver} [options.wave] columnar wave solver for the live water
    */
@@ -37,14 +34,13 @@ export class LiveSession {
     world = new World(),
     field = new ElevationField(),
     settings = new WaterSettings(),
-    reach = LOD_REACH,
     budget = 1,
     wave = null
   } = {}) {
     this.world = world;
     this.field = field;
     this.settings = settings;
-    this.streamer = new LodTerrainStreamer({world, field, reach, budget});
+    this.streamer = new TerrainStreamer({world, field, budget});
     this.wave = wave ?? new ColumnWaveSolver({
       seaLevel: settings.seaLevel, radius: 80, follow: 24, speed: 40, wind: 8
     });
@@ -82,7 +78,7 @@ export class LiveSession {
    * Stream terrain and passive water around a horizontal position in metres.
    * Terrain installs and removes happen in the shared World through the
    * streamer; the publisher then adds or removes the same chunks' wet
-   * Plancks at the chunk's LOD cell size.
+   * Plancks at full 1 cm resolution.
    * @returns {Array<{type:'add'|'remove',id:number,chunk:object}>} this update's changes
    */
   update(x, z) {
@@ -110,8 +106,8 @@ export class LiveSession {
     const record = this.streamer.chunkAt(x, z);
     if (!record) return -LIMIT;
     const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
-    const ix = Math.min(CHUNK - 1, Math.floor((wx - record.x) / record.cell));
-    const iz = Math.min(CHUNK - 1, Math.floor((wz - record.z) / record.cell));
+    const ix = Math.min(CHUNK - 1, Math.floor(wx - record.x));
+    const iz = Math.min(CHUNK - 1, Math.floor(wz - record.z));
     return record.heights[ix + CHUNK * iz];
   }
 
@@ -168,8 +164,9 @@ export class LiveSession {
   }
 
   /**
-   * Stream around the home corner until the LOD court is loaded, then place
-   * the player on solid ground. The queued changes are left for takeChanges().
+   * Stream around the home corner until the 3 x 3 chunk court is loaded, then
+   * place the player on solid ground. The queued changes are left for
+   * takeChanges().
    */
   home() {
     const px = wrap(HOME * PER_METER, PERIOD);

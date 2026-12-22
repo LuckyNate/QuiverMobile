@@ -18,7 +18,7 @@
  * Every wet Planck is a real full Planck record in the World; no mesh or
  * surface is built here.
  */
-import {CHUNK, WIDTH, LIMIT, tileHash} from '../core/planck.js';
+import {ROOT, WIDTH, LIMIT, tileHash} from '../core/planck.js';
 import {Mixel} from '../core/mixel.js';
 import {packColumnCodes} from '../core/packer.js';
 
@@ -45,7 +45,7 @@ export class WetPlanckPublisher {
     /** Published tiles keyed by canonical tile hash: {tile, mixels, floors, tops, layers}. */
     this.published = new Map();
     /** Scratch column codes for layer packing. */
-    this.codes = new Uint16Array(WIDTH * CHUNK);
+    this.codes = new Uint16Array(WIDTH * ROOT);
   }
 
   /**
@@ -74,21 +74,21 @@ export class WetPlanckPublisher {
    * partial layer, or an empty array when the layer holds no water.
    */
   layerMixels(tile, cy, floors, tops) {
-    const W = WIDTH, C = CHUNK, base = cy * CHUNK, codes = this.codes;
+    const W = WIDTH, C = ROOT, base = cy * ROOT, codes = this.codes;
     let full = true;
     for (let col = 0; col < W * C; col++) {
-      if (floors[col] === -LIMIT || floors[col] > base || tops[col] < base + CHUNK) {
+      if (floors[col] === -LIMIT || floors[col] > base || tops[col] < base + ROOT) {
         full = false;
         break;
       }
     }
-    if (full) return [new Mixel(tile.x, base, tile.z, W, CHUNK, C, this.material)];
+    if (full) return [new Mixel(tile.x, base, tile.z, W, ROOT, C, this.material)];
     codes.fill(0);
     let count = 0;
     for (let col = 0; col < W * C; col++) {
       if (floors[col] === -LIMIT) continue;
       const lo = Math.max(base, floors[col]) - base;
-      const hi = Math.min(base + CHUNK, tops[col]) - base;
+      const hi = Math.min(base + ROOT, tops[col]) - base;
       if (hi > lo) {
         codes[col] = lo * COLUMN_SPAN + hi;
         count++;
@@ -109,7 +109,7 @@ export class WetPlanckPublisher {
     if (!tile || !Number.isInteger(tile.i) || !Number.isInteger(tile.k) ||
         !Number.isInteger(tile.x) || !Number.isInteger(tile.z))
       throw new TypeError('WetPlanckPublisher expects a fixed tile with integer i, k, x and z');
-    const W = WIDTH, C = CHUNK;
+    const W = WIDTH, C = ROOT;
     const floors = new Int32Array(W * C);
     const tops = new Int32Array(W * C);
     let minFloor = Infinity, maxTop = -Infinity;
@@ -131,8 +131,8 @@ export class WetPlanckPublisher {
     }
     const layers = new Map(), mixels = [];
     if (maxTop > minFloor) {
-      const firstCy = Math.floor(Math.max(-LIMIT, minFloor) / CHUNK);
-      const lastCy = Math.floor((Math.min(LIMIT, maxTop) - 1) / CHUNK);
+      const firstCy = Math.floor(Math.max(-LIMIT, minFloor) / ROOT);
+      const lastCy = Math.floor((Math.min(LIMIT, maxTop) - 1) / ROOT);
       for (let cy = firstCy; cy <= lastCy; cy++) {
         const layer = this.layerMixels(tile, cy, floors, tops);
         if (!layer.length) continue;
@@ -173,7 +173,7 @@ export class WetPlanckPublisher {
     const id = typeof tileOrId === 'number' ? tileOrId : tileHash(tileOrId.i, tileOrId.k);
     const record = this.published.get(id);
     if (!record) return false;
-    const W = WIDTH, C = CHUNK;
+    const W = WIDTH, C = ROOT;
     const {tile, floors, tops, layers} = record;
     let changed = false, edgeChanged = false;
     const touched = new Set();
@@ -187,9 +187,9 @@ export class WetPlanckPublisher {
       changed = true;
       if (lx === 0 || lx === W - 1 || lz === 0 || lz === C - 1) edgeChanged = true;
       if (top > old) {
-        for (let y = old; y < top; y++) touched.add(Math.floor(y / CHUNK));
+        for (let y = old; y < top; y++) touched.add(Math.floor(y / ROOT));
       } else {
-        for (let y = top; y < old; y++) touched.add(Math.floor(y / CHUNK));
+        for (let y = top; y < old; y++) touched.add(Math.floor(y / ROOT));
       }
     }
     if (!changed) return false;

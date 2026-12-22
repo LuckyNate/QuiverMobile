@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {PERIOD, CHUNK, SIDE, LIMIT, lodSIDE, lodHeight} from '../../src/engine/core/planck.js';
+import {PERIOD, ROOT, SIDE, LIMIT} from '../../src/engine/core/planck.js';
 import {
   buildChunk, chunkOccupied, setChunkOccupied, fillChunkBox, chunkKey, Partition
 } from '../../src/engine/core/octree.js';
@@ -10,8 +10,8 @@ import {packMixels} from '../../src/engine/core/packer.js';
 test('buildChunk collapses uniform empty and uniform full into booleans', () => {
   assert.equal(buildChunk(() => false), false);
   assert.equal(buildChunk(() => true), true);
-  assert.equal(buildChunk(new Uint8Array(CHUNK ** 3)), false);
-  assert.equal(buildChunk(new Uint8Array(CHUNK ** 3).fill(1)), true);
+  assert.equal(buildChunk(new Uint8Array(ROOT ** 3)), false);
+  assert.equal(buildChunk(new Uint8Array(ROOT ** 3).fill(1)), true);
   assert.throws(() => buildChunk(new Uint8Array(10)), TypeError);
 });
 
@@ -23,17 +23,17 @@ test('buildChunk addresses one Planck leaf and answers local occupancy queries',
   assert.equal(chunkOccupied(root, 13, 7, 33), false);
   assert.equal(chunkOccupied(root, 11, 7, 33), false);
   assert.equal(chunkOccupied(false, 0, 0, 0), false);
-  assert.equal(chunkOccupied(true, CHUNK - 1, CHUNK - 1, CHUNK - 1), true);
-  assert.throws(() => chunkOccupied(root, CHUNK, 0, 0), RangeError);
+  assert.equal(chunkOccupied(true, ROOT - 1, ROOT - 1, ROOT - 1), true);
+  assert.throws(() => chunkOccupied(root, ROOT, 0, 0), RangeError);
   assert.throws(() => chunkOccupied(root, 0, -1, 0), RangeError);
   assert.throws(() => chunkOccupied(root, 0.5, 0, 0), RangeError);
 });
 
 test('buildChunk matches a height field at every address in a chunk', () => {
-  const height = (x, z) => ((x * 7 + z * 13) % (CHUNK - 1)) + 1;
+  const height = (x, z) => ((x * 7 + z * 13) % (ROOT - 1)) + 1;
   const root = buildChunk((x, y, z) => y < height(x, z));
   assert.notEqual(typeof root, 'boolean');
-  for (let z = 0; z < CHUNK; z++) for (let x = 0; x < CHUNK; x++) {
+  for (let z = 0; z < ROOT; z++) for (let x = 0; x < ROOT; x++) {
     const h = height(x, z);
     assert.equal(chunkOccupied(root, x, h - 1, z), true);
     assert.equal(chunkOccupied(root, x, h, z), false);
@@ -49,11 +49,11 @@ test('setChunkOccupied expands along one path and collapses uniform nodes', () =
   assert.equal(setChunkOccupied(root, 3, 4, 5, false), false, 'empty leaf collapses to false');
 
   let full = true;
-  full = setChunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1, false);
+  full = setChunkOccupied(full, ROOT - 1, ROOT - 1, ROOT - 1, false);
   assert.notEqual(typeof full, 'boolean');
-  assert.equal(chunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1), false);
-  assert.equal(chunkOccupied(full, CHUNK - 2, CHUNK - 1, CHUNK - 1), true);
-  assert.equal(setChunkOccupied(full, CHUNK - 1, CHUNK - 1, CHUNK - 1, true), true, 'full leaf collapses to true');
+  assert.equal(chunkOccupied(full, ROOT - 1, ROOT - 1, ROOT - 1), false);
+  assert.equal(chunkOccupied(full, ROOT - 2, ROOT - 1, ROOT - 1), true);
+  assert.equal(setChunkOccupied(full, ROOT - 1, ROOT - 1, ROOT - 1, true), true, 'full leaf collapses to true');
 
   // Fill every Planck of the 2^3 octant at the chunk origin.
   let octant = false;
@@ -62,23 +62,23 @@ test('setChunkOccupied expands along one path and collapses uniform nodes', () =
   assert.equal(chunkOccupied(octant, 1, 1, 1), true);
   assert.equal(chunkOccupied(octant, 2, 0, 0), false);
   assert.equal(typeof octant, 'object', 'one full octant does not collapse the whole chunk');
-  assert.throws(() => setChunkOccupied(octant, CHUNK, 0, 0, true), RangeError);
+  assert.throws(() => setChunkOccupied(octant, ROOT, 0, 0, true), RangeError);
 });
 
 test('fillChunkBox fills a whole chunk or a sub-box with uniform collapse', () => {
-  assert.equal(fillChunkBox(false, 0, 0, 0, CHUNK, CHUNK, CHUNK, true), true);
-  assert.equal(fillChunkBox(true, 0, 0, 0, CHUNK, CHUNK, CHUNK, false), false);
-  let root = fillChunkBox(false, 60, 0, 9, CHUNK, 4, 13, true);
+  assert.equal(fillChunkBox(false, 0, 0, 0, ROOT, ROOT, ROOT, true), true);
+  assert.equal(fillChunkBox(true, 0, 0, 0, ROOT, ROOT, ROOT, false), false);
+  let root = fillChunkBox(false, 60, 0, 9, ROOT, 4, 13, true);
   assert.notEqual(typeof root, 'boolean');
-  for (let z = 9; z < 13; z++) for (let x = 60; x < CHUNK; x++) for (let y = 0; y < 4; y++) {
+  for (let z = 9; z < 13; z++) for (let x = 60; x < ROOT; x++) for (let y = 0; y < 4; y++) {
     assert.equal(chunkOccupied(root, x, y, z), true);
     if (y > 0) assert.equal(chunkOccupied(root, x, y - 1, z), true);
   }
   assert.equal(chunkOccupied(root, 59, 0, 9), false);
   assert.equal(chunkOccupied(root, 60, 0, 8), false);
   assert.equal(chunkOccupied(root, 60, 4, 9), false);
-  assert.equal(fillChunkBox(root, 60, 0, 9, CHUNK, 4, 13, false), false, 'clearing the box collapses to empty');
-  assert.throws(() => fillChunkBox(root, 0, 0, 0, CHUNK + 1, 1, 1, true), RangeError);
+  assert.equal(fillChunkBox(root, 60, 0, 9, ROOT, 4, 13, false), false, 'clearing the box collapses to empty');
+  assert.throws(() => fillChunkBox(root, 0, 0, 0, ROOT + 1, 1, 1, true), RangeError);
   assert.throws(() => fillChunkBox(root, 5, 0, 0, 5, 1, 1, true), RangeError);
   assert.throws(() => fillChunkBox(root, 0.5, 0, 0, 1, 1, 1, true), RangeError);
 });
@@ -91,14 +91,11 @@ test('chunkKey hashes fixed chunk locations with periodic X/Z and bounded Y', ()
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 1, 0));
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 0, 1));
   assert.notEqual(chunkKey(1, 0, 0), chunkKey(0, 0, 1));
-  const height = LIMIT / CHUNK;
-  assert.equal(height, 80, 'vertical chunk range is decoupled from the horizontal SIDE');
+  const height = LIMIT / ROOT;
+  assert.equal(height, 100, 'vertical chunk range comes from LIMIT / ROOT');
   assert.equal(chunkKey(0, height, 0), null);
   assert.equal(chunkKey(0, -height - 1, 0), null);
   assert.notEqual(chunkKey(0, -height, 0), null);
-  assert.notEqual(chunkKey(0, 0, 0, 1), chunkKey(0, 0, 0), 'LOD levels have distinct keys');
-  assert.equal(chunkKey(lodSIDE(3), 0, 0, 3), chunkKey(0, 0, 0, 3));
-  assert.equal(chunkKey(0, lodHeight(3), 0, 3), null);
   assert.throws(() => chunkKey(0.5, 0, 0), TypeError);
 });
 
@@ -174,9 +171,9 @@ test('Partition wraps X and Z queries, bounds Y, and keeps hidden Mixels stored'
   const vertical = new Mixel(1, 0, 1, 1, 1, 1, water);
   partition.addMixel(vertical);
   assert.equal(partition.occupiedAt(1, 0, 1), true);
-  assert.equal(partition.occupiedAt(1, -CHUNK * SIDE / 2 - 1, 1), false, 'below the world is empty');
-  assert.equal(partition.occupiedAt(1, CHUNK * SIDE / 2, 1), false, 'above the world is empty');
-  assert.equal(partition.planck(1, CHUNK * SIDE / 2, 1).occupied, false);
+  assert.equal(partition.occupiedAt(1, -LIMIT - 1, 1), false, 'below the world is empty');
+  assert.equal(partition.occupiedAt(1, LIMIT, 1), false, 'above the world is empty');
+  assert.equal(partition.planck(1, LIMIT, 1).occupied, false);
 
   // Non-overlapping Mixels can still hide one of them on all six sides. The
   // hidden Mixel stays a stored world record; skipping it is camera-only.
@@ -215,7 +212,7 @@ test('Partition.install stores prebuilt chunk roots and Mixels in bulk and rejec
   };
   const chunks = [0, 1].map(cx => ({
     cx, cy: 0, cz: 0,
-    root: buildChunk((lx, ly, lz) => solidAt(cx * CHUNK + lx, ly, lz))
+    root: buildChunk((lx, ly, lz) => solidAt(cx * ROOT + lx, ly, lz))
   }));
 
   const installed = new Partition().install({chunks, mixels});
@@ -286,26 +283,26 @@ test('Partition.topOccupiedAt finds the highest full Planck in a column across c
   const earth = {kind: 'earth'};
   partition.addMixels([
     new Mixel(5, 2, 7, 1, 3, 1, earth),
-    new Mixel(5, CHUNK + 1, 7, 1, 2, 1, earth),
+    new Mixel(5, ROOT + 1, 7, 1, 2, 1, earth),
     new Mixel(PERIOD - 1, 0, 0, 1, 1, 1, earth)
   ]);
-  assert.equal(partition.topOccupiedAt(5, 7), CHUNK + 2, 'top of the upper Mixel');
-  assert.equal(partition.topOccupiedAt(5, 7, CHUNK + 1), CHUNK + 1);
-  assert.equal(partition.topOccupiedAt(5, 7, CHUNK), 4, 'skips to the lower chunk when limited');
+  assert.equal(partition.topOccupiedAt(5, 7), ROOT + 2, 'top of the upper Mixel');
+  assert.equal(partition.topOccupiedAt(5, 7, ROOT + 1), ROOT + 1);
+  assert.equal(partition.topOccupiedAt(5, 7, ROOT), 4, 'skips to the lower chunk when limited');
   assert.equal(partition.topOccupiedAt(5, 7, 3), 3);
   assert.equal(partition.topOccupiedAt(5, 7, 1), null);
   assert.equal(partition.topOccupiedAt(6, 7), null, 'empty neighbour column');
   assert.equal(partition.topOccupiedAt(-1, 0), 0, 'wraps X through the period');
   assert.equal(partition.topOccupiedAt(PERIOD - 1, 0), 0);
   assert.equal(partition.topOccupiedAt(-1 - PERIOD, 0), 0);
-  assert.equal(partition.topOccupiedAt(5, 7, LIMIT + 100), CHUNK + 2, 'clamps to the world top');
+  assert.equal(partition.topOccupiedAt(5, 7, LIMIT + 100), ROOT + 2, 'clamps to the world top');
   assert.equal(partition.topOccupiedAt(5, 7, -LIMIT - 1), null, 'below the world is empty');
   assert.equal(new Partition().topOccupiedAt(0, 0), null);
 
   const full = new Partition();
   full.install({chunks: [{cx: 0, cy: 0, cz: 0, root: true}], mixels: []});
-  assert.equal(full.topOccupiedAt(0, 0), CHUNK - 1, 'uniform full root answers at its top');
-  assert.equal(full.topOccupiedAt(CHUNK - 1, CHUNK - 1, 10), 10, 'limited inside a uniform root');
+  assert.equal(full.topOccupiedAt(0, 0), ROOT - 1, 'uniform full root answers at its top');
+  assert.equal(full.topOccupiedAt(ROOT - 1, ROOT - 1, 10), 10, 'limited inside a uniform root');
   assert.throws(() => partition.topOccupiedAt(0.5, 0), TypeError);
   assert.throws(() => partition.topOccupiedAt(0, 0, NaN), TypeError);
 });

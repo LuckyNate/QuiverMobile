@@ -14,7 +14,7 @@
  * Parity with the legacy elevation function is checked in
  * test/core/terrain-parity.test.js.
  */
-import {PERIOD, PER_METER, WIDTH, CHUNK} from './planck.js';
+import {PERIOD, PER_METER, WIDTH, ROOT} from './planck.js';
 
 /** Integer lattice value in [-1, 1) for one periodic noise grid point. */
 function lattice(x, z) {
@@ -68,7 +68,7 @@ export class ElevationField {
    * positive integer Plancks.
    * @returns {Int16Array} heights in Plancks
    */
-  heights(x0, z0, width = WIDTH, depth = CHUNK) {
+  heights(x0, z0, width = WIDTH, depth = ROOT) {
     if (!Number.isInteger(x0) || !Number.isInteger(z0))
       throw new TypeError('Elevation origin must be integers');
     if (!Number.isInteger(width) || !Number.isInteger(depth) || width <= 0 || depth <= 0)

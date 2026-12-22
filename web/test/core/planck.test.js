@@ -2,46 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   Planck, decompose, addressFrom, wrap, chunkCoord, localCoord, tileHash,
-  PER_METER, CHUNK, DEPTH, SIDE, PERIOD, LIMIT, WIDTH,
-  LODS, LOD_COUNT, MAX_LOD, lodCell, lodEdge, lodSIDE, lodHeight, lodChunkId
+  terrainChunkCoord, chunkId, PER_METER, ROOT, CHUNK, CHUNK_SIDE, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 1 cm Plancks and 1024 m period', () => {
+test('sandbox addressing constants match 1 cm Plancks, 800 PL chunks and 1024 m period', () => {
   assert.equal(PER_METER, 100);
-  assert.equal(CHUNK, 64);
-  assert.equal(CHUNK, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
+  assert.equal(ROOT, 64, 'fixed octree root cube edge in Plancks');
+  assert.equal(ROOT, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
   assert.equal(DEPTH, 6);
-  assert.equal(SIDE, 1600, '1600 finest chunks across 1024 m');
+  assert.equal(CHUNK, 800, 'streamed terrain chunk edge is 800 Plancks = 8 m');
+  assert.equal(CHUNK_SIDE, 128, '128 chunks of 8 m across the 1024 m period');
+  assert.equal(SIDE, 1600, '1600 octree roots across 1024 m');
   assert.equal(PERIOD, 102400);
-  assert.equal(LIMIT, 5120, '51.2 m vertical half-extent in Plancks');
+  assert.equal(LIMIT, 6400, '64 m vertical half-extent in Plancks');
   assert.equal(WIDTH, 128);
   assert.equal(PERIOD / PER_METER, 1024);
-  assert.equal(CHUNK / PER_METER, 0.64, 'a finest chunk is 64 cm wide');
-  assert.equal(SIDE * CHUNK / PER_METER, 1024);
+  assert.equal(CHUNK / PER_METER, 8, 'a terrain chunk is 8 m wide');
+  assert.equal(ROOT / PER_METER, 0.64, 'an octree root is 64 cm wide');
+  assert.equal(SIDE * ROOT / PER_METER, 1024);
+  assert.equal(CHUNK_SIDE * CHUNK, PERIOD);
+  assert.equal(LIMIT % CHUNK, 0, 'vertical chunk layers tile the world box');
+  assert.equal(LIMIT % ROOT, 0, 'vertical octree root layers tile the world box');
 });
 
-test('LOD levels are 1, 2, 4 and 8 cm cell edges with chunk helpers', () => {
-  assert.deepEqual([...LODS], [1, 2, 4, 8]);
-  assert.equal(LOD_COUNT, 4);
-  assert.equal(MAX_LOD, 3);
-  for (let lod = 0; lod < LOD_COUNT; lod++) {
-    assert.equal(lodCell(lod), LODS[lod]);
-    assert.equal(lodEdge(lod), CHUNK * LODS[lod], 'a chunk stays 64 cells per edge');
-    assert.equal(lodSIDE(lod), SIDE / LODS[lod]);
-    assert.equal(lodHeight(lod), LIMIT / lodEdge(lod));
-    assert.equal(lodSIDE(lod) * lodEdge(lod), PERIOD);
-    assert.equal(lodHeight(lod) * 2 * lodEdge(lod), 2 * LIMIT);
-  }
-  assert.throws(() => lodCell(-1), RangeError);
-  assert.throws(() => lodCell(4), RangeError);
-  assert.throws(() => lodCell(1.5), RangeError);
+test('terrain chunk coordinates and ids wrap on the chunk grid', () => {
+  assert.equal(terrainChunkCoord(0), 0);
+  assert.equal(terrainChunkCoord(CHUNK - 1), 0);
+  assert.equal(terrainChunkCoord(CHUNK), 1);
+  assert.equal(terrainChunkCoord(-1), -1);
+  assert.equal(chunkId(0, 0), 0);
+  assert.equal(chunkId(CHUNK_SIDE, 0), chunkId(0, 0), 'X wraps at 128 chunks');
+  assert.equal(chunkId(0, -1), chunkId(0, CHUNK_SIDE - 1), 'Z wraps');
+  assert.equal(chunkId(-1, 0), CHUNK_SIDE - 1);
   const ids = new Set();
-  for (let lod = 0; lod < LOD_COUNT; lod++) for (const [cx, cz] of [[0, 0], [-1, 0], [1, 2], [lodSIDE(lod) - 1, 1]])
-    ids.add(lodChunkId(lod, cx, cz));
-  assert.equal(ids.size, LOD_COUNT * 4, 'chunk ids are unique across levels');
-  assert.equal(lodChunkId(0, lodSIDE(0), 0), lodChunkId(0, 0, 0), 'X wraps');
-  assert.equal(lodChunkId(3, 0, lodSIDE(3)), lodChunkId(3, 0, 0), 'Z wraps');
-  assert.throws(() => lodChunkId(4, 0, 0), RangeError);
+  for (let cz = 0; cz < CHUNK_SIDE; cz++) for (let cx = 0; cx < CHUNK_SIDE; cx++) ids.add(chunkId(cx, cz));
+  assert.equal(ids.size, CHUNK_SIDE * CHUNK_SIDE, 'every chunk has a unique id');
+  assert.throws(() => chunkId(0.5, 0), TypeError);
 });
 
 test('Planck is an immutable integer address', () => {
@@ -63,11 +59,11 @@ test('horizontal wrap uses Euclidean remainder and negative coordinates keep flo
   assert.equal(wrap(PERIOD), 0);
   assert.equal(wrap(PERIOD + 7), 7);
   assert.equal(chunkCoord(-1), -1);
-  assert.equal(localCoord(-1), CHUNK - 1);
-  assert.equal(chunkCoord(-CHUNK), -1);
-  assert.equal(localCoord(-CHUNK), 0);
-  assert.equal(chunkCoord(CHUNK + 1), 1);
-  assert.equal(localCoord(CHUNK + 1), 1);
+  assert.equal(localCoord(-1), ROOT - 1);
+  assert.equal(chunkCoord(-ROOT), -1);
+  assert.equal(localCoord(-ROOT), 0);
+  assert.equal(chunkCoord(ROOT + 1), 1);
+  assert.equal(localCoord(ROOT + 1), 1);
 });
 
 test('fractal decomposition matches the addressing worked example', () => {
@@ -90,7 +86,7 @@ test('negative addresses decompose with floor division and round-trip', () => {
 
 test('every Planck in a chunk has a unique Morton leaf address', () => {
   const seen = new Set();
-  for (let y = 0; y < CHUNK; y++) for (let z = 0; z < CHUNK; z++) for (let x = 0; x < CHUNK; x++) {
+  for (let y = 0; y < ROOT; y++) for (let z = 0; z < ROOT; z++) for (let x = 0; x < ROOT; x++) {
     const d = decompose(x, y, z);
     assert.equal(d.morton >= 0 && d.morton < 8 ** DEPTH, true);
     assert.equal(seen.has(d.morton), false, 'duplicate address decomposition');
@@ -98,7 +94,7 @@ test('every Planck in a chunk has a unique Morton leaf address', () => {
     const back = addressFrom(0, 0, 0, d.morton);
     assert.deepEqual([back.x, back.y, back.z], [x, y, z]);
   }
-  assert.equal(seen.size, CHUNK ** 3);
+  assert.equal(seen.size, ROOT ** 3);
 });
 
 test('inverse address map rejects invalid Morton codes and chunk coordinates', () => {

@@ -8,34 +8,34 @@
  * Mixel is one box and its neighbouring Mixels hide the faces between them by
  * depth, not by cutting geometry.
  *
- * LOD chunk columns are batched one InstancedMesh per chunk (`chunk.key`,
- * `lodChunkId`), positioned at the nearest periodic copy of the chunk for the
- * current camera position. `install`, `remove` and `apply` follow the
- * LodTerrainStreamer changes; the legacy tile shape `{i, k, x, z, mixels}` is
- * still accepted for the old tile path and tests.
+ * Full-resolution 800-Planck terrain chunks are batched one InstancedMesh per
+ * chunk (`chunk.key`, a chunkId), positioned at the nearest periodic copy of
+ * the chunk for the current camera position. `install`, `remove` and `apply`
+ * follow the TerrainStreamer changes; the legacy tile shape
+ * `{i, k, x, z, mixels}` is still accepted for the old tile path and tests.
  *
- * LOD replacement is dithered: each batch carries a per-instance `aFade`
+ * The far transition is dithered: each batch carries a per-instance `aFade`
  * attribute (0..1) that the shader compares against screen-space interleaved
- * gradient noise. `apply(changes, {dither: true})` fades replaced chunks in
- * from 0 while removed chunks fade out to 0, and `step(dt)` advances those
- * fades; a chunk is disposed only after its fade reaches 0. `apply(changes)`
- * without `dither` installs and removes immediately. Visibility stays a
- * display choice: distant batches are discarded by a dithered distance fade
- * beyond the LOD court (`LOD_REACH`), and no world record is ever edited or
- * removed for display reasons.
+ * gradient noise. Distant chunks fade out between 8 m and 12 m from the camera
+ * into the smooth heightfield that OverlayView draws behind them.
+ * `apply(changes, {dither: true})` fades new chunks in from 0 while removed
+ * chunks fade out to 0, and `step(dt)` advances those fades; a chunk is
+ * disposed only after its fade reaches 0. `apply(changes)` without `dither`
+ * installs and removes immediately. Visibility stays a display choice: no
+ * world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
- * from OverlayView; grid lines mark fixed chunk boundaries (`chunk.edge`
- * Plancks, one shared grid per LOD level) and the orange mark shows the
- * periodic world seam.
+ * from OverlayView; grid lines mark the 8 m chunk boundaries (`chunk.edge`
+ * Plancks) and the orange mark shows the periodic world seam.
  */
 import * as T from 'three';
-import {PERIOD, PER_METER, CHUNK, wrap, tileHash} from '../core/planck.js';
-import {LOD_REACH} from '../core/lod-terrain.js';
+import {PERIOD, PER_METER, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js';
 
 const SIZE = PERIOD / PER_METER;
-const FADE_START = LOD_REACH / PER_METER;
-const FADE_END = FADE_START + 2.56;
+// Chunks dither out toward the edge of the 3 x 3 court (one 8 m chunk away)
+// into the smooth heightfield that OverlayView draws behind them.
+const FADE_START = CHUNK / PER_METER;
+const FADE_END = FADE_START + 4;
 
 /** Seconds to dither-fade a replacement chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;
@@ -123,7 +123,7 @@ export class TerrainView {
       if(min(seam.x,seam.y)<.075)diffuseColor.rgb=vec3(1.,.4,.02);
     }`);
     };
-    /** Drawn batches keyed by lodChunkId (or legacy canonical tile hash). */
+    /** Drawn batches keyed by chunkId (or legacy canonical tile hash). */
     this.batches = new Map();
   }
 
@@ -157,7 +157,7 @@ export class TerrainView {
     const start = Math.max(0, Math.min(1, fade));
     const attr = new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(start), 1);
     geometry.setAttribute('aFade', attr);
-    const edge = (chunk.edge ?? CHUNK) / PER_METER;
+    const edge = (chunk.edge ?? ROOT) / PER_METER;
     geometry.setAttribute('aGrid', new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(edge), 1));
     const mesh = new T.InstancedMesh(geometry, this.material, mixels.length);
     const m = new T.Matrix4();

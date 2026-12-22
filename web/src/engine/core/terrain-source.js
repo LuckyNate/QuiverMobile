@@ -15,7 +15,7 @@
  * The source keeps no tile cache: RegionStreamer owns the set of loaded
  * tiles around the player and calls buildTile / install / remove.
  */
-import {CHUNK, WIDTH, LIMIT, localCoord} from './planck.js';
+import {ROOT, WIDTH, LIMIT, localCoord} from './planck.js';
 import {chunkOccupied} from './octree.js';
 import {ElevationField} from './elevation-field.js';
 import {TerrainTileBuilder} from './terrain-tile-builder.js';
@@ -43,7 +43,7 @@ export class TerrainSource {
   height(px, pz) { return this.field.height(px, pz); }
 
   /** Dense height rectangle indexed `x + width * z`, in Plancks. */
-  heights(px, pz, width = WIDTH, depth = CHUNK) {
+  heights(px, pz, width = WIDTH, depth = ROOT) {
     return this.field.heights(px, pz, width, depth);
   }
 
@@ -84,18 +84,18 @@ export class TerrainSource {
    * @param {object} tile built tile record
    * @param {number} lx tile-local X in [0, WIDTH)
    * @param {number} y world Planck Y
-   * @param {number} lz tile-local Z in [0, CHUNK)
+   * @param {number} lz tile-local Z in [0, ROOT)
    */
   tileOccupied(tile, lx, y, lz) {
     if (!Number.isInteger(lx) || !Number.isInteger(y) || !Number.isInteger(lz))
       throw new TypeError('Planck address must be integers');
-    if (lx < 0 || lx >= WIDTH || lz < 0 || lz >= CHUNK)
+    if (lx < 0 || lx >= WIDTH || lz < 0 || lz >= ROOT)
       throw new RangeError(`Tile-local column out of range: (${lx}, ${lz})`);
     if (y < -LIMIT || y >= LIMIT) return false;
     if (y < tile.base || y >= tile.top) return false;
-    const layer = tile.layers[Math.floor((y - tile.base) / CHUNK)];
+    const layer = tile.layers[Math.floor((y - tile.base) / ROOT)];
     if (!layer) return false;
-    const root = layer.roots[lx < CHUNK ? 0 : 1];
-    return chunkOccupied(root, lx % CHUNK, localCoord(y), lz);
+    const root = layer.roots[lx < ROOT ? 0 : 1];
+    return chunkOccupied(root, lx % ROOT, localCoord(y), lz);
   }
 }

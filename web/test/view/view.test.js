@@ -4,7 +4,7 @@ import * as T from 'three';
 import {World} from '../../src/engine/core/world.js';
 import {Mixel} from '../../src/engine/core/mixel.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {WIDTH, CHUNK, PERIOD, LIMIT, tileHash, wrap} from '../../src/engine/core/planck.js';
+import {WIDTH, ROOT, CHUNK, PERIOD, LIMIT, tileHash, wrap} from '../../src/engine/core/planck.js';
 import {SceneRig} from '../../src/engine/view/scene-rig.js';
 import {TerrainView, mixelMatrix} from '../../src/engine/view/terrain-view.js';
 import {OverlayView} from '../../src/engine/view/overlay-view.js';
@@ -224,7 +224,7 @@ test('WaterView builds clean outside water cubes and attaches them to terrain ba
   const ocean = view.buildGeometry({
     i: 0, k: 0, x: 0, z: 0, heights: new Int16Array(WIDTH * CHUNK).fill(-2)
   });
-  assert.equal(ocean.index.count, CHUNK * 6, 'one merged top run per Z row');
+  assert.equal(ocean.index.count, ROOT * 6, 'one merged top run per Z row');
   for (let i = 0; i < ocean.attributes.normal.count; i++)
     assert.equal(ocean.attributes.normal.getY(i), 1, 'only upward top faces');
 
@@ -247,7 +247,7 @@ test('WaterView builds clean outside water cubes and attaches them to terrain ba
   assert.equal(view.remove(tileHash(0, 0)), true);
   assert.equal(batch.surface, null);
   assert.equal(view.remove(tileHash(0, 0)), false);
-  assert.equal(view.buildGeometry({i: 5, k: 5, x: 5 * WIDTH, z: 5 * CHUNK,
+  assert.equal(view.buildGeometry({i: 5, k: 5, x: 5 * WIDTH, z: 5 * ROOT,
     heights: new Int16Array(WIDTH * CHUNK)}), null, 'dry tile has no surface');
   assert.throws(() => new WaterView({}), TypeError);
 });

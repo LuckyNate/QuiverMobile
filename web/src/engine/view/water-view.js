@@ -26,7 +26,7 @@
  * WaterView and OverlayView have both read it.
  */
 import * as T from 'three';
-import {PERIOD, LIMIT, PER_METER, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
+import {PERIOD, LIMIT, PER_METER, WIDTH, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js';
 import {HAZE, RANGE} from './scene-rig.js';
 
 /** Decode a canonical water address back to a world Planck (x, y, z). */
@@ -121,7 +121,7 @@ export class WaterView {
     if (this.water && typeof this.water.surface === 'function' &&
         (this.water.changes?.size ?? 0) === 0)
       return this.buildColumnGeometry(tile);
-    const W = WIDTH, C = CHUNK, water = this.water, heights = tile.heights;
+    const W = WIDTH, C = ROOT, water = this.water, heights = tile.heights;
     const gx0 = tile.x, gz0 = tile.z;
     let yLo = 0, yHi = 0;
     for (let p = 0; p < W * C; p++) if (heights[p] < yLo) yLo = heights[p];
@@ -207,7 +207,7 @@ export class WaterView {
    * faces are emitted, with no per-layer 3D volume scan.
    */
   buildColumnGeometry(tile) {
-    const W = WIDTH, C = CHUNK, water = this.water, gx0 = tile.x, gz0 = tile.z, S = 1 / PER_METER;
+    const W = WIDTH, C = ROOT, water = this.water, gx0 = tile.x, gz0 = tile.z, S = 1 / PER_METER;
     const floors = new Int32Array(W * C);
     const tops = new Int32Array(W * C);
     let wetColumns = 0;
@@ -309,29 +309,29 @@ export class WaterView {
   }
 
   /**
-   * Outer water geometry of one LOD chunk column. Water columns are the
-   * chunk's 64 x 64 cells of edge `record.cell` Plancks, each a full wet cell
-   * run [floor, surface) quantized to the cell grid, matching the water
-   * Mixels WetChunkPublisher stores in the shared octree. Only top faces and
-   * exposed side faces are emitted, in chunk-local metres.
+   * Outer water geometry of one full-resolution 8 m chunk. Water columns are
+   * the chunk's 800 x 800 1 cm columns, each a wet run [floor, surface),
+   * matching the water Mixels WetChunkPublisher stores in the shared World.
+   * Only top faces and exposed side faces are emitted, in chunk-local metres.
    */
   buildChunkGeometry(record) {
-    const C = CHUNK, N = C * C, water = this.water;
-    const cell = record.cell, edge = record.edge, gx0 = record.x, gz0 = record.z, S = cell / PER_METER;
-    const floors = new Int32Array(N), lows = new Int32Array(N), tops = new Int32Array(N);
+    const C = CHUNK, N = C * C, water = this.water, S = 1 / PER_METER;
+    const gx0 = record.x, gz0 = record.z;
+    const seaLevel = water.settings?.seaLevel;
+    if (Number.isInteger(seaLevel) && record.low !== undefined && record.low >= seaLevel) return null;
+    const floors = record.floors;
+    if (!floors || floors.length !== N) return null;
+    const lows = new Int32Array(N), tops = new Int32Array(N);
     let wetColumns = 0;
-    const rangeAt = (x0, z0, floor) => {
-      if (floor === -LIMIT) return null;
-      const half = cell >> 1;
-      const top = water.surface(x0 + half, z0 + half, floor);
-      const lo = Math.ceil(floor / cell) * cell, hi = Math.floor(top / cell) * cell;
-      return hi > lo ? {lo, hi} : null;
+    const rangeAt = (wx, wz, floor) => {
+      if (floor === -LIMIT || floor >= seaLevel) return null;
+      const top = water.surface(wx, wz, floor);
+      return top > floor ? {lo: floor, hi: top} : null;
     };
-    const heights = record.heights;
     for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < C; lx++) {
-      const col = lx + C * lz, floor = heights[col];
-      floors[col] = floor; lows[col] = -LIMIT; tops[col] = -LIMIT;
-      const r = rangeAt(gx0 + lx * cell, gz0 + lz * cell, floor);
+      const col = lx + C * lz, floor = floors[col];
+      lows[col] = -LIMIT; tops[col] = -LIMIT;
+      const r = rangeAt(gx0 + lx, gz0 + lz, floor);
       if (!r) continue;
       lows[col] = r.lo; tops[col] = r.hi; wetColumns++;
     }
@@ -381,8 +381,7 @@ export class WaterView {
           floorB = floors[nb];
           wetHi = tops[nb] > lows[nb] ? tops[nb] : floorB;
         } else {
-          const wx = wrap(gx0 + qx * cell, PERIOD);
-          const wz = wrap(gz0 + qz * cell, PERIOD);
+          const wx = wrap(gx0 + qx, PERIOD), wz = wrap(gz0 + qz, PERIOD);
           floorB = water.floor(wx, wz);
           if (floorB === -LIMIT) continue;
           const r = rangeAt(wx, wz, floorB);
@@ -418,9 +417,13 @@ export class WaterView {
       batch.surface.geometry.dispose();
       batch.surface = null;
     }
-    const geometry = record.cell !== undefined
-      ? this.buildChunkGeometry(record)
-      : this.buildGeometry(record);
+    let geometry;
+    if (record.edge !== undefined) {
+      const waterRecord = record.floors ? record : this.water?.world?.waterChunks?.get(id);
+      geometry = waterRecord ? this.buildChunkGeometry(waterRecord) : null;
+    } else {
+      geometry = this.buildGeometry(record);
+    }
     if (!geometry) return null;
     const surface = new T.Mesh(geometry, this.material);
     surface.renderOrder = 2;

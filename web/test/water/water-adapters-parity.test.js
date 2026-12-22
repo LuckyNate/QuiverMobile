@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import * as T from 'three';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {TerrainChunkBuilder} from '../../src/engine/core/lod-terrain.js';
-import {CHUNK, LIMIT, PER_METER, lodChunkId} from '../../src/engine/core/planck.js';
+import {TerrainChunkBuilder, chunkCells} from '../../src/engine/core/terrain-chunk.js';
+import {CHUNK, LIMIT, PER_METER, chunkId} from '../../src/engine/core/planck.js';
 import {Water as LegacyWater, elevation, elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 import {WaterVolume} from '../../src/engine/water/water-volume.js';
-import {WetChunkPublisher, wetCellRange} from '../../src/engine/water/wet-chunks.js';
+import {WetChunkPublisher} from '../../src/engine/water/wet-chunks.js';
 import {TerrainView} from '../../src/engine/view/terrain-view.js';
 import {OverlayView} from '../../src/engine/view/overlay-view.js';
 import {WaterView} from '../../src/engine/view/water-view.js';
@@ -22,28 +22,19 @@ class FakeWorker {
 const LOW_X = 838.4, LOW_Z = 899.2;
 const LOW_PX = Math.floor(LOW_X * PER_METER), LOW_PZ = Math.floor(LOW_Z * PER_METER);
 
-function lowChunk(builder, lod = 0) {
-  const edge = CHUNK * [1, 2, 4, 8][lod];
-  const cx = Math.floor(LOW_PX / edge), cz = Math.floor(LOW_PZ / edge);
-  const chunk = builder.buildChunk(cx, cz, lod);
-  assert.ok(Math.max(...chunk.heights) < -500, 'test chunk bed is below sea level');
-  assert.ok(Math.min(...chunk.heights) > -1300, 'test chunk has a deep ocean bed');
+function lowChunk(builder) {
+  const chunk = builder.buildChunk(Math.floor(LOW_PX / CHUNK), Math.floor(LOW_PZ / CHUNK));
+  assert.ok(chunk.high < -500, 'test chunk bed is below sea level');
+  assert.ok(chunk.low > -1300, 'test chunk has a deep ocean bed');
   return chunk;
-}
-
-function installChunk(world, chunk) {
-  return world.install({
-    chunks: chunk.layers.map(l => ({cx: chunk.cx, cy: l.cy, cz: chunk.cz, lod: chunk.lod, root: l.root})),
-    mixels: chunk.mixels
-  });
 }
 
 test('WaterVolume matches the legacy passive ocean on every sampled column of a low chunk', () => {
   const world = new World();
   const field = new ElevationField();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});
-  const chunk = lowChunk(builder, 0);
-  installChunk(world, chunk);
+  const chunk = lowChunk(builder);
+  world.installTerrain(chunk);
 
   const volume = new WaterVolume({world});
   const legacy = new LegacyWater((x, z) => elevation(x, z), new FakeWorker());
@@ -51,7 +42,7 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
   assert.equal(volume.changes.size, 0);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 9) for (let lx = 4; lx < CHUNK; lx += 11) {
+  for (let lz = 3; lz < CHUNK; lz += 97) for (let lx = 4; lx < CHUNK; lx += 89) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.equal(volume.floor(x, z), bed, 'World solid floor equals the terrain height');
@@ -71,72 +62,69 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
   assert.ok(wetSamples > 80 && drySamples > 100, 'samples cover wet ocean and dry bed/air');
 });
 
-test('WetChunkPublisher reproduces the ocean in the shared World for a low chunk at every LOD', () => {
-  for (const lod of [0, 2, 3]) {
-    const world = new World();
-    const field = new ElevationField();
-    const earth = world.materials.get('earth');
-    const water = world.materials.get('water');
-    const builder = new TerrainChunkBuilder({field, material: earth});
-    const chunk = lowChunk(builder, lod);
-    installChunk(world, chunk);
-    const terrainMixels = world.mixelCount;
-    const terrainChunks = world.chunkCount;
-    const cell = chunk.cell;
+test('WetChunkPublisher reproduces the ocean in the shared World for a full-resolution low chunk', () => {
+  const world = new World();
+  const field = new ElevationField();
+  const earth = world.materials.get('earth');
+  const water = world.materials.get('water');
+  const builder = new TerrainChunkBuilder({field, material: earth});
+  const chunk = lowChunk(builder);
+  world.installTerrain(chunk);
+  const terrainMixels = world.mixelCount;
 
-    const volume = new WaterVolume({world});
-    const publisher = new WetChunkPublisher({world, volume});
-    const mixels = publisher.publish(chunk);
-    assert.ok(mixels.length > 0);
-    assert.equal(publisher.mixelCount, mixels.length);
-    assert.equal(world.mixelCount, terrainMixels + mixels.length);
-    assert.ok(mixels.length >= 2, 'full and surface layers pack into greedy Mixels');
-    assert.equal(volume.dirty.has(chunk.key), true);
-    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
-      assert.equal(volume.dirty.has(lodChunkId(lod, chunk.cx + dx, chunk.cz + dz)), true, `neighbour ${dx},${dz} dirty`);
+  const volume = new WaterVolume({world});
+  const publisher = new WetChunkPublisher({world, volume});
+  const mixels = publisher.publish(chunk);
+  assert.ok(mixels.length > 0);
+  assert.equal(publisher.mixelCount, mixels.length);
+  assert.equal(world.mixelCount, terrainMixels + mixels.length);
+  assert.ok(mixels.length >= 2, 'full and surface layers pack into greedy Mixels');
+  assert.equal(world.waterChunks.size, 1);
+  assert.equal(volume.dirty.has(chunk.key), true);
+  for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
+    assert.equal(volume.dirty.has(chunkId(chunk.cx + dx, chunk.cz + dz)), true, `neighbour ${dx},${dz} dirty`);
 
-    let wetSamples = 0, drySamples = 0;
-    for (let lz = 3; lz < CHUNK; lz += 9) for (let lx = 4; lx < CHUNK; lx += 11) {
-      const x = chunk.x + lx * cell, z = chunk.z + lz * cell;
-      const bed = chunk.heights[lx + CHUNK * lz];
-      for (const y of [bed - cell - 1, bed - 1, bed, -cell, -1, 0, cell]) {
-        if (y < -LIMIT || y >= LIMIT) continue;
-        const wet = y >= Math.ceil(bed / cell) * cell && y < 0;
-        if (y < bed) {
-          assert.equal(world.materialAt(x, y, z), earth, `solid bed ${x},${y},${z}`);
-          assert.equal(world.occupiedAt(x, y, z), true);
-        } else if (wet) {
-          assert.equal(world.occupiedAt(x, y, z), true, `water occupancy ${x},${y},${z}`);
-          assert.equal(world.materialAt(x, y, z), water, `water material ${x},${y},${z}`);
-          assert.equal(world.occupantAt(x, y, z), water);
-          wetSamples++;
-        } else {
-          assert.equal(world.occupiedAt(x, y, z), false, `air ${x},${y},${z}`);
-          assert.equal(world.materialAt(x, y, z), null);
-          drySamples++;
-        }
+  let wetSamples = 0, drySamples = 0;
+  for (let lz = 3; lz < CHUNK; lz += 97) for (let lx = 4; lx < CHUNK; lx += 89) {
+    const x = chunk.x + lx, z = chunk.z + lz;
+    const bed = chunk.heights[lx + CHUNK * lz];
+    for (const y of [bed - 2, bed - 1, bed, -1, 0, 1]) {
+      if (y < -LIMIT || y >= LIMIT) continue;
+      const wet = y >= bed && y < 0;
+      if (y < bed) {
+        assert.equal(world.materialAt(x, y, z), earth, `solid bed ${x},${y},${z}`);
+        assert.equal(world.occupiedAt(x, y, z), true);
+      } else if (wet) {
+        assert.equal(world.occupiedAt(x, y, z), true, `water occupancy ${x},${y},${z}`);
+        assert.equal(world.materialAt(x, y, z), water, `water material ${x},${y},${z}`);
+        assert.equal(world.occupantAt(x, y, z), water);
+        wetSamples++;
+      } else {
+        assert.equal(world.occupiedAt(x, y, z), false, `air ${x},${y},${z}`);
+        assert.equal(world.materialAt(x, y, z), null);
+        drySamples++;
       }
-      assert.equal(world.topSolidAt(x, z), bed - 1, 'solid ground is the bed, not the water top');
-      assert.equal(world.topOccupiedAt(x, z), -1, 'water top is one Planck below sea level');
-      const range = wetCellRange(bed, 0, cell);
-      assert.ok(range && range.lo >= bed && range.hi === 0, 'wet cells cover [cell-aligned bed, 0)');
     }
-    assert.ok(wetSamples > 20 && drySamples > 20);
-
-    // Full ocean water layer at sea level, above the bed.
-    const x = chunk.x, z = chunk.z;
-    assert.equal(world.materialAt(x, -1, z), water);
-    assert.equal(world.materialAt(x, 0, z), null);
-    assert.equal(world.materialAt(x, chunk.heights[0] - 1, z), earth);
-
-    volume.dirty.clear();
-    assert.equal(publisher.remove(chunk), true);
-    assert.equal(world.mixelCount, terrainMixels);
-    assert.equal(world.topOccupiedAt(x + cell, z + cell), chunk.heights[1 + CHUNK] - 1);
-    assert.equal(world.materialAt(x + cell, -1, z + cell), null);
-    assert.equal(volume.dirty.has(chunk.key), true);
-    assert.ok(terrainChunks > 0);
+    assert.equal(world.topSolidAt(x, z), bed - 1, 'solid ground is the bed, not the water top');
+    assert.equal(world.topOccupiedAt(x, z), -1, 'water top is one Planck below sea level');
+    assert.equal(volume.floor(x, z), bed);
+    assert.equal(volume.surface(x, z), 0);
   }
+  assert.ok(wetSamples > 20 && drySamples > 20);
+
+  // Full ocean water layer at sea level, above the bed.
+  const x = chunk.x, z = chunk.z;
+  assert.equal(world.materialAt(x, -1, z), water);
+  assert.equal(world.materialAt(x, 0, z), null);
+  assert.equal(world.materialAt(x, chunk.heights[0] - 1, z), earth);
+
+  volume.dirty.clear();
+  assert.equal(publisher.remove(chunk), true);
+  assert.equal(world.mixelCount, terrainMixels);
+  assert.equal(world.waterChunks.size, 0);
+  assert.equal(world.topOccupiedAt(x + 1, z + 1), chunk.heights[1 + CHUNK] - 1);
+  assert.equal(world.materialAt(x + 1, -1, z + 1), null);
+  assert.equal(volume.dirty.has(chunk.key), true);
 });
 
 test('WaterView draws chunk water on the terrain batch and refreshes on the dirty chunk id', () => {
@@ -145,8 +133,8 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   scene.fog = new T.Fog(0xc4e2ed, HAZE, RANGE);
   const overlay = new OverlayView({scene, field: new ElevationField()});
   const builder = new TerrainChunkBuilder({field: new ElevationField(), material: world.materials.get('earth')});
-  const chunk = lowChunk(builder, 0);
-  installChunk(world, chunk);
+  const chunk = lowChunk(builder);
+  world.installTerrain(chunk);
   const terrain = new TerrainView({scene, world, overlay});
   const batch = terrain.install(chunk);
   assert.ok(batch);
@@ -180,4 +168,11 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.equal(view.remove(chunk.key), true);
   assert.equal(batch.surface, null);
   assert.equal(batch.mesh.children.length, 0);
+});
+
+test('chunkCells returns the nine 8 m chunks of the court', () => {
+  const cells = chunkCells(LOW_PX, LOW_PZ);
+  assert.equal(cells.length, 9);
+  assert.equal(new Set(cells.map(c => c.id)).size, 9);
+  assert.ok(cells.every(c => c.edge === CHUNK));
 });
