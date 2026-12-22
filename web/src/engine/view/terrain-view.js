@@ -14,10 +14,11 @@
  * follow the TerrainStreamer changes; the legacy tile shape
  * `{i, k, x, z, mixels}` is still accepted for the old tile path and tests.
  *
- * The far transition is dithered: each batch carries a per-instance `aFade`
+ * The court edge is dithered: each batch carries a per-instance `aFade`
  * attribute (0..1) that the shader compares against screen-space interleaved
- * gradient noise. Distant chunks fade out between 6 m and 10 m from the camera
- * into the smooth heightfield that OverlayView draws behind them.
+ * gradient noise. The outer ring of the 3 x 3 court dissolves across its own
+ * width, from solid at the centre chunk edge (2 m) to gone at the court edge
+ * (6 m), into the smooth heightfield that OverlayView draws behind it.
  * `apply(changes, {dither: true})` fades new chunks in from 0 while removed
  * chunks fade out to 0, and `step(dt)` advances those fades; a chunk is
  * disposed only after its fade reaches 0. `apply(changes)` without `dither`
@@ -32,10 +33,14 @@ import * as T from 'three';
 import {PERIOD, PER_METER, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js';
 
 const SIZE = PERIOD / PER_METER;
-// Chunks dither out toward the edge of the 3 x 3 court (1.5 chunks to the
-// edge, 2.5 chunks full fade) into the smooth heightfield behind them.
-const FADE_START = CHUNK * 1.5 / PER_METER;
-const FADE_END = CHUNK * 2.5 / PER_METER;
+// Edge dither: the 3 x 3 court is 1.5 chunks from its centre chunk to each
+// outer edge (3 x 3 x CHUNK / 2). The outer ring dissolves across its own
+// width, from solid at the centre chunk edge to fully gone at the court edge,
+// so the loaded terrain meets the smooth heightfield with no hard seam.
+const COURT_HALF = (3 * CHUNK / 2) / PER_METER;
+const COURT_RING = CHUNK / PER_METER;
+const FADE_START = COURT_HALF - COURT_RING;
+const FADE_END = COURT_HALF;
 
 /** Seconds to dither-fade a replacement chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;
@@ -84,14 +89,17 @@ export class TerrainView {
     this.world = world;
     this.grid = overlay?.grid ?? {value: 0};
     this.volume = overlay?.volume ?? {value: 0};
+    /** Centre of the loaded 3 x 3 chunk court in metres (nearest copy). */
+    this.court = {value: new T.Vector2()};
     // Only samples covered by surviving Mixel fragments are marked.
     this.material = new T.MeshLambertMaterial({
       fog: false, stencilWrite: true, stencilRef: 1, stencilZPass: T.ReplaceStencilOp
     });
-    const grid = this.grid, volume = this.volume;
+    const grid = this.grid, volume = this.volume, court = this.court;
     this.material.onBeforeCompile = p => {
       p.uniforms.showGrid = grid;
       p.uniforms.showVolume = volume;
+      p.uniforms.court = court;
       p.vertexShader = 'attribute float aFade; attribute float aGrid; varying vec3 wp; varying float face; varying float volume; varying float vFade; varying float vGrid;\n' +
         p.vertexShader.replace('#include <begin_vertex>', `
     #include <begin_vertex>
@@ -102,11 +110,13 @@ export class TerrainView {
     vGrid=aGrid;
    `);
       p.fragmentShader = TERRAIN_PALETTE +
-        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;uniform float showGrid;uniform float showVolume;\n' +
+        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;uniform float showGrid;uniform float showVolume;uniform vec2 court;\n' +
         p.fragmentShader.replace('#include <color_fragment>', `
     #include <color_fragment>
-    // Stable screen-space interleaved gradient noise across one chunk.
-    float fade=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},length(wp.xz-cameraPosition.xz));
+    // Edge dither driven by distance to the boundary of the 3 x 3 court.
+    vec2 rel=mod(wp.xz-court+${(SIZE / 2).toFixed(1)},${SIZE}.0)-${(SIZE / 2).toFixed(1)};
+    float edge=max(abs(rel.x),abs(rel.y));
+    float fade=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},edge);
     float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     float dither=fract(threshold+.3819);
     if(threshold<fade||dither>=vFade)discard;
@@ -264,6 +274,10 @@ export class TerrainView {
 
   /** Place each chunk batch at its nearest periodic copy around the camera. */
   pose(position) {
+    // Court centre is the middle of the chunk that holds the player.
+    const qx = Math.floor(position.x * PER_METER / CHUNK);
+    const qz = Math.floor(position.z * PER_METER / CHUNK);
+    this.court.value.set((qx + .5) * CHUNK / PER_METER, (qz + .5) * CHUNK / PER_METER);
     for (const {chunk, mesh} of this.batches.values())
       mesh.position.set(
         nearest(chunk.x / PER_METER, position.x), 0,
