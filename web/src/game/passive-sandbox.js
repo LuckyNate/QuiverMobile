@@ -86,30 +86,39 @@ export function startPassiveSandbox(app) {
   rig.resize();
   window.onresize = () => rig.resize();
 
-  let last = performance.now(), tick = 0, frames = 0;
+  // Fixed 30 fps update step: every update advances the world by exactly 1/30 s
+  // and renders once, so simulation, streaming and water always get the same
+  // time budget. If the display runs faster, frames wait; if a frame is late,
+  // extra backlog is dropped so the rate stays at 30 fps.
+  const STEP = 1 / 30;
+  let last = performance.now(), acc = 0, tick = 0, frames = 0;
   function frame(now) {
     // The first rAF timestamp can predate the boot `performance.now()`.
-    const elapsed = (now - last) / 1000, dt = Math.min(.08, Math.max(0, elapsed));
+    acc += Math.min(.25, Math.max(0, (now - last) / 1000));
     last = now;
-    const seam = player.advance(dt, controls.input());
-    if (seam.length) message('Wrapped ' + seam.join(' + '), 1300);
-    session.update(player.x, player.z);
-    session.stepWater(dt, player.waterBody);
-    sync(session.takeChanges());
-    terrain.step(dt);
-    terrain.pose(player);
-    water.tick(now);
-    rig.draw(player, player.yaw, player.pitch);
-    frames++;
-    hud.expire(now);
-    if (now - tick > 250) {
-      hud.update({
-        x: player.x, y: player.y - EYE, z: player.z,
-        count: terrain.count,
-        fps: Math.round(1000 * frames / (now - tick))
-      });
-      tick = now;
-      frames = 0;
+    if (acc >= STEP) {
+      // Stick to 30 fps: at most one step of backlog survives a late frame.
+      acc = Math.min(acc - STEP, STEP);
+      const seam = player.advance(STEP, controls.input());
+      if (seam.length) message('Wrapped ' + seam.join(' + '), 1300);
+      session.update(player.x, player.z);
+      session.stepWater(STEP, player.waterBody);
+      sync(session.takeChanges());
+      terrain.step(STEP);
+      terrain.pose(player);
+      water.tick(now);
+      rig.draw(player, player.yaw, player.pitch);
+      frames++;
+      hud.expire(now);
+      if (now - tick > 250) {
+        hud.update({
+          x: player.x, y: player.y - EYE, z: player.z,
+          count: terrain.count,
+          fps: frames > 1 ? Math.round(1000 * frames / (now - tick)) : 30
+        });
+        tick = now;
+        frames = 0;
+      }
     }
     requestAnimationFrame(frame);
   }
