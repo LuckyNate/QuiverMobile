@@ -2,8 +2,8 @@
  * Hud — DOM markup, hint line, stats plate and button state for the new shell.
  *
  * The markup and CSS are the working sandbox HUD (game/sandbox.js). The world
- * title shows the fixed core world size (`SIDE` chunks = 160), and chunk
- * numbers use the fixed core chunk edge (`CHUNK` = 6.4 m). Position, MIXEL
+ * title shows the fixed core world size (`SIDE` = 1600 LOD 0 chunks), and chunk
+ * numbers use the LOD 0 chunk edge (`CHUNK` = 64 PL = 0.64 m). Position, MIXEL
  * count and fps strings keep the working format.
  *
  * The HUD owns no world state. It renders values the shell gives it and

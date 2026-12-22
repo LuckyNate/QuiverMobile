@@ -81,18 +81,26 @@ export class Player {
   }
 
   /**
-   * Ground surface height in metres under the swept footprint. Matches the
-   * working sandbox: every Planck column the footprint circle touches is
-   * sampled, and the highest surface wins.
+   * Ground surface height in metres under the swept footprint: the highest
+   * surface over a Planck grid of the footprint circle wins. Columns are
+   * sampled every `STRIDE` Plancks (5 cm at the 1 cm Planck), which keeps
+   * the per-frame ground check cheap over the 0.25 m footprint.
    */
   floor(x, z) {
     let top = -LIMIT;
-    for (let i = Math.floor((x - RADIUS) * PER_METER); i <= Math.floor((x + RADIUS) * PER_METER); i++)
-      for (let j = Math.floor((z - RADIUS) * PER_METER); j <= Math.floor((z + RADIUS) * PER_METER); j++) {
-        const dx = x - clamp(x, i / PER_METER, (i + 1) / PER_METER);
-        const dz = z - clamp(z, j / PER_METER, (j + 1) / PER_METER);
-        if (dx * dx + dz * dz <= RADIUS * RADIUS) top = Math.max(top, this.column(i, j));
-      }
+    const STEP = 5;
+    const i0 = Math.floor((x - RADIUS) * PER_METER), i1 = Math.floor((x + RADIUS) * PER_METER);
+    const j0 = Math.floor((z - RADIUS) * PER_METER), j1 = Math.floor((z + RADIUS) * PER_METER);
+    const sample = (i, j) => {
+      const dx = x - clamp(x, i / PER_METER, (i + 1) / PER_METER);
+      const dz = z - clamp(z, j / PER_METER, (j + 1) / PER_METER);
+      if (dx * dx + dz * dz <= RADIUS * RADIUS) top = Math.max(top, this.column(i, j));
+    };
+    for (let i = i0; i <= i1; i += STEP) {
+      for (let j = j0; j < j1; j += STEP) sample(i, j);
+      sample(i, j1);
+    }
+    if ((i1 - i0) % STEP) for (let j = j0; j <= j1; j += STEP) sample(i1, j);
     return top / PER_METER;
   }
 

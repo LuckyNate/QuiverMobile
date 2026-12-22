@@ -15,11 +15,15 @@
  *                   patches are never written back to the partition.
  *
  * Far terrain heights come from the shared ElevationField; far water caps
- * read the water volume's wet Planck query. A loaded terrain batch is left to
- * the exact Mixel and water geometry, never covered by a far cap.
+ * read the water volume's wet Planck query. Detailed terrain and detailed
+ * water write stencil 1; far terrain patches and far water caps test the
+ * stencil and draw only where no detailed sample covers the pixel, so a
+ * loaded chunk is never covered by a far cap and a far cap never overlaps
+ * detailed water. The far water cap uses a clone of the water material that
+ * shares its uniforms and tests stencil NotEqual 1.
  */
 import * as T from 'three';
-import {PERIOD, PER_METER, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
+import {PERIOD, PER_METER, SIDE, CHUNK, LODS, LOD_COUNT, wrap} from '../core/planck.js';
 import {HAZE, RANGE} from './scene-rig.js';
 import {TERRAIN_PALETTE} from './terrain-view.js';
 
@@ -27,8 +31,20 @@ export const PATCH = 64;
 export const STEP = 2;
 
 const SIZE = PERIOD / PER_METER;
-const TILE_X = PERIOD / WIDTH;
 const PATCHES = SIZE / PATCH;
+
+/** World-metre rectangle of one lodChunkId, or null for an unknown id. */
+function chunkRect(id) {
+  if (!Number.isInteger(id) || id < 0) return null;
+  const lod = Math.floor(id / (SIDE * SIDE));
+  if (lod >= LOD_COUNT) return null;
+  const rem = id - lod * SIDE * SIDE;
+  const cell = LODS[lod], edge = CHUNK * cell, side = PERIOD / edge;
+  const cx = rem % side, cz = Math.floor(rem / side);
+  if (cz >= side) return null;
+  const x0 = cx * edge / PER_METER, z0 = cz * edge / PER_METER;
+  return {x0, z0, x1: x0 + edge / PER_METER, z1: z0 + edge / PER_METER};
+}
 
 export class OverlayView {
   /**
@@ -91,17 +107,42 @@ export class OverlayView {
   }
 
   /**
-   * Draw the flat sea-level cap over a far terrain patch where the water
-   * volume is wet at sea level and no loaded tile covers the sample.
+   * Far water material: the detailed water material cloned to share its
+   * uniforms, with the stencil test flipped to NotEqual 1 so detailed water
+   * and terrain win every covered pixel.
    */
-  patchWater(mesh, {water = null, loaded = new Set()} = {}) {
+  capMaterial() {
+    if (!this.waterMaterial) return null;
+    if (!this.capMaterialCache || this.capMaterialSource !== this.waterMaterial) {
+      this.capMaterialCache?.dispose();
+      const material = this.waterMaterial.clone();
+      material.uniforms = this.waterMaterial.uniforms;
+      material.stencilWrite = true;
+      material.stencilFunc = T.NotEqualStencilFunc;
+      material.stencilRef = 1;
+      material.stencilFail = T.KeepStencilOp;
+      material.stencilZFail = T.KeepStencilOp;
+      material.stencilZPass = T.KeepStencilOp;
+      this.capMaterialCache = material;
+      this.capMaterialSource = this.waterMaterial;
+    }
+    return this.capMaterialCache;
+  }
+
+  /**
+   * Draw the flat sea-level cap over a far terrain patch where the water
+   * volume is wet at sea level. The cap material skips pixels that detailed
+   * terrain or detailed water already wrote to the stencil buffer.
+   */
+  patchWater(mesh, {water = null} = {}) {
     const old = mesh.userData.water;
     if (old) {
       mesh.remove(old);
       old.geometry.dispose();
       mesh.userData.water = null;
     }
-    if (!water || !this.waterMaterial) return;
+    const material = this.capMaterial();
+    if (!water || !material) return;
     const side = PATCH / STEP, wet = new Uint8Array(side * side);
     const x0 = mesh.position.x - PATCH / 2, z0 = mesh.position.z - PATCH / 2;
     for (let z = 0; z < side; z++) for (let x = 0; x < side; x++) {
@@ -125,31 +166,7 @@ export class OverlayView {
         l++;
       }
       for (let j = 0; j < l; j++) wet.fill(0, p + j * side, p + j * side + w);
-      // A wet sample cell is skipped only where loaded tiles cover it. A
-      // sample can straddle a loaded tile edge, so clip the merged quad on
-      // tile borders: loaded tiles keep their exact column water and the far
-      // cap fills the rest with no gap and no overlapping coplanar faces.
-      const ax = x * STEP, az = z * STEP, bx = (x + w) * STEP, bz = (z + l) * STEP;
-      const wx0 = x0 + ax, wx1 = x0 + bx, wz0 = z0 + az, wz1 = z0 + bz;
-      const i0 = Math.floor(wx0 * PER_METER / WIDTH);
-      const i1 = Math.floor((wx1 * PER_METER - 1e-6) / WIDTH);
-      const k0 = Math.floor(wz0 * PER_METER / CHUNK);
-      const k1 = Math.floor((wz1 * PER_METER - 1e-6) / CHUNK);
-      let overlaps = false;
-      for (let i = i0; i <= i1 && !overlaps; i++)
-        for (let k = k0; k <= k1; k++)
-          if (loaded.has(tileHash(i, k))) { overlaps = true; break; }
-      if (!overlaps) { quad(ax, az, bx, bz); continue; }
-      for (let i = i0; i <= i1; i++) {
-        const sx0 = Math.max(wx0, i * WIDTH / PER_METER), sx1 = Math.min(wx1, (i + 1) * WIDTH / PER_METER);
-        if (sx1 <= sx0) continue;
-        for (let k = k0; k <= k1; k++) {
-          if (loaded.has(tileHash(i, k))) continue;
-          const sz0 = Math.max(wz0, k * CHUNK / PER_METER), sz1 = Math.min(wz1, (k + 1) * CHUNK / PER_METER);
-          if (sz1 <= sz0) continue;
-          quad(sx0 - x0, sz0 - z0, sx1 - x0, sz1 - z0);
-        }
-      }
+      quad(x * STEP, z * STEP, (x + w) * STEP, (z + l) * STEP);
     }
     if (!tri.length) return;
     const geometry = new T.BufferGeometry();
@@ -157,7 +174,7 @@ export class OverlayView {
     geometry.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
     geometry.setIndex(tri);
     geometry.computeBoundingSphere();
-    const surface = new T.Mesh(geometry, this.waterMaterial);
+    const surface = new T.Mesh(geometry, material);
     surface.renderOrder = 2;
     mesh.userData.water = surface;
     mesh.add(surface);
@@ -165,19 +182,22 @@ export class OverlayView {
 
   /**
    * Cover the area around a horizontal position in metres with far patches.
-   * `loaded` is the set or map of loaded TerrainView batch ids. `dirty` is an
-   * optional set of core tile hashes whose wet set changed; when omitted the
-   * water volume's dirty set is read. The caller clears the dirty set after
-   * both WaterView and OverlayView have read it.
+   * `loaded` is accepted for signature compatibility and ignored: detailed
+   * coverage is resolved by the stencil test. `dirty` is an optional set of
+   * lodChunkId values whose wet set changed; when omitted the water volume's
+   * dirty set is read. The caller clears the dirty set after both WaterView
+   * and OverlayView have read it.
    */
   stream(position, {water = null, loaded = new Set(), dirty = null} = {}) {
     const changed = new Set();
     const dirtyIds = dirty ?? water?.dirty ?? null;
     if (dirtyIds) for (const id of dirtyIds) {
-      const i = id % TILE_X, k = Math.floor(id / TILE_X);
-      changed.add(
-        wrap(Math.floor(i * (WIDTH / PER_METER) / PATCH), PATCHES) +
-        PATCHES * wrap(Math.floor(k * (CHUNK / PER_METER) / PATCH), PATCHES)
+      const rect = chunkRect(id);
+      if (!rect) continue;
+      const i0 = Math.floor(rect.x0 / PATCH), i1 = Math.floor((rect.x1 - 1e-6) / PATCH);
+      const k0 = Math.floor(rect.z0 / PATCH), k1 = Math.floor((rect.z1 - 1e-6) / PATCH);
+      for (let i = i0; i <= i1; i++) for (let k = k0; k <= k1; k++) changed.add(
+        wrap(i, PATCHES) + PATCHES * wrap(k, PATCHES)
       );
     }
     const half = PATCH / 2, span = PATCHES;
@@ -196,7 +216,7 @@ export class OverlayView {
           changed.add(id);
         }
         mesh.position.set(cx, 0, cz);
-        if (changed.has(id)) this.patchWater(mesh, {water, loaded});
+        if (changed.has(id)) this.patchWater(mesh, {water});
         mesh.visible = true;
       }
     for (const [id, mesh] of this.patches) if (!mesh.visible) {
@@ -223,6 +243,9 @@ export class OverlayView {
       mesh.geometry.dispose();
     }
     this.patches.clear();
+    this.capMaterialCache?.dispose();
+    this.capMaterialCache = null;
+    this.capMaterialSource = null;
     this.farMaterial.dispose();
   }
 }

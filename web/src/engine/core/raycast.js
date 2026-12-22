@@ -1,14 +1,16 @@
 /**
  * Mixel ray traversal — flattened, stackless hierarchy over the fixed chunks.
  *
- * A ray does not walk every Planck. Each mixed fixed chunk is flattened into
- * flat bit layers at four decreasing cell sizes:
+ * A ray does not walk every cell. Each mixed chunk is flattened into flat bit
+ * layers over its 64^3 cells:
  *
- *   chunk   64 PL   fixed chunk root (boolean true/false or mixed)
- *   coarse  32 PL   2^3 coarse blocks (one byte mask)
- *   brick    8 PL   8^3 bricks (512 bits = 16 words)
- *   Planck   1 PL   64^3 Planck occupancy (262144 bits = 8192 words)
+ *   chunk   64 cells   fixed chunk root (boolean true/false or mixed)
+ *   coarse  32 cells   2^3 coarse blocks (one byte mask)
+ *   brick    8 cells   8^3 bricks (512 bits = 16 words)
+ *   cell     1 cell    64^3 cell occupancy (262144 bits = 8192 words)
  *
+ * The layers are indexed in chunk cells, so one cache serves every LOD: the
+ * cell edge in base Plancks is the chunk's LOD cell size (1, 2, 4 or 8 cm).
  * The layers are a cache derived from the chunk octree root. The octree stays
  * the one source of truth for occupancy, solidity and collision; a change to
  * a chunk root clears its layer cache, and the next ray rebuilds it. Uniform
@@ -16,12 +18,12 @@
  *
  * Traversal is an Amanatides-Woo DDA over those layers. At the current
  * position the ray looks up the largest layer cell; an empty cell is left in
- * one jump to its exit face, and a non-empty Planck is the first hit. There
- * is no recursion and no stack. X and Z wrap over the fixed world period; the
+ * one jump to its exit face, and a non-empty cell is the first hit. There is
+ * no recursion and no stack. X and Z wrap over the fixed world period; the
  * ray starts at `start` and stops before `reach`, both in Plancks.
  *
  * This is the flattened pseudo-octree hierarchy described in Sam Miller's
- * voxel ray traversal research, scaled to the 64 PL fixed chunk.
+ * voxel ray traversal research, scaled to the fixed chunk.
  */
 import {CHUNK, PERIOD, LIMIT, wrap} from './planck.js';
 
@@ -167,35 +169,46 @@ export function traceRay(partition, origin, direction, {start = 0, reach = Infin
     const px = ox + dx * t, py = oy + dy * t, pz = oz + dz * t;
     const fx = Math.floor(px), fy = Math.floor(py), fz = Math.floor(pz);
     if (fy < -LIMIT || fy >= LIMIT) return null;
-    const cx = Math.floor(fx / CHUNK), cy = Math.floor(fy / CHUNK), cz = Math.floor(fz / CHUNK);
-    const entry = partition.chunk(cx, cy, cz);
+    const entry = partition.entryAt
+      ? partition.entryAt(wrap(fx, PERIOD), fy, wrap(fz, PERIOD))
+      : partition.chunk(Math.floor(fx / CHUNK), Math.floor(fy / CHUNK), Math.floor(fz / CHUNK));
     if (!entry || entry.root === false) {
       t += Math.max(0, exitDistance(px, py, pz, CHUNK, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
+    const cell = entry.cell ?? 1;
+    const edge = (entry.edge ?? CHUNK * cell);
+    const wx = wrap(px, PERIOD), wz = wrap(pz, PERIOD);
     if (entry.root === true) return hitAt(fx, fy, fz, t);
 
     let flat = entry.flat;
     if (!flat) flat = entry.flat = flattenChunk(entry.root);
     if (!flat) {
-      t += Math.max(0, exitDistance(px, py, pz, CHUNK, dx, dy, dz)) + FACE_EPSILON;
+      t += Math.max(0, exitDistance(px, py, pz, edge, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
-    const lx = fx - cx * CHUNK, ly = fy - cy * CHUNK, lz = fz - cz * CHUNK;
+    // Local position in base Plancks inside the chunk cube (X/Z wrapped).
+    const lpx = wx - entry.cx * edge, lpy = py - entry.cy * edge, lpz = wz - entry.cz * edge;
+    const lx = Math.floor(lpx / cell), ly = Math.floor(lpy / cell), lz = Math.floor(lpz / cell);
+    if (lx < 0 || lx >= CHUNK || ly < 0 || ly >= CHUNK || lz < 0 || lz >= CHUNK ||
+        lpx < 0 || lpy < 0 || lpz < 0) {
+      t += Math.max(0, exitDistance(px, py, pz, edge, dx, dy, dz)) + FACE_EPSILON;
+      continue;
+    }
 
     const coarse = (lx >> 5) | ((ly >> 5) << 1) | ((lz >> 5) << 2);
     if (((flat.coarse >>> coarse) & 1) === 0) {
-      t += Math.max(0, exitDistance(px, py, pz, 32, dx, dy, dz)) + FACE_EPSILON;
+      t += Math.max(0, exitDistance(lpx, lpy, lpz, 32 * cell, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
     const brick = (lx >> 3) | ((ly >> 3) << 3) | ((lz >> 3) << 6);
     if (((flat.bricks[brick >>> 5] >>> (brick & 31)) & 1) === 0) {
-      t += Math.max(0, exitDistance(px, py, pz, 8, dx, dy, dz)) + FACE_EPSILON;
+      t += Math.max(0, exitDistance(lpx, lpy, lpz, 8 * cell, dx, dy, dz)) + FACE_EPSILON;
       continue;
     }
     const voxel = lx | (ly << 6) | (lz << 12);
     if (((flat.voxels[voxel >>> 5] >>> (voxel & 31)) & 1) !== 0) return hitAt(fx, fy, fz, t);
-    t += Math.max(0, exitDistance(px, py, pz, 1, dx, dy, dz)) + FACE_EPSILON;
+    t += Math.max(0, exitDistance(lpx, lpy, lpz, cell, dx, dy, dz)) + FACE_EPSILON;
   }
   return null;
 }

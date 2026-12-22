@@ -53,7 +53,8 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   const world = new World();
   const earth = world.materials.get('earth');
-  world.addMixel(new Mixel(0, 0, 0, 20, 10, 20, earth));
+  // One Planck is 1 cm: a 2 m x 0.1 m x 2 m slab fills x/z [0, 200) PL.
+  world.addMixel(new Mixel(0, 0, 0, 200, 10, 200, earth));
   const player = new Player({world});
 
   assert.equal(player.x, SIZE - 3);
@@ -62,19 +63,20 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   assert.equal(player.pitch, -.24);
   assert.equal(player.flying, false);
   assert.equal(player.grounded, true);
-  assert.equal(player.floor(player.x, player.z), -LIMIT / 10, 'empty home ground');
+  assert.equal(player.floor(player.x, player.z), -LIMIT / 100, 'empty home ground in metres');
 
   player.x = 1; player.z = 1;
   player.y = player.floor(1, 1) + EYE;
-  assert.equal(player.floor(1, 1), 1, 'Mixel top at 10 PL = 1 m');
-  assert.equal(player.y, 1 + EYE);
+  assert.equal(player.floor(1, 1), .1, 'Mixel top at 10 PL = 0.1 m');
+  assert.equal(player.y, .1 + EYE);
   assert.equal(player.column(5, 5), 10);
-  assert.equal(player.column(50, 50), -LIMIT, 'empty column');
+  assert.equal(player.column(800, 800), -LIMIT, 'empty column');
 
-  // Matter added through the shared World changes support immediately.
-  world.addMixel(new Mixel(7, 10, 7, 6, 5, 6, earth));
-  assert.equal(player.column(8, 8), 15);
-  assert.equal(player.floor(1, 1), 1.5, 'footprint samples the raised column');
+  // Matter added through the shared World inside the 0.25 m footprint changes
+  // support immediately.
+  world.addMixel(new Mixel(80, 10, 80, 60, 5, 60, earth));
+  assert.equal(player.column(85, 85), 15);
+  assert.equal(player.floor(1, 1), .15, 'footprint samples the raised column');
 
   // Look deltas use the working sensitivity and pitch clamp.
   const beforeYaw = player.yaw, beforePitch = player.pitch;
@@ -109,15 +111,16 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   player.step(.1, {});
   assert.ok(player.vy < 0);
 
-  // A tall wall column blocks horizontal movement on the new World.
+  // A tall wall column blocks horizontal movement on the new World: a 4 m
+  // slab with a 0.2 m wall at x = 1.5 m.
   const wallWorld = new World();
-  wallWorld.addMixel(new Mixel(0, 0, 0, 40, 10, 40, earth));
-  wallWorld.addMixel(new Mixel(15, 10, 0, 2, 20, 40, earth));
+  wallWorld.addMixel(new Mixel(0, 0, 0, 400, 10, 400, earth));
+  wallWorld.addMixel(new Mixel(150, 10, 0, 20, 200, 400, earth));
   const walker = new Player({world: wallWorld});
   walker.x = 1; walker.z = 1; walker.yaw = 0; walker.pitch = 0;
   walker.flying = false; walker.grounded = true;
   walker.y = walker.floor(walker.x, walker.z) + EYE;
-  assert.equal(walker.floor(1, 1), 1);
+  assert.equal(walker.floor(1, 1), .1);
   walker.step(.1, {strafe: 1});
   assert.ok(walker.x > 1 && walker.x < 1.4, `wall stops the walker at x=${walker.x}`);
 
@@ -130,10 +133,10 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   const wrapped = seam.step(.1, {strafe: 1});
   assert.deepEqual(wrapped, ['X']);
   assert.ok(seam.x < 1, 'wrapped to the start of the world');
-  assert.equal(seam.y, 1 + EYE, 'flat ground stays flat');
-  assert.equal(seam.waterBody.radius, RADIUS * 10);
-  assert.equal(seam.waterBody.feet, 10);
-  assert.ok(Math.abs(seam.waterBody.vx - 60) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
+  assert.equal(seam.y, .1 + EYE, 'flat ground stays flat');
+  assert.equal(seam.waterBody.radius, RADIUS * 100);
+  assert.ok(Math.abs(seam.waterBody.feet - 10) < 1e-9);
+  assert.ok(Math.abs(seam.waterBody.vx - 600) < 1e-9, 'wrapped velocity uses the short arc (Plancks per second)');
 
   // advance() splits a frame into 1/60 s substeps and returns a seam list.
   const frameSeam = seam.advance(1 / 30, {});
@@ -281,7 +284,7 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   const app = fakeApp();
   const hud = new Hud(app);
   for (const text of [
-    '<canvas>', 'QUIVER <em>160³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
+    '<canvas>', 'QUIVER <em>1600³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
     'id="grid">Grid<', 'id="volume">Volume<', 'id="home">Home<', 'id="target">+<',
     'id="hint"', 'id="stick"', 'aria-label="Movement joystick"',
     'id="fly">Fly<', 'id="down" hidden>↓<', 'id="up">Jump<'
@@ -304,10 +307,10 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Stats plate keeps the working format with the fixed core chunk size.
   hud.update({x: 3.14159, y: 10.06, z: 1021.04, count: 1234, fps: 60});
   assert.equal(hud.pos.textContent, 'XYZ 3.1 10.1 1021.0');
-  assert.equal(hud.chunks.textContent, 'Chunk 0 · 81 · 159');
+  assert.equal(hud.chunks.textContent, 'Chunk 4 · 95 · 1595', 'chunk edge is 0.64 m at 1 cm Plancks');
   assert.equal(hud.stats.textContent, Number(1234).toLocaleString() + ' MIXELs · 60 fps');
   hud.update({x: 6.4, y: 0, z: 12.8, count: 1, fps: 1});
-  assert.equal(hud.chunks.textContent, 'Chunk 1 · 80 · 2');
+  assert.equal(hud.chunks.textContent, 'Chunk 10 · 80 · 20');
 
   // Walk/fly button state mirrors the working sandbox.
   hud.setFlight(true);
@@ -324,11 +327,11 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Display mode buttons show their hint when switched on.
   hud.setMode('grid', true, 1000);
   assert.equal(hud.grid.active, true);
-  assert.equal(hud.hint.textContent, '6.4 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '0.64 m chunks · Orange marks the wrap');
   assert.equal(hud.hint.hidden, false);
   hud.setMode('grid', false, 1000);
   assert.equal(hud.grid.active, false);
-  assert.equal(hud.hint.textContent, '6.4 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '0.64 m chunks · Orange marks the wrap');
   hud.setMode('volume', true, 2000);
   assert.equal(hud.volume.active, true);
   assert.equal(hud.hint.textContent, 'MIXEL volume · Small blue to large orange');

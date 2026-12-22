@@ -60,8 +60,12 @@ export class TerrainSource {
       throw new TypeError('TerrainSource.install expects a built terrain tile');
     const chunks = [];
     for (const layer of tile.layers) {
-      chunks.push({cx: 2 * tile.i, cy: layer.cy, cz: tile.k, root: layer.roots[0]});
-      chunks.push({cx: 2 * tile.i + 1, cy: layer.cy, cz: tile.k, root: layer.roots[1]});
+      // An all-empty root holds no Mixel; skip its entry so bulk install stores
+      // exactly the chunks that store Mixels.
+      if (layer.roots[0] !== false)
+        chunks.push({cx: 2 * tile.i, cy: layer.cy, cz: tile.k, root: layer.roots[0]});
+      if (layer.roots[1] !== false)
+        chunks.push({cx: 2 * tile.i + 1, cy: layer.cy, cz: tile.k, root: layer.roots[1]});
     }
     this.world.install({chunks, mixels: tile.mixels});
     return tile;

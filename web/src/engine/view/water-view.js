@@ -26,7 +26,7 @@
  * WaterView and OverlayView have both read it.
  */
 import * as T from 'three';
-import {PERIOD, LIMIT, PER_METER, WIDTH, CHUNK, tileHash} from '../core/planck.js';
+import {PERIOD, LIMIT, PER_METER, WIDTH, CHUNK, wrap, tileHash} from '../core/planck.js';
 import {HAZE, RANGE} from './scene-rig.js';
 
 /** Decode a canonical water address back to a world Planck (x, y, z). */
@@ -53,8 +53,12 @@ export class WaterView {
     this.water = water;
     this.time = {value: 0};
     const fogColor = terrain.scene.fog?.color ?? new T.Color(0xc4e2ed);
+    // Detailed water marks its samples in the stencil buffer so the far
+    // water caps and far terrain patches skip covered pixels.
     this.material = new T.ShaderMaterial({
       side: T.DoubleSide,
+      stencilWrite: true, stencilRef: 1, stencilFunc: T.AlwaysStencilFunc,
+      stencilFail: T.KeepStencilOp, stencilZFail: T.KeepStencilOp, stencilZPass: T.ReplaceStencilOp,
       uniforms: {
         time: this.time,
         sun: {value: new T.Vector3(-7, 11, 3).normalize()},
@@ -304,9 +308,109 @@ export class WaterView {
     return geometry;
   }
 
-  /** Rebuild the water surface of one terrain tile on its terrain batch mesh. */
-  update(tile) {
-    const id = tileHash(tile.i, tile.k);
+  /**
+   * Outer water geometry of one LOD chunk column. Water columns are the
+   * chunk's 64 x 64 cells of edge `record.cell` Plancks, each a full wet cell
+   * run [floor, surface) quantized to the cell grid, matching the water
+   * Mixels WetChunkPublisher stores in the shared octree. Only top faces and
+   * exposed side faces are emitted, in chunk-local metres.
+   */
+  buildChunkGeometry(record) {
+    const C = CHUNK, N = C * C, water = this.water;
+    const cell = record.cell, edge = record.edge, gx0 = record.x, gz0 = record.z, S = cell / PER_METER;
+    const floors = new Int32Array(N), lows = new Int32Array(N), tops = new Int32Array(N);
+    let wetColumns = 0;
+    const rangeAt = (x0, z0, floor) => {
+      if (floor === -LIMIT) return null;
+      const half = cell >> 1;
+      const top = water.surface(x0 + half, z0 + half, floor);
+      const lo = Math.ceil(floor / cell) * cell, hi = Math.floor(top / cell) * cell;
+      return hi > lo ? {lo, hi} : null;
+    };
+    const heights = record.heights;
+    for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < C; lx++) {
+      const col = lx + C * lz, floor = heights[col];
+      floors[col] = floor; lows[col] = -LIMIT; tops[col] = -LIMIT;
+      const r = rangeAt(gx0 + lx * cell, gz0 + lz * cell, floor);
+      if (!r) continue;
+      lows[col] = r.lo; tops[col] = r.hi; wetColumns++;
+    }
+    if (!wetColumns) return null;
+    const pos = [], nor = [], tri = [];
+    const quad = (a, b, c, d, nx, ny, nz) => {
+      const base = pos.length / 3;
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+      for (let i = 0; i < 4; i++) nor.push(nx, ny, nz);
+      tri.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    // Top plane of each wet column at its exclusive surface height, merged along X.
+    for (let lz = 0; lz < C; lz++) {
+      let lx = 0;
+      while (lx < C) {
+        let col = lx + C * lz;
+        const hi = tops[col];
+        if (hi <= lows[col]) { lx++; continue; }
+        const start = lx;
+        while (lx < C) {
+          col = lx + C * lz;
+          if (tops[col] !== hi || hi <= lows[col]) break;
+          lx++;
+        }
+        quad(
+          [start * S, hi * S, (lz + 1) * S], [lx * S, hi * S, (lz + 1) * S],
+          [lx * S, hi * S, lz * S], [start * S, hi * S, lz * S], 0, 1, 0
+        );
+      }
+    }
+    // Side faces: only where the neighbouring column is not solid and not wet.
+    const sides = [
+      [1, 0, 1, 0, [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]]],
+      [-1, 0, -1, 0, [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]],
+      [0, 1, 0, 1, [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]],
+      [0, -1, 0, -1, [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]]
+    ];
+    for (let lz = 0; lz < C; lz++) for (let lx = 0; lx < C; lx++) {
+      const col = lx + C * lz;
+      const lo = lows[col], hi = tops[col];
+      if (hi <= lo) continue;
+      for (const [dx, dz, nx, nz, points] of sides) {
+        const qx = lx + dx, qz = lz + dz;
+        let floorB, wetHi;
+        if (qx >= 0 && qx < C && qz >= 0 && qz < C) {
+          const nb = qx + C * qz;
+          floorB = floors[nb];
+          wetHi = tops[nb] > lows[nb] ? tops[nb] : floorB;
+        } else {
+          const wx = wrap(gx0 + qx * cell, PERIOD);
+          const wz = wrap(gz0 + qz * cell, PERIOD);
+          floorB = water.floor(wx, wz);
+          if (floorB === -LIMIT) continue;
+          const r = rangeAt(wx, wz, floorB);
+          wetHi = r ? r.hi : floorB;
+        }
+        // Empty columns are unloaded territory (no terrain, no stored water);
+        // the far overlay fills distant sea, so do not build a wall at the
+        // streaming edge of an ocean chunk.
+        if (floorB === -LIMIT) continue;
+        const a = Math.max(lo, wetHi), b = hi;
+        if (b <= a) continue;
+        const span = b - a;
+        const p = points.map(([px, py, pz]) => [(lx + px) * S, (a + py * span) * S, (lz + pz) * S]);
+        quad(p[0], p[1], p[2], p[3], nx, 0, nz);
+      }
+    }
+    if (!tri.length) return null;
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+    geometry.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+    geometry.setIndex(tri);
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+
+  /** Rebuild the water surface of one terrain chunk (or legacy tile) on its batch mesh. */
+  update(record) {
+    const id = record.key ?? tileHash(record.i, record.k);
     const batch = this.terrain.batch(id);
     if (!batch) return null;
     if (batch.surface) {
@@ -314,7 +418,9 @@ export class WaterView {
       batch.surface.geometry.dispose();
       batch.surface = null;
     }
-    const geometry = this.buildGeometry(tile);
+    const geometry = record.cell !== undefined
+      ? this.buildChunkGeometry(record)
+      : this.buildGeometry(record);
     if (!geometry) return null;
     const surface = new T.Mesh(geometry, this.material);
     surface.renderOrder = 2;
@@ -340,7 +446,7 @@ export class WaterView {
     for (const id of dirty) {
       const batch = this.terrain.batch(id);
       if (!batch) continue;
-      this.update(batch.tile);
+      this.update(batch.chunk ?? batch.tile);
       updated++;
     }
     return updated;

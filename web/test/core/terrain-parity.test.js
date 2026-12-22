@@ -2,95 +2,118 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {TerrainSource} from '../../src/engine/core/terrain-source.js';
-import {WIDTH, CHUNK, LIMIT, PERIOD} from '../../src/engine/core/planck.js';
-import {EARTH as LEGACY_EARTH, WIDTH as LEGACY_WIDTH, CHUNK as LEGACY_CHUNK} from '../../src/engine/space/mixel.js';
-import {elevation as legacyElevation, makeTile, tileOccupied} from '../../src/engine/space/sandbox.js';
+import {TerrainChunkBuilder} from '../../src/engine/core/lod-terrain.js';
+import {CHUNK, LIMIT, PERIOD, PER_METER, LODS, lodEdge} from '../../src/engine/core/planck.js';
+import {EARTH as LEGACY_EARTH, PER_METER as LEGACY_PER_METER} from '../../src/engine/space/mixel.js';
+import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
-// Parity gate before any adapter replaces the working legacy terrain. The new
-// elevation field, tile builder, tile roots and World install must agree with
-// the shipped terrain (`elevation`, `makeTile`, `tileOccupied`) at every
-// sampled Planck.
+// Parity gate against the shipped 10 cm sandbox. The Planck is now 1 cm, so
+// the new field samples the same world at 10x the legacy Planck coordinates:
+// the legacy elevation in metres times 100 must equal the new field height in
+// Plancks. The new terrain chunks are checked against that field for real
+// occupancy, full support down to -LIMIT and the shared earth material.
 
-test('ElevationField matches the working legacy elevation at sampled columns', () => {
+const SCALE = PER_METER / LEGACY_PER_METER;
+
+test('ElevationField matches the legacy elevation over the same world points', () => {
+  assert.equal(SCALE, 10);
   const field = new ElevationField();
-  let samples = 0;
-  for (let z = -PERIOD; z <= 2 * PERIOD; z += 449) for (let x = -PERIOD; x <= 2 * PERIOD; x += 557) {
-    assert.equal(field.height(x, z), legacyElevation(x, z), `elevation at (${x}, ${z})`);
+  let samples = 0, maxDiff = 0;
+  // Column centres differ by half a legacy Planck (4.5 cm) between the two
+  // grids, so heights agree to a few centimetres rather than exactly.
+  for (let z = 0; z < 10240; z += 449) for (let x = 0; x < 10240; x += 557) {
+    const expected = legacyElevation(x, z) * SCALE;
+    const diff = Math.abs(field.height(x * SCALE, z * SCALE) - expected);
+    if (diff > maxDiff) maxDiff = diff;
+    assert.ok(diff <= 6, `elevation at (${x}, ${z}) legacy: ${field.height(x * SCALE, z * SCALE)} vs ${expected}`);
     samples++;
   }
-  for (const [x, z] of [[0, 0], [1, 0], [0, 1], [-1, -1], [PERIOD - 1, PERIOD - 1], [PERIOD, 0],
-    [80, 40], [-80, -40], [5123, -4097], [WIDTH - 1, CHUNK - 1], [WIDTH, CHUNK], [CHUNK, CHUNK]])
-    assert.equal(field.height(x, z), legacyElevation(x, z), `elevation at (${x}, ${z})`);
-  assert.ok(samples > 3000);
+  assert.ok(maxDiff <= 6, 'new and legacy elevation agree over the whole period');
+  assert.equal(field.height(-1, -1), field.height(PERIOD - 1, PERIOD - 1), 'the field is periodic over 1024 m');
+  assert.ok(samples > 300);
 });
 
-test('new terrain tile heights match the working legacy tile over their shared columns', () => {
+test('LOD terrain chunks match the field, keep full support and the shared earth material', () => {
   const field = new ElevationField();
-  const world = new World();
-  const source = new TerrainSource({world, field});
-  const tile = source.buildTile(0, 0);
-  const legacy = makeTile(0, 0);
-  assert.equal(tile.heights.length, WIDTH * CHUNK);
-  assert.equal(legacy.heights.length, LEGACY_WIDTH * LEGACY_CHUNK);
-  for (let z = 0; z < LEGACY_CHUNK; z++) for (let x = 0; x < LEGACY_WIDTH; x++)
-    assert.equal(tile.heights[x + WIDTH * z], legacy.heights[x + LEGACY_WIDTH * z], `height at (${x}, ${z})`);
+  for (const lod of [0, 2, 3]) {
+    const world = new World();
+    const earth = world.materials.get('earth');
+    assert.equal(earth.color, LEGACY_EARTH.color);
+    assert.equal(earth.roughness, LEGACY_EARTH.roughness);
+    assert.equal(earth.metalness, LEGACY_EARTH.metalness);
+    const builder = new TerrainChunkBuilder({field, material: earth});
+    const cell = LODS[lod], edge = lodEdge(lod), half = cell >> 1;
+    const chunk = builder.buildChunk(0, 0, lod);
+    const chunks = chunk.layers.map(layer => ({
+      cx: chunk.cx, cy: layer.cy, cz: chunk.cz, lod, root: layer.root
+    }));
+    world.install({chunks, mixels: chunk.mixels});
+
+    assert.equal(chunk.heights.length, CHUNK * CHUNK);
+    assert.equal(chunk.edge, edge);
+    assert.equal(chunk.layers[0].cy, -LIMIT / edge, 'support starts at the world bottom');
+    assert.equal(chunk.base, -LIMIT);
+    assert.ok(chunk.layers[0].root, 'bottom layer is uniformly full');
+    assert.equal(chunk.layers[0].mixels.length, 1);
+    assert.equal(chunk.layers[0].mixels[0].volume, edge ** 3);
+
+    for (let lz = 0; lz < CHUNK; lz += 5) for (let lx = 0; lx < CHUNK; lx += 7) {
+      const col = lx + CHUNK * lz;
+      const px = chunk.x + lx * cell + half, pz = chunk.z + lz * cell + half;
+      const expected = Math.round(field.height(px, pz) / cell) * cell;
+      assert.equal(chunk.heights[col], expected, `lod ${lod} height at ${lx},${lz}`);
+      const h = chunk.heights[col];
+      const sampleX = chunk.x + lx * cell;
+      assert.equal(world.materialAt(sampleX, h - 1, chunk.z + lz * cell), earth, 'top solid Planck is earth');
+      assert.equal(world.occupiedAt(sampleX, h - 1, chunk.z + lz * cell), true);
+      assert.equal(world.materialAt(sampleX, h, chunk.z + lz * cell), null, 'air above the surface');
+      assert.equal(world.occupiedAt(sampleX, -LIMIT, chunk.z + lz * cell), true, 'full support reaches the bottom');
+      assert.equal(world.occupiedAt(sampleX, -LIMIT - 1, chunk.z + lz * cell), false, 'below the world is empty');
+      assert.equal(world.occupiedAt(sampleX, chunk.top, chunk.z + lz * cell), false, 'above the chunk top is empty');
+      assert.equal(world.materialAt(sampleX, LIMIT - 1, chunk.z + lz * cell), null, 'top of the world is empty');
+    }
+    for (const mixel of chunk.mixels) {
+      assert.equal(mixel.occupant, earth);
+      assert.ok(mixel.x % cell === 0 && mixel.y % cell === 0 && mixel.z % cell === 0, 'Mixel corners follow the LOD cell grid');
+      assert.ok(mixel.w % cell === 0 && mixel.h % cell === 0 && mixel.l % cell === 0, 'Mixel extents follow the LOD cell grid');
+      assert.ok(mixel.y >= -LIMIT && mixel.maxY <= LIMIT);
+    }
+  }
 });
 
-test('installed new terrain matches the working legacy tile occupancy at sampled Plancks', () => {
-  const world = new World();
-  const source = new TerrainSource({world});
-  const tile = source.buildTile(0, 0);
-  source.install(tile);
-  const legacy = makeTile(0, 0);
-  const earth = source.material;
-
-  assert.equal(earth.color, LEGACY_EARTH.color);
-  assert.equal(earth.roughness, LEGACY_EARTH.roughness);
-  assert.equal(earth.metalness, LEGACY_EARTH.metalness);
-
-  const extraY = [-LIMIT, -LIMIT + 1, -LIMIT / 2, -PERIOD / 4];
-  const yStart = Math.max(-LIMIT, legacy.base - 2 * CHUNK);
-  const yEnd = Math.min(LIMIT - 1, tile.top + CHUNK);
-  let occupiedMismatches = 0, rootMismatches = 0, materialMismatches = 0, first = null;
-  let checked = 0, solidSamples = 0;
-
-  for (let x = 0; x < LEGACY_WIDTH; x += 3) for (let z = 0; z < LEGACY_CHUNK; z += 2) {
-    for (let y = yStart; y <= yEnd; y++) {
-      const expected = tileOccupied(legacy, x, y, z);
-      const occupied = world.occupiedAt(x, y, z);
-      const fromRoot = source.tileOccupied(tile, x, y, z);
-      checked++;
-      if (occupied !== expected) {
-        occupiedMismatches++;
-        first ??= {x, y, z, expected, occupied};
-      }
-      if (fromRoot !== expected) rootMismatches++;
-      if (expected) {
-        solidSamples++;
-        if (world.materialAt(x, y, z) !== earth || world.occupantAt(x, y, z) !== earth) materialMismatches++;
-      } else if (world.materialAt(x, y, z) !== null) materialMismatches++;
-    }
-    for (const y of extraY) {
-      const expected = tileOccupied(legacy, x, y, z);
-      assert.equal(world.occupiedAt(x, y, z), expected, `deep support parity at (${x}, ${y}, ${z})`);
-      assert.equal(source.tileOccupied(tile, x, y, z), expected, `tile root parity at (${x}, ${y}, ${z})`);
-      if (expected) {
-        assert.equal(world.materialAt(x, y, z), earth);
-        solidSamples++;
-      }
-    }
-    assert.equal(world.occupiedAt(x, tile.top, z), false, 'above the built tile is empty');
-    assert.equal(world.occupiedAt(x, LIMIT - 1, z), false, 'top of the world is empty');
-    assert.equal(world.occupiedAt(x, LIMIT, z), false, 'outside the world is empty');
-    assert.equal(world.occupiedAt(x, -LIMIT - 1, z), false, 'below the world is empty');
-    assert.equal(tileOccupied(legacy, x, LIMIT, z), false);
-    assert.equal(tileOccupied(legacy, x, -LIMIT - 1, z), false);
+test('LOD terrain fills every Planck of a cell and leaves no hole at chunk borders', () => {
+  const field = new ElevationField();
+  const fresh = new World();
+  const builder = new TerrainChunkBuilder({field, material: fresh.materials.get('earth')});
+  const a = builder.buildChunk(5, 7, 2), b = builder.buildChunk(6, 7, 2);
+  fresh.install({
+    chunks: [
+      ...a.layers.map(l => ({cx: a.cx, cy: l.cy, cz: a.cz, lod: 2, root: l.root})),
+      ...b.layers.map(l => ({cx: b.cx, cy: l.cy, cz: b.cz, lod: 2, root: l.root}))
+    ],
+    mixels: [...a.mixels, ...b.mixels]
+  });
+  const cell = LODS[2];
+  for (let lz = 0; lz < CHUNK; lz += 3) for (let lx = 0; lx < CHUNK; lx += 3) {
+    const col = lx + CHUNK * lz;
+    const h = a.heights[col];
+    const planckH = fresh.topSolidAt(a.x + lx * cell + 1, a.z + lz * cell + 1) + 1;
+    assert.equal(planckH, h, 'every Planck of the cell has the cell top');
+    for (let y = h - cell; y < h; y++) assert.equal(fresh.occupiedAt(a.x + lx * cell + 1, y, a.z + lz * cell + 1), true);
+    assert.equal(fresh.occupiedAt(a.x + lx * cell + 1, h, a.z + lz * cell + 1), false);
   }
-
-  assert.equal(occupiedMismatches, 0, `World occupancy mismatch: ${JSON.stringify(first)}`);
-  assert.equal(rootMismatches, 0, 'tile root query mismatch against legacy tile');
-  assert.equal(materialMismatches, 0, 'every solid sample is shared earth; every empty sample has no material');
-  assert.ok(solidSamples > 1000, 'parity sample includes real terrain solid');
-  assert.ok(checked > 50000, 'parity sample covers the surface, support and air');
+  // The border between the two chunks is watertight: the right column of a
+  // and the left column of b both hold solid Plancks up to their own height.
+  for (let y = -LIMIT; y < Math.min(a.high, b.high); y += 997) {
+    assert.equal(fresh.occupiedAt(a.x + a.edge - 1, y, a.z), y < a.heights[CHUNK - 1]);
+    assert.equal(fresh.occupiedAt(b.x, y, b.z), y < b.heights[0]);
+  }
+  // Same chunk installed at LOD 0 indexes the finest level first and answers
+  // from that level even if a coarser copy were present.
+  const c = builder.buildChunk(5, 7, 0);
+  fresh.install({
+    chunks: c.layers.map(l => ({cx: c.cx, cy: l.cy, cz: c.cz, lod: 0, root: l.root})),
+    mixels: c.mixels
+  });
+  assert.equal(fresh.entryAt(c.x + 3, c.heights[3] - 1, c.z + 4).lod, 0);
 });

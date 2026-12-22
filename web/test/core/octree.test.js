@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {PERIOD, CHUNK, SIDE, LIMIT} from '../../src/engine/core/planck.js';
+import {PERIOD, CHUNK, SIDE, LIMIT, lodSIDE, lodHeight} from '../../src/engine/core/planck.js';
 import {
   buildChunk, chunkOccupied, setChunkOccupied, fillChunkBox, chunkKey, Partition
 } from '../../src/engine/core/octree.js';
@@ -91,9 +91,14 @@ test('chunkKey hashes fixed chunk locations with periodic X/Z and bounded Y', ()
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 1, 0));
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 0, 1));
   assert.notEqual(chunkKey(1, 0, 0), chunkKey(0, 0, 1));
-  assert.equal(chunkKey(0, SIDE / 2, 0), null);
-  assert.equal(chunkKey(0, -SIDE / 2 - 1, 0), null);
-  assert.notEqual(chunkKey(0, -SIDE / 2, 0), null);
+  const height = LIMIT / CHUNK;
+  assert.equal(height, 80, 'vertical chunk range is decoupled from the horizontal SIDE');
+  assert.equal(chunkKey(0, height, 0), null);
+  assert.equal(chunkKey(0, -height - 1, 0), null);
+  assert.notEqual(chunkKey(0, -height, 0), null);
+  assert.notEqual(chunkKey(0, 0, 0, 1), chunkKey(0, 0, 0), 'LOD levels have distinct keys');
+  assert.equal(chunkKey(lodSIDE(3), 0, 0, 3), chunkKey(0, 0, 0, 3));
+  assert.equal(chunkKey(0, lodHeight(3), 0, 3), null);
   assert.throws(() => chunkKey(0.5, 0, 0), TypeError);
 });
 

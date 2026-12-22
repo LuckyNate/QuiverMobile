@@ -1,24 +1,24 @@
 /**
  * LiveSession — headless state for the passive live sandbox.
  *
- * Owns the one shared World, the fixed terrain streamer, the passive water
- * volume and wet-Planck publisher, and the Player. The live shell
+ * Owns the one shared World, the square LOD terrain streamer (1 cm, 2 cm,
+ * 4 cm and 8 cm chunks around the player by square distance), the passive
+ * water volume and LOD wet-chunk publisher, and the Player. The live shell
  * (game/passive-sandbox.js) attaches the new view classes to the same World.
- * No view or DOM code lives here, so the streaming and water publication can
- * be tested without a browser.
+ * No view or DOM code lives here, so streaming and water publication can be
+ * tested without a browser.
  *
- * The legacy sandbox (game/sandbox.js) stays in place until the new path has
- * parity with it.
+ * The legacy sandbox (game/sandbox.js) stays in place for parity tests.
  */
 import {World} from '../engine/core/world.js';
 import {ElevationField} from '../engine/core/elevation-field.js';
-import {TerrainSource} from '../engine/core/terrain-source.js';
-import {RegionStreamer} from '../engine/core/region-streamer.js';
-import {PER_METER, PERIOD, LIMIT, WIDTH, CHUNK, wrap, tileHash} from '../engine/core/planck.js';
+import {LodTerrainStreamer} from '../engine/core/lod-streamer.js';
+import {LOD_REACH} from '../engine/core/lod-terrain.js';
+import {PER_METER, PERIOD, LIMIT, CHUNK, wrap} from '../engine/core/planck.js';
 import {Player, SIZE} from '../engine/play/player.js';
 import {WaterSettings} from '../engine/water/settings.js';
 import {WaterVolume} from '../engine/water/water-volume.js';
-import {WetPlanckPublisher} from '../engine/water/wet-plancks.js';
+import {WetChunkPublisher} from '../engine/water/wet-chunks.js';
 import {ColumnWaveSolver} from '../engine/water/column-waves.js';
 
 const HOME = SIZE - 3;
@@ -29,28 +29,29 @@ export class LiveSession {
    * @param {World} [options.world] shared World
    * @param {ElevationField} [options.field] shared terrain height field
    * @param {WaterSettings} [options.settings] passive water settings
-   * @param {number} [options.reach=160] terrain streaming reach in Plancks
-   * @param {number} [options.budget=1] tiles built per streamer update
+   * @param {number} [options.reach=LOD_REACH] square LOD reach in Plancks
+   * @param {number} [options.budget=1] chunks built per streamer update
    * @param {ColumnWaveSolver} [options.wave] columnar wave solver for the live water
    */
   constructor({
     world = new World(),
     field = new ElevationField(),
     settings = new WaterSettings(),
-    reach = 160,
+    reach = LOD_REACH,
     budget = 1,
     wave = null
   } = {}) {
     this.world = world;
     this.field = field;
     this.settings = settings;
-    this.source = new TerrainSource({world, field});
-    this.streamer = new RegionStreamer({world, source: this.source, reach, budget});
-    this.wave = wave ?? new ColumnWaveSolver({seaLevel: settings.seaLevel});
+    this.streamer = new LodTerrainStreamer({world, field, reach, budget});
+    this.wave = wave ?? new ColumnWaveSolver({
+      seaLevel: settings.seaLevel, radius: 80, follow: 24, speed: 40, wind: 8
+    });
     if (typeof this.wave.follow !== 'function' || typeof this.wave.offset !== 'function')
       throw new TypeError('LiveSession wave must be a column wave solver');
     this.volume = new WaterVolume({world, settings, wave: this.wave});
-    this.publisher = new WetPlanckPublisher({world, volume: this.volume});
+    this.publisher = new WetChunkPublisher({world, volume: this.volume});
     this.player = new Player({world});
     /** Streamer version whose terrain floors are already loaded in the wave window. */
     this.waveFloorVersion = -1;
@@ -59,7 +60,7 @@ export class LiveSession {
     /** Seconds between publishing quantized wave tops to the World and views. */
     this.wavePublishInterval = 0.05;
     this.wavePublishTimer = 0;
-    /** Published tiles that may still carry a raised or lowered wave top. */
+    /** Published chunks that may still carry a raised or lowered wave top. */
     this.waveTiles = new Set();
     /** Terrain and water changes waiting for the view shell to apply. */
     this.changes = [];
@@ -80,15 +81,19 @@ export class LiveSession {
   /**
    * Stream terrain and passive water around a horizontal position in metres.
    * Terrain installs and removes happen in the shared World through the
-   * streamer; the publisher then adds or removes the same tiles' wet Plancks.
-   * @returns {Array<{type:'add'|'remove',id:number,tile:object}>} this update's changes
+   * streamer; the publisher then adds or removes the same chunks' wet
+   * Plancks at the chunk's LOD cell size.
+   * @returns {Array<{type:'add'|'remove',id:number,chunk:object}>} this update's changes
    */
   update(x, z) {
     const px = wrap(x * PER_METER, PERIOD);
     const pz = wrap(z * PER_METER, PERIOD);
     this.streamer.update(px, pz);
     const changes = this.streamer.changes;
-    this.publisher.apply(changes);
+    for (const change of changes) {
+      if (change.type === 'add') this.publisher.publish(change.chunk);
+      else this.publisher.remove(change.chunk);
+    }
     if (changes.length) this.changes.push(...changes);
     return changes;
   }
@@ -100,20 +105,32 @@ export class LiveSession {
     return changes;
   }
 
-  /** Terrain floor in Plancks for a horizontal Planck column from the loaded tile. */
+  /** Terrain floor in Plancks for a horizontal Planck column from the loaded chunk. */
   floorColumn(x, z) {
+    const record = this.streamer.chunkAt(x, z);
+    if (!record) return -LIMIT;
     const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
-    const tile = this.streamer.tileAt(wx, wz);
-    if (!tile) return -LIMIT;
-    return tile.heights[(wx - tile.x) + WIDTH * (wz - tile.z)];
+    const ix = Math.min(CHUNK - 1, Math.floor((wx - record.x) / record.cell));
+    const iz = Math.min(CHUNK - 1, Math.floor((wz - record.z) / record.cell));
+    return record.heights[ix + CHUNK * iz];
+  }
+
+  /** True when a published chunk's footprint overlaps the wave window bounds. */
+  overlapsWindow(record, minX, maxX, minZ, maxZ) {
+    const {x, z, edge} = record;
+    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+    const sx = Math.round((cx - (x + edge / 2)) / PERIOD) * PERIOD;
+    const sz = Math.round((cz - (z + edge / 2)) / PERIOD) * PERIOD;
+    const x0 = x + sx, z0 = z + sz;
+    return x0 <= maxX && x0 + edge > minX && z0 <= maxZ && z0 + edge > minZ;
   }
 
   /**
    * Advance the columnar water waves and update the shared World's water
-   * Mixels for the loaded tiles the wave window touches. `body` is the
+   * Mixels for the published chunks the wave window touches. `body` is the
    * player's Planck-unit water body; without one the wind still makes waves
    * on wet columns in the window.
-   * @returns {number} number of published tiles whose water Mixels changed
+   * @returns {number} number of published chunks whose water Mixels changed
    */
   stepWater(dt, body = this.player.waterBody) {
     const x = body ? body.x : Math.floor(wrap(this.player.x * PER_METER, PERIOD));
@@ -128,7 +145,7 @@ export class LiveSession {
       this.wave.wind = nearSea ? this.waveWind : 0;
     }
     this.wave.advance(dt, body);
-    // Quantized wave tops change tiles and World Mixels; publish at 20 Hz so
+    // Quantized wave tops change chunks and World Mixels; publish at 20 Hz so
     // the view and octree stay smooth while the solver still runs per frame.
     this.wavePublishTimer += dt;
     if (this.wavePublishTimer < this.wavePublishInterval) return 0;
@@ -137,30 +154,28 @@ export class LiveSession {
     if (!nearSea && !this.wave.active && !this.waveTiles.size) return 0;
     const {minX, maxX, minZ, maxZ} = this.wave.bounds();
     const current = new Set();
-    for (let i = Math.floor(minX / WIDTH); i <= Math.floor(maxX / WIDTH); i++)
-      for (let k = Math.floor(minZ / CHUNK); k <= Math.floor(maxZ / CHUNK); k++)
-        current.add(tileHash(i, k));
+    for (const [id, record] of this.publisher.published)
+      if (this.overlapsWindow(record, minX, maxX, minZ, maxZ)) current.add(id);
     let changed = 0;
     const refreshId = id => {
       if (this.publisher.published.has(id) && this.publisher.refresh(id)) changed++;
     };
     for (const id of current) refreshId(id);
-    // Tiles the moving window just left must drop their wave tops back to baseline.
+    // Chunks the moving window just left must drop their wave tops back to baseline.
     for (const id of this.waveTiles) if (!current.has(id)) refreshId(id);
     this.waveTiles = this.wave.active || changed > 0 ? current : new Set();
     return changed;
   }
 
   /**
-   * Stream around the home corner until the tile under the player is loaded,
-   * then place the player on solid ground. The queued changes are left for
-   * takeChanges().
+   * Stream around the home corner until the LOD court is loaded, then place
+   * the player on solid ground. The queued changes are left for takeChanges().
    */
   home() {
     const px = wrap(HOME * PER_METER, PERIOD);
     const pz = wrap(HOME * PER_METER, PERIOD);
     let guard = 0;
-    while (!this.streamer.tileAt(px, pz) && guard++ < 1024) {
+    while ((!this.streamer.chunkAt(px, pz) || this.streamer.pendingCount > 0) && guard++ < 1024) {
       const version = this.streamer.version;
       this.update(HOME, HOME);
       if (this.streamer.pendingCount === 0 && this.streamer.version === version) break;

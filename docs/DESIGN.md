@@ -6,11 +6,11 @@ This document states the world model and the build rules. The model is volumetri
 
 ### 1.1 Planck: the atomic volume
 
-- A **Planck** (PL) is the smallest cell of the world. Its edge is 10 cm (`PER_METER = 10` Plancks per metre).
+- A **Planck** (PL) is the smallest cell of the world. Its edge is 1 cm (`PER_METER = 100` Plancks per metre).
 - A Planck has a fixed integer address `(x, y, z)`. The address never moves.
 - A Planck has a boolean `occupied` state and an `occupant()` query that returns its material properties.
 - Empty Plancks are not stored and not acknowledged. There is no record for air.
-- World X and Z are periodic (1024 m). Y is bounded. The identity of any cell is its integer world address; array offsets and render instance indices are temporary views, never addresses.
+- World X and Z are periodic (1024 m). Y is bounded to [-51.2 m, 51.2 m). The identity of any cell is its integer world address; array offsets and render instance indices are temporary views, never addresses.
 
 ### 1.2 Mixel: greedy prism of full Plancks
 
@@ -42,7 +42,9 @@ All systems query the same tree. There is no second terrain copy, no water copy 
 
 ### 2.2 LOD is smoothness only
 
-Because the tree is fixed and uniform nodes collapse, level of detail is not a second representation. There is no far-world tree and no swapped detail data. Distance only changes how smoothly the camera displays what is there. LOD is a display choice, not world state.
+Because the tree is fixed and uniform nodes collapse, level of detail is not a second representation of the world. One chunk octree always has `CHUNK` (64) cells per edge. Its LOD level picks the cell edge in base Plancks: LOD 0 is 1 cm (64 PL chunk), LOD 1 is 2 cm (128 PL), LOD 2 is 4 cm (256 PL) and LOD 3 is 8 cm (512 PL). A coarse cell covers an aligned cube of that many base Plancks and stores the same terrain height quantized to that cell grid, so every cell is a full cube in the one shared `World` and the one fixed partition stores chunks of every LOD keyed by `lodChunkId(lod, cx, cz)`.
+
+`lodChunks` chooses a square court of chunk columns around the player: the 1 cm chunks of the 2 cm chunk that holds the player (a 1.28 m square), 2 cm chunks within 128 PL, and 4 cm chunks within 320 PL; 8 cm chunks fill the rest of the square reach of 1024 PL (10.24 m). A chunk that moves to another LOD level is replaced by chunks of the new level. `TerrainView` and `WaterView` draw one batch per chunk and fade replacements with a screen-space dither mask (`aFade` threshold), so swaps are dithered rather than popped; chunks past the court fade to the smooth far area. Rendering, solidity and material collision still query the same fixed partition: rays and column queries check the finest LOD covering a Planck from the same tree. LOD is a display choice, not a second world state.
 
 ### 2.3 Fractal addressing
 
@@ -76,29 +78,32 @@ Files in `web/src/engine/core/`:
 
 - `planck.js` — Planck address class, constants, `wrap`, `chunkCoord`, `localCoord`, `tileHash`, `decompose`, `addressFrom`. Full addressing comments live here.
 - `mixel.js` — Mixel prism record: bounds, extents, volume, metres, `contains`, `intersects`, `occupantAt`.
-- `octree.js` — `buildChunk`, `chunkOccupied`, `setChunkOccupied`, `fillChunkBox`, `chunkKey`, and the hashed `Partition` (`addMixel`, `addMixels`, `occupiedAt`, `mixelAt`, `occupantAt`, `topOccupiedAt`, `topSolidAt`, `raycast`, `planck`, `chunk`, `clear`).
-- `raycast.js` — flattened, stackless mixel ray traversal. Each mixed fixed chunk is flattened into flat bit layers at four decreasing cell sizes: 64 PL chunk, 32 PL coarse block (one byte mask), 8 PL brick (512 bits = 16 words) and 1 PL Planck (262144 bits = 8192 words). The layers are a cache derived from the chunk octree root; `addMixel`, `install` and `removeMixels` clear the affected chunk cache. `traceRay` walks the ray with a hierarchical DDA: an empty layer cell is left in one jump to its exit face, and a non-empty Planck is the first hit. There is no recursion and no stack; X and Z wrap over the fixed period and Y is clipped to `[-LIMIT, LIMIT)`. The octree stays the one source of truth for occupancy, solidity and collision.
+- `octree.js` — `buildChunk`, `chunkOccupied`, `setChunkOccupied`, `fillChunkBox`, `chunkKey` (per LOD), and the hashed `Partition` (`addMixel`, `addMixels`, `addMixels(mixels, lod)`, `occupiedAt`, `mixelAt`, `entryAt`, `occupantAt`, `topOccupiedAt`, `topSolidAt`, `raycast`, `planck`, `chunk`, `clear`). The partition stores chunks at every LOD in the same hash table and one column index keyed by `lodChunkId`; coarse-cell top queries return the top base Planck of the coarse cell.
+- `raycast.js` — flattened, stackless mixel ray traversal. Each mixed fixed chunk is flattened into flat bit layers indexed in chunk cells: 64-cell chunk, 32-cell coarse block (one byte mask), 8-cell brick (512 bits = 16 words) and 1-cell leaf (262144 bits = 8192 words). The layers are a cache derived from the chunk octree root; `addMixel`, `install` and `removeMixels` clear the affected chunk cache. Because the layers are indexed in chunk cells, one cache serves every LOD: the cell edge in base Plancks is the chunk's LOD cell size (1, 2, 4 or 8 cm). `traceRay` walks the ray with a hierarchical DDA: an empty layer cell is left in one jump to its exit face, and a non-empty cell is the first hit. There is no recursion and no stack; X and Z wrap over the fixed period and Y is clipped to `[-LIMIT, LIMIT)`. The octree stays the one source of truth for occupancy, solidity and collision.
 - `packer.js` — `packMixels`: greedy maximal-volume disjoint Mixels over a rectangular occupancy mask; `packHeightfield`: fast greedy voxel meshing for heightfield layers; `packColumnCodes` and `packColumnRanges`: fast columnar greedy packing for 1-Planck column water.
 - `material.js` — frozen `Material` record (view palette and collision parameters) and the shared `MaterialRegistry`; built-in `earth` and `water` records.
 - `world.js` — `World`: owns one `Partition` and one `MaterialRegistry` and is the single query/insert surface for rendering, solidity and material collision. `topOccupiedAt` answers the highest full Planck in a column from the same tree; `topSolidAt` does the same but skips non-solid matter such as water by reading the registry, so ground contact never stands on water. `raycast` returns the first occupied Planck along a straight ray from the same partition, with its owning Mixel and resolved material.
 - `elevation-field.js` — `ElevationField`: periodic terrain height in Plancks, the same height function the working sandbox uses.
 - `terrain-tile-builder.js` — `TerrainTileBuilder`: builds one fixed terrain tile into per-layer chunk octree roots and full Mixel records. Full support layers are one prism; the surface layer builds its two chunk roots from column min/max heights and packs columns with `packHeightfield`, with no dense 3D mask.
-- `terrain-source.js` — `TerrainSource`: pairs one field, tile builder and `World`; builds tiles, installs their prebuilt chunk roots and Mixels in bulk, removes them, and answers `tileOccupied` from tile roots.
-- `region-streamer.js` — `RegionStreamer`: loads the fixed tiles within a reach around a position nearest-first through a `TerrainSource`, installs them into the `World`, and retires tiles after the new position is fully covered.
+- `terrain-source.js` — `TerrainSource`: pairs one field, tile builder and `World`; builds tiles, installs their prebuilt chunk roots and Mixels in bulk, removes them, and answers `tileOccupied` from tile roots. Legacy LOD 0 tile path, kept for parity tests.
+- `region-streamer.js` — `RegionStreamer`: loads the fixed tiles within a reach around a position nearest-first through a `TerrainSource`, installs them into the `World`, and retires tiles after the new position is fully covered. Legacy tile streamer, kept for parity tests.
+- `lod-terrain.js` — `lodChunks` (square LOD court of 1, 2, 4 and 8 cm chunk columns around the player; `LOD_REACH` = 1024 PL, `LOD_SPLIT` = [0, 0, 128, 320]) and `TerrainChunkBuilder.buildChunk(cx, cz, lod)`: column heights from `ElevationField` quantized to `round(height / cell) * cell`, cell-aligned full Mixels and per-layer chunk octree roots, built at any LOD level.
+- `lod-streamer.js` — `LodTerrainStreamer`: streams the LOD court into the shared `World` nearest-first up to a per-update budget, reports `{type: 'add'|'remove', chunk}` changes and `{lodChunkId: layerMask}` dirty layers, answers `chunkAt(x, z)` from the finest loaded chunk, and retires an old chunk only when every overlapping wanted leaf is loaded.
 
 Constants in the core:
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `PER_METER` | 10 | 10 cm Planck edge |
-| `CHUNK` | 64 PL | 6.4 m chunk edge; power of two Plancks |
-| `DEPTH` | 6 | 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL |
-| `SIDE` | 160 | chunks per axis in the periodic world |
-| `PERIOD` | 10240 PL | 1024 m period along X and Z |
-| `LIMIT` | 5120 PL | vertical half-extent; Y in [-512 m, 512 m) |
-| `WIDTH` | 128 PL | 12.8 m streamed tile width: two X-adjacent chunks |
+| `PER_METER` | 100 | 1 cm Planck edge |
+| `CHUNK` | 64 cells | cells per chunk octree edge |
+| `DEPTH` | 6 | 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 cell |
+| `LODS` | [1, 2, 4, 8] | LOD cell edges in Plancks (1, 2, 4, 8 cm); chunk edges 64, 128, 256, 512 PL |
+| `SIDE` | 1600 | finest (LOD 0) chunks per axis in the periodic world |
+| `PERIOD` | 102400 PL | 1024 m period along X and Z |
+| `LIMIT` | 5120 PL | vertical half-extent; Y in [-51.2 m, 51.2 m) |
+| `WIDTH` | 128 PL | 1.28 m legacy streamed tile width: two X-adjacent LOD 0 chunks |
 
-A chunk edge must be a power of two Plancks so equal 8-way splits reach exactly one Planck leaf. An 8 m chunk would be 80 PL, and 80 cannot halve evenly to 1 PL, so it cannot be the root of this pure octree. 64 PL (6.4 m) is the nearest power-of-two chunk above the old 4 m chunk.
+Every LOD cell edge is a power of two Plancks, so equal 8-way splits reach exactly one cell at its leaf. Chunks per horizontal world period scale with LOD (`lodSIDE(lod) = SIDE / LODS[lod]`).
 
 Tree node representation: boolean `true`/`false` for a uniform node, `Array(8)` for an internal mixed node, and boolean at a size-1 Planck leaf. The canonical tree has no brick and no bit mask. Ray traversal keeps a derived flat layer cache (coarse blocks, bricks and Planck bits) on mixed chunks only; it never stores world state and is rebuilt from the chunk root after a change.
 
@@ -107,30 +112,24 @@ Worked address example: world `(75, 16, 27)` lies in chunk `(1, 0, 0)` at local 
 Root hash:
 
 ```
-key = wrap(cx, 160) + 160 * (wrap(cz, 160) + 160 * (cy + 80))
+lodChunkId(lod, cx, cz) = lod * SIDE * SIDE + wrap(cx, lodSIDE(lod)) + lodSIDE(lod) * wrap(cz, lodSIDE(lod))
 ```
 
-with `cy` in `[-80, 80)`.
-
-Sandbox tile hash for a fixed pair of horizontal chunk columns (streamer lookup detail only):
-
-```
-tileHash(i, k) = wrap(i, 80) + 80 * wrap(k, 160)
-```
+Distinct LOD levels have disjoint streaming and column-index ids. Chunk hash keys per LOD are built from the LOD layout; `cy` runs over the vertical chunk layers of that LOD level.
 
 Files in `web/src/engine/view/`:
 
 - `scene-rig.js` — `SceneRig`: WebGL2 renderer, camera, scene, sky shader, lights and fog; `pose`, `resize`, `render` and `draw`. Setup values match the working view.
-- `terrain-view.js` — `TerrainView`: draws stored World Mixels as instanced boxes (one batch per streamed tile, nearest periodic placement, `install`/`remove`/`apply` over RegionStreamer changes). Instance matrices are tile-local (Mixel world position minus tile origin) and the mesh is posed once at the nearest periodic tile origin, so non-origin tiles draw at their real world position. It reads `world.mixels`; it never edits or removes records for display. Also exports the shared ground palette and `mixelMatrix`.
-- `water-view.js` — `WaterView`: draws the outside of the wet Planck volume as filled water cubes with a clean outside, no inner faces and no tiled wave texture. For a passive column volume (has `surface`, empty `changes`) it builds geometry directly from 1-Planck columns: merged top runs and only exposed side faces, with no 3D volume scan and no wall at the unloaded streaming edge. The generic 3D path remains for deviation maps. Surfaces attach to the TerrainView tile batch and rebuild on the water volume's dirty tiles.
-- `overlay-view.js` — `OverlayView`: display-only `grid` and `volume` mode uniforms shared with TerrainView, plus far terrain patches from `ElevationField` and flat sea-level caps for unloaded far tiles. Far water caps clip the 2 m sample quads on loaded tile borders, so they meet the exact loaded column water with no gap and no overlapping coplanar faces. Far patches are visual smoothness only.
+- `terrain-view.js` — `TerrainView`: draws stored World Mixels as instanced boxes, one batch per chunk keyed by `lodChunkId`. Each batch carries instanced `aFade` (dither visibility) and `aGrid` (chunk edge) attributes; the fragment shader discards dither pixels above `aFade`, so `apply(changes, {dither: true})` adds chunks at fade 0 and fades removed chunks out (`step(dt)` advances and disposes them). Chunks near the court edge fade with distance to the smooth far area. Instance matrices are chunk-local and the mesh is posed at the nearest periodic chunk origin. It reads `world.mixels`; it never edits or removes records for display. Also exports the shared ground palette and `mixelMatrix`.
+- `water-view.js` — `WaterView`: draws the outside of the wet Planck volume as filled water cubes with a clean outside, no inner faces and no tiled wave texture. For a passive column volume it builds geometry per water chunk (`buildChunkGeometry`): merged top runs and only exposed side faces, with no 3D volume scan and no wall at the unloaded streaming edge. The generic 3D path remains for deviation maps. Water batches carry the same dithered fade as terrain and share TerrainView batches and dirty-chunk rebuilds; the water material writes stencil 1.
+- `overlay-view.js` — `OverlayView`: display-only `grid` and `volume` mode uniforms shared with TerrainView, plus far terrain patches from `ElevationField` and flat sea-level caps for unloaded far tiles. Far patches and caps use a stencil `NotEqual 1` material so they never draw over detailed terrain or water that writes stencil 1. Far patches are visual smoothness only.
 - `inspector.js` — `Inspector`: walks the ray through `world.raycast` (the flattened hierarchical mixel traversal) and checks the water volume first through its column ray traversal (`water.raycast`) when available; simple water predicates without column data keep the sampled fallback. Answers from the shared World and water volume and returns the owning Mixel, its registry material and the same hint text the working sandbox uses.
 
 Files in `web/src/engine/play/`:
 
 - `player.js` — `Player`: movement, look, jump, flight and ground contact on the shared World. Ground support samples the swept footprint and reads the highest solid Planck per column through `world.topSolidAt`, so water in the same tree is not ground; walking, flying, gravity, step-up and the water body record keep the working sandbox constants and formulas.
 - `controls.js` — `Controls`: keyboard, pointer drag, tap, joystick and button bindings with the working sandbox key map; `input()` returns the snapshot `Player.step` reads. It reports input through callbacks and never edits the World.
-- `hud.js` — `Hud`: the sandbox markup, CSS, hint line, stats plate and button state. It shows the fixed core world size (`SIDE` = 160) and chunk edge (6.4 m); position, MIXEL count and fps strings keep the working format.
+- `hud.js` — `Hud`: the sandbox markup, CSS, hint line, stats plate and button state. It shows the fixed core world size (`SIDE` = 1600) and LOD 0 chunk edge (0.64 m); position, MIXEL count and fps strings keep the working format.
 
 Files in `web/src/engine/water/`:
 
@@ -219,7 +218,7 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- The shipped entry runs the live passive path on the shared core `World` and fixed 6.4 m chunks. The legacy 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
+- The shipped entry runs the live passive path on the shared core `World` with 1 cm Plancks and a square chunk LOD court (1, 2, 4 and 8 cm cells) around the player with dithered replacement. The legacy 10 cm / 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
 - The live water path is columnar: a 1-Planck column surface with a local height-field wave window and wet Plancks in the shared World, with no particles and no water worker. `WaterView` uses the `WaterVolume` interface with core tile dirty hashes and an empty `changes` map, and builds columnar top/side geometry instead of scanning the 3D wet grid. Wave tops publish at 20 Hz so the World and tile geometry stay smooth; wind stops when the player is high above sea level, and flat tiles cost no updates. The legacy SPH water remains only on the legacy path and is not loaded by the shipped entry.
 - Far water caps outside streamed terrain use the shared `ElevationField` as a visual fallback; they are not stored in the World.
 - `RegionStreamer` builds terrain tiles synchronously on the main thread up to a per-update budget. Terrain building, water publishing and column water geometry are now small enough per tile to stream without the old stalls; a terrain worker is still not wired.

@@ -82,20 +82,25 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.batch(tileHash(0, 0)), batch);
 
   // InstancedMesh stores single-precision floats, so compare with tolerance.
+  // One Planck is 1 cm: a 2 x 3 x 4 PL Mixel is 0.02 x 0.03 x 0.04 m.
   const matrix = terrain.batch(tileHash(0, 0)).mesh.instanceMatrix.array;
-  assert.ok(Math.abs(matrix[0] - .2) < 1e-6, 'scale X in metres');
-  assert.ok(Math.abs(matrix[5] - .3) < 1e-6, 'scale Y in metres');
-  assert.ok(Math.abs(matrix[10] - .4) < 1e-6, 'scale Z in metres');
-  assert.ok(Math.abs(matrix[12] - .1) < 1e-6, 'centre X in metres');
-  assert.ok(Math.abs(matrix[13] - .15) < 1e-6, 'centre Y in metres');
-  assert.ok(Math.abs(matrix[14] - .2) < 1e-6, 'centre Z in metres');
+  assert.ok(Math.abs(matrix[0] - .02) < 1e-7, 'scale X in metres');
+  assert.ok(Math.abs(matrix[5] - .03) < 1e-7, 'scale Y in metres');
+  assert.ok(Math.abs(matrix[10] - .04) < 1e-7, 'scale Z in metres');
+  assert.ok(Math.abs(matrix[12] - .01) < 1e-7, 'centre X in metres');
+  assert.ok(Math.abs(matrix[13] - .015) < 1e-7, 'centre Y in metres');
+  assert.ok(Math.abs(matrix[14] - .02) < 1e-7, 'centre Z in metres');
   const m = new T.Matrix4();
   mixelMatrix(m1, m);
   assert.deepEqual(m.elements, [
-    .2, 0, 0, 0, 0, .3, 0, 0, 0, 0, .4, 0, .1, .15, .2, 1
+    .02, 0, 0, 0, 0, .03, 0, 0, 0, 0, .04, 0, .01, .015, .02, 1
   ]);
+  const fadeAttr = batch.geometry.attributes.aFade;
+  assert.equal(fadeAttr.count, 1);
+  assert.equal(fadeAttr.array[0], 1, 'chunks installed without dither start fully visible');
+  assert.ok(Math.abs(batch.geometry.attributes.aGrid.array[0] - .64) < 1e-6, 'grid attribute is the 64 cm chunk edge');
 
-  // Tile placement wraps to the nearest periodic copy around the camera.
+  // Chunk placement wraps to the nearest periodic copy around the camera.
   terrain.pose(new T.Vector3(1023, 0, 0));
   assert.equal(batch.mesh.position.x, 1024);
   assert.equal(batch.mesh.position.z, 0);
@@ -105,25 +110,49 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   const tile1 = {i: 1, k: 0, x: WIDTH, z: 0, mixels: [m2]};
   assert.equal(terrain.apply([{type: 'add', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 2);
-  // A non-origin tile stores tile-local instance matrices and is posed at its
-  // tile origin, so its boxes land at the Mixel world position once, not at
-  // double the offset.
-  terrain.pose(new T.Vector3(WIDTH / 10 + .5, 0, .5));
+  // A non-origin chunk stores chunk-local instance matrices and is posed at
+  // its chunk origin, so its boxes land at the Mixel world position once.
+  const ox = WIDTH / 100;
+  terrain.pose(new T.Vector3(ox + .5, 0, .5));
   const batch1 = terrain.batch(tileHash(1, 0));
-  assert.ok(Math.abs(batch1.mesh.position.x - WIDTH / 10) < 1e-6);
+  assert.ok(Math.abs(batch1.mesh.position.x - ox) < 1e-6);
   assert.ok(Math.abs(batch1.mesh.position.z) < 1e-6);
   const localMatrix = new T.Matrix4();
   batch1.mesh.getMatrixAt(0, localMatrix);
   const localCenter = new T.Vector3().setFromMatrixPosition(localMatrix);
   const worldCenter = localCenter.clone().add(batch1.mesh.position);
-  assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / 10) < 1e-6, 'world X is not offset twice');
-  assert.ok(Math.abs(worldCenter.z - .1) < 1e-6, 'world Z is not offset twice');
+  assert.ok(Math.abs(worldCenter.x - (WIDTH + 1) / 100) < 1e-6, 'world X is not offset twice');
+  assert.ok(Math.abs(worldCenter.z - .01) < 1e-6, 'world Z is not offset twice');
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0), tile: tile1}]), true);
   assert.equal(terrain.count, 1);
   assert.equal(terrain.batch(tileHash(1, 0)), null);
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0)}]), false);
 
-  // Shader compiler sees the shared overlay uniforms and fixed chunk grid.
+  // Dithered LOD replacement: a new chunk fades in while the replaced chunk
+  // fades out; step() advances both and disposes the old chunk at fade 0.
+  const chunkA = {key: 5000, cx: 0, cy: 0, cz: 0, lod: 1, cell: 2, edge: CHUNK * 2, x: 0, z: 0, mixels: [m1]};
+  const chunkB = {key: 5001, cx: 1, cy: 0, cz: 0, lod: 2, cell: 4, edge: CHUNK * 4, x: 0, z: 0, mixels: [m1]};
+  assert.equal(terrain.apply([{type: 'add', id: 5000, chunk: chunkA}], {dither: true}), true);
+  const fadedIn = terrain.batch(5000);
+  assert.equal(fadedIn.fade, 0, 'replacement chunks start dithered out');
+  assert.equal(fadedIn.geometry.attributes.aFade.array[0], 0);
+  assert.equal(terrain.step(.1), 1, 'one batch is fading');
+  assert.ok(fadedIn.fade > 0 && fadedIn.fade < 1);
+  terrain.step(1);
+  assert.equal(fadedIn.fade, 1);
+  assert.equal(fadedIn.geometry.attributes.aFade.array[0], 1);
+  assert.equal(terrain.step(1), 0);
+
+  assert.equal(terrain.apply([{type: 'remove', id: 5000}], {dither: true}), true);
+  assert.ok(terrain.batch(5000), 'fading chunk stays drawn while it fades out');
+  assert.equal(terrain.step(.1), 1);
+  assert.ok(fadedIn.fade > 0 && fadedIn.fade < 1);
+  terrain.step(1);
+  assert.equal(terrain.batch(5000), null, 'faded-out chunk is disposed');
+  assert.equal(terrain.step(1), 0);
+
+  // Shader compiler sees the shared overlay uniforms, the LOD grid attribute
+  // and the per-chunk dither fade.
   const shader = {
     uniforms: {},
     vertexShader: '#include <begin_vertex>',
@@ -133,8 +162,11 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(shader.uniforms.showGrid, overlay.grid);
   assert.equal(shader.uniforms.showVolume, overlay.volume);
   assert.ok(shader.vertexShader.includes('instanceMatrix'));
+  assert.ok(shader.vertexShader.includes('aFade'));
+  assert.ok(shader.vertexShader.includes('aGrid'));
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
-  assert.ok(shader.fragmentShader.includes('wp.xz/6.4'));
+  assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
+  assert.ok(shader.fragmentShader.includes('dither>=vFade'));
 
   assert.throws(() => new TerrainView({}), TypeError);
   assert.throws(() => new TerrainView({scene, world: {}}), TypeError);
@@ -284,19 +316,23 @@ test('OverlayView streams far terrain patches within range and builds water caps
   for (const mesh of overlay.patches.values())
     assert.ok(Math.hypot(mesh.position.x - 500, mesh.position.z - 500) < 128);
 
-  // Far water cap: one merged quad when every sample is wet, skipped when a
-  // loaded terrain batch covers every sample.
+  // Far water cap: one merged quad when every sample is wet. Detailed cover
+  // is resolved by the stencil test, not by clipping the cap;
+  // the cap material shares the detailed water uniforms and tests NotEqual 1.
   overlay.waterMaterial = new T.MeshBasicMaterial();
   const mesh = overlay.makePatch(0, 0);
   const water = {occupied: () => true, dirty: new Set()};
   overlay.patchWater(mesh, {water, loaded: {has: () => true}});
-  assert.equal(mesh.userData.water ?? null, null, 'loaded tiles are left to exact geometry');
-  overlay.patchWater(mesh, {water, loaded: new Set()});
   assert.ok(mesh.userData.water);
   assert.equal(mesh.userData.water.geometry.index.count, 6, 'one merged top quad');
   assert.equal(mesh.userData.water.geometry.attributes.position.count, 4);
+  const cap = overlay.capMaterial();
+  assert.notEqual(cap, overlay.waterMaterial);
+  assert.equal(cap.stencilWrite, true);
+  assert.equal(cap.stencilFunc, T.NotEqualStencilFunc);
+  assert.equal(cap.stencilRef, 1);
   overlay.patchWater(mesh, {water: null});
-  assert.equal(mesh.userData.water ?? null, null);
+  assert.equal(mesh.userData.water ?? null, null, 'a null water hides the cap');
   scene.remove(mesh);
   mesh.geometry.dispose();
 
@@ -307,16 +343,24 @@ test('OverlayView streams far terrain patches within range and builds water caps
   assert.throws(() => new OverlayView({scene, field: {}}), TypeError);
 });
 
-test('OverlayView far water caps clip at loaded tile edges without gaps or overlap', () => {
+test('OverlayView far water cap shares the water uniforms and skips detailed stencil pixels', () => {
   const scene = fogScene();
   const overlay = new OverlayView({scene, field: new ElevationField(), range: 32});
-  overlay.waterMaterial = new T.MeshBasicMaterial();
+  const waterMaterial = new T.ShaderMaterial({uniforms: {time: {value: 0}}, vertexShader: '', fragmentShader: ''});
+  overlay.waterMaterial = waterMaterial;
+  const cap = overlay.capMaterial();
+  assert.equal(cap.uniforms, waterMaterial.uniforms, 'far cap shares the live water uniforms');
+  assert.equal(cap.stencilFunc, T.NotEqualStencilFunc);
+  assert.equal(cap.stencilRef, 1);
+  assert.equal(cap.stencilWrite, true);
+  assert.equal(overlay.capMaterial(), cap, 'the cap material is cached per source material');
   const mesh = overlay.makePatch(0, 0);
   mesh.position.set(0, 0, 0);
   const water = {occupied: () => true, dirty: new Set()};
-  overlay.patchWater(mesh, {water, loaded: new Set([tileHash(0, 0)])});
+  overlay.patchWater(mesh, {water});
   const surface = mesh.userData.water;
   assert.ok(surface);
+  assert.equal(surface.material, cap);
   const pos = surface.geometry.attributes.position, index = surface.geometry.index;
   let area = 0;
   for (let t = 0; t < index.count; t += 3) {
@@ -326,21 +370,13 @@ test('OverlayView far water caps clip at loaded tile edges without gaps or overl
       (pos.getX(c) - pos.getX(a)) * (pos.getZ(b) - pos.getZ(a))
     ) / 2;
   }
-  const tileW = WIDTH / 10, tileL = CHUNK / 10;
-  for (let q = 0; q < pos.count; q += 4) {
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let j = 0; j < 4; j++) {
-      const x = pos.getX(q + j), z = pos.getZ(q + j);
-      if (x < x0) x0 = x; if (x > x1) x1 = x;
-      if (z < z0) z0 = z; if (z > z1) z1 = z;
-    }
-    assert.equal(x1 > 0 && x0 < tileW && z1 > 0 && z0 < tileL, false,
-      `far cap quad covers the loaded tile: ${x0},${z0}-${x1},${z1}`);
-  }
-  assert.ok(Math.abs(area - (64 * 64 - tileW * tileL)) < 1e-3, 'far cap fills the patch outside the loaded tile');
-  surface.geometry.dispose();
-  mesh.geometry.dispose();
+  assert.ok(Math.abs(area - 64 * 64) < 1e-3, 'far cap covers the whole patch; the stencil resolves detail');
+  // Dirty chunk ids map to far patches: a lodChunkId dirty set refreshes the
+  // patches its footprint touches.
+  overlay.waterMaterial = null;
+  overlay.capMaterialCache?.dispose();
   overlay.dispose();
+  assert.equal(overlay.capMaterialCache, null);
 });
 
 test('Inspector ray-marches the World: water first, then the owning Mixel, else nothing', () => {
@@ -350,10 +386,11 @@ test('Inspector ray-marches the World: water first, then the owning Mixel, else 
   world.addMixel(mixel);
 
   const camera = new T.PerspectiveCamera(68, 1, .035, 660);
-  camera.position.set(.2, 2, .2);
+  // 0.02 m = 2 PL, inside the 4 x 4 x 4 Planck Mixel at 1 cm.
+  camera.position.set(.02, 2, .02);
   camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
   camera.updateMatrixWorld();
-  const origin = {x: .2, y: 2, z: .2};
+  const origin = {x: .02, y: 2, z: .02};
 
   const inspector = new Inspector({world, camera});
   const hit = inspector.pick(0, 0, origin);

@@ -33,14 +33,16 @@
  * FIXED-LOCATION TREE
  * ============================================================================
  *
- * One octree root is fixed to one CHUNK x CHUNK x CHUNK Planck chunk
- * (CHUNK = 64 PL = 6.4 m). The root address is the chunk coordinate
- * (cx, cy, cz) = (floor(x / CHUNK), floor(y / CHUNK), floor(z / CHUNK)).
+ * One octree root is fixed to one CHUNK x CHUNK x CHUNK cell chunk, shared by
+ * every LOD level: at LOD 0 a cell is 1 PL (chunk edge 0.64 m), at LOD 1 it is
+ * 2 PL, at LOD 2 4 PL and at LOD 3 8 PL (chunk edge 5.12 m). The root address
+ * is the chunk coordinate at its LOD level:
+ * (cx, cy, cz) = (floor(x / edge), floor(y / edge), floor(z / edge)).
  * The tree follows the self-similar fractal split in planck.js:
  *
- *   size 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
+ *   size 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 cell
  *
- * The leaf is one Planck. Node representation:
+ * The leaf is one cell (one Planck at LOD 0). Node representation:
  *   - boolean true                 uniformly full node
  *   - boolean false                uniformly empty node
  *   - Array(8)                     internal node; children indexed
@@ -80,7 +82,8 @@
  * greedy packer (`packer.js`).
  */
 import {
-  Planck, CHUNK, SIDE, PERIOD, LIMIT, wrap, localCoord
+  Planck, CHUNK, SIDE, PERIOD, LIMIT, wrap, localCoord,
+  LODS, LOD_COUNT, MAX_LOD, lodEdge, lodChunkId
 } from './planck.js';
 import {traceRay} from './raycast.js';
 
@@ -196,14 +199,74 @@ export function fillChunkBox(root, x0, y0, z0, x1, y1, z1, value = true) {
 }
 
 /**
- * Canonical integer hash key for a fixed chunk location, or null when cy is
- * outside the vertical world range. X and Z wrap with SIDE chunks.
+ * Canonical integer hash key for a fixed chunk location at one LOD level, or
+ * null when cy is outside the vertical world range. X and Z wrap with the
+ * number of chunks of that level. LOD 0 is the finest 64 PL chunk grid.
  */
-export function chunkKey(cx, cy, cz) {
+export function chunkKey(cx, cy, cz, lod = 0) {
   if (!Number.isInteger(cx) || !Number.isInteger(cy) || !Number.isInteger(cz))
     throw new TypeError('Chunk coordinates must be integers');
-  if (cy < -SIDE / 2 || cy >= SIDE / 2) return null;
-  return wrap(cx, SIDE) + SIDE * (wrap(cz, SIDE) + SIDE * (cy + SIDE / 2));
+  if (!Number.isInteger(lod) || lod < 0 || lod >= LOD_COUNT)
+    throw new RangeError(`Chunk LOD must be an integer in [0, ${LOD_COUNT})`);
+  const {base, side, height} = LOD_LAYOUT[lod];
+  if (cy < -height || cy >= height) return null;
+  return base + wrap(cx, side) + side * (wrap(cz, side) + side * (cy + height));
+}
+
+// Per-level key layout: level l has `side` chunks per horizontal period and
+// `height` chunk layers from y = 0 to LIMIT. Key ranges of the levels do not
+// overlap, so the same map holds every LOD.
+const LOD_LAYOUT = (() => {
+  const layout = [];
+  let base = 0;
+  for (let lod = 0; lod < LOD_COUNT; lod++) {
+    const cell = LODS[lod];
+    const side = SIDE / cell;
+    const height = LIMIT / (CHUNK * cell);
+    layout.push({base, side, height, cell, edge: CHUNK * cell});
+    base += side * side * 2 * height;
+  }
+  return layout;
+})();
+
+/** Add one vertical layer to the column index of a chunk column. */
+function indexColumn(columns, lod, cx, cz, cy) {
+  const id = lodChunkId(lod, cx, cz);
+  let set = columns.get(id);
+  if (!set) { set = new Set(); columns.set(id, set); }
+  set.add(cy);
+}
+
+function unindexColumn(columns, lod, cx, cz, cy) {
+  const id = lodChunkId(lod, cx, cz);
+  const set = columns.get(id);
+  if (!set || !set.delete(cy) || set.size) return;
+  columns.delete(id);
+}
+
+/**
+ * Entries of `entries` (a Map keyed by chunkKey) that cover every Planck of
+ * a Mixel at the finest LOD where its whole volume is present, or null. A
+ * Mixel built for one chunk level is contained in chunks of that level.
+ */
+function coverEntries(entries, mixel) {
+  for (let lod = 0; lod < LOD_COUNT; lod++) {
+    const edge = LOD_LAYOUT[lod].edge;
+    const cx0 = Math.floor(mixel.x / edge), cx1 = Math.floor((mixel.maxX - 1) / edge);
+    const cy0 = Math.floor(mixel.y / edge), cy1 = Math.floor((mixel.maxY - 1) / edge);
+    const cz0 = Math.floor(mixel.z / edge), cz1 = Math.floor((mixel.maxZ - 1) / edge);
+    const list = [];
+    let ok = true;
+    scan: for (let cy = cy0; cy <= cy1; cy++) for (let cz = cz0; cz <= cz1; cz++)
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = chunkKey(cx, cy, cz, lod);
+        const entry = key === null ? null : entries.get(key);
+        if (!entry) { ok = false; break scan; }
+        list.push(entry);
+      }
+    if (ok) return list;
+  }
+  return null;
 }
 
 /**
@@ -240,18 +303,26 @@ function forEachChunkOverlap(mixel, visit) {
 
 /** Fill one stored Mixel into a chunk root, including wrapped X/Z copies. */
 function fillEntry(root, entry, mixel) {
-  const oy = entry.cy * CHUNK;
-  const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + CHUNK);
+  const edge = entry.edge, cell = entry.cell, side = LOD_LAYOUT[entry.lod].side;
+  const oy = entry.cy * edge;
+  const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + edge);
   if (y0 >= y1) return root;
-  for (const sx of [-SIDE, 0, SIDE]) for (const sz of [-SIDE, 0, SIDE]) {
-    const ox = (entry.cx + sx) * CHUNK, oz = (entry.cz + sz) * CHUNK;
-    const x0 = Math.max(mixel.x, ox), x1 = Math.min(mixel.maxX, ox + CHUNK);
-    const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + CHUNK);
+  for (const sx of [-side, 0, side]) for (const sz of [-side, 0, side]) {
+    const ox = (entry.cx + sx) * edge, oz = (entry.cz + sz) * edge;
+    const x0 = Math.max(mixel.x, ox), x1 = Math.min(mixel.maxX, ox + edge);
+    const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + edge);
     if (x0 < x1 && z0 < z1)
-      root = fillChunkBox(root, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, true);
+      root = fillChunkBox(root,
+        (x0 - ox) / cell, (y0 - oy) / cell, (z0 - oz) / cell,
+        (x1 - ox) / cell, (y1 - oy) / cell, (z1 - oz) / cell, true);
   }
   return root;
 }
+
+/** Vertical chunk layers from y = 0 to LIMIT at a LOD level. */
+const levelHeight = lod => LOD_LAYOUT[lod].height;
+const levelEdge = lod => LOD_LAYOUT[lod].edge;
+const levelCell = lod => LOD_LAYOUT[lod].cell;
 
 /**
  * Hashed fixed-location octree partition holding full Mixel records.
@@ -264,6 +335,8 @@ export class Partition {
   constructor() {
     this.chunks = new Map();
     this.mixels = new Set();
+    // Chunk columns indexed by lodChunkId: column id -> Set of chunk cy.
+    this.columns = new Map();
     // Conservative upper bound on occupied Planck Y. Queries start here
     // instead of scanning every empty chunk down from the top of the world.
     // It never decreases except on clear(), so removals stay correct.
@@ -276,10 +349,27 @@ export class Partition {
   /** Number of stored full Mixel records. */
   get mixelCount() { return this.mixels.size; }
 
-  /** Entry for a fixed chunk location, or null when absent. */
-  chunk(cx, cy, cz) {
-    const key = chunkKey(cx, cy, cz);
+  /** Entry for a fixed chunk location at one LOD, or null when absent. */
+  chunk(cx, cy, cz, lod = 0) {
+    const key = chunkKey(cx, cy, cz, lod);
     return key === null ? null : this.chunks.get(key) ?? null;
+  }
+
+  /**
+   * Chunk entry covering a world Planck, checked from the finest LOD up, or
+   * null. One shared partition stores chunks at every LOD; the streaming
+   * court keeps them from overlapping, and the finest entry answers first.
+   */
+  entryAt(x, y, z) {
+    if (y < -LIMIT || y >= LIMIT) return null;
+    const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
+    for (let lod = 0; lod < LOD_COUNT; lod++) {
+      const edge = levelEdge(lod);
+      const key = chunkKey(Math.floor(wx / edge), Math.floor(y / edge), Math.floor(wz / edge), lod);
+      const entry = key === null ? null : this.chunks.get(key);
+      if (entry) return entry;
+    }
+    return null;
   }
 
   /**
@@ -292,16 +382,19 @@ export class Partition {
     return traceRay(this, origin, direction, options);
   }
 
-  /** Occupancy query from the fixed chunk octrees. */
+  /** Occupancy query from the fixed chunk octrees at the covering LOD. */
   occupiedAt(x, y, z) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z))
       throw new TypeError('Planck address must be integers');
-    const cy = Math.floor(y / CHUNK);
-    const key = chunkKey(Math.floor(x / CHUNK), cy, Math.floor(z / CHUNK));
-    if (key === null) return false;
-    const entry = this.chunks.get(key);
+    if (y < -LIMIT || y >= LIMIT) return false;
+    const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
+    const entry = this.entryAt(wx, y, wz);
     if (!entry) return false;
-    return chunkOccupied(entry.root, localCoord(x), localCoord(y), localCoord(z));
+    const edge = entry.edge, cell = entry.cell;
+    return chunkOccupied(entry.root,
+      Math.floor((wx - entry.cx * edge) / cell),
+      Math.floor((y - entry.cy * edge) / cell),
+      Math.floor((wz - entry.cz * edge) / cell));
   }
 
   /**
@@ -317,15 +410,25 @@ export class Partition {
       throw new TypeError('topOccupiedAt fromY must be a finite number');
     const start = Math.min(LIMIT - 1, Math.floor(fromY), this.maxY);
     if (start < -LIMIT) return null;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const lx = localCoord(x), lz = localCoord(z);
-    const firstCy = Math.floor(start / CHUNK);
-    for (let cy = firstCy; cy >= -SIDE / 2; cy--) {
-      const entry = this.chunks.get(chunkKey(cx, cy, cz));
-      if (!entry || entry.root === false) continue;
-      const limit = cy === firstCy ? start - cy * CHUNK : CHUNK - 1;
-      const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limit);
-      if (found >= 0) return cy * CHUNK + found;
+    const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
+    for (let lod = 0; lod < LOD_COUNT; lod++) {
+      const edge = levelEdge(lod), cell = levelCell(lod), h = levelHeight(lod);
+      const cx = Math.floor(wx / edge), cz = Math.floor(wz / edge);
+      const levels = this.columns.get(lodChunkId(lod, cx, cz));
+      if (!levels) continue;
+      const lx = Math.floor((wx - cx * edge) / cell), lz = Math.floor((wz - cz * edge) / cell);
+      const firstCy = Math.min(Math.floor(start / edge), h - 1);
+      for (let cy = firstCy; cy >= -h; cy--) {
+        if (!levels.has(cy)) continue;
+        const entry = this.chunks.get(chunkKey(cx, cy, cz, lod));
+        if (!entry || entry.root === false) continue;
+        const limit = cy === Math.floor(start / edge)
+          ? Math.floor((start - cy * edge) / cell) : CHUNK - 1;
+        const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, Math.min(CHUNK - 1, limit));
+        // A coarse cell occupies the whole Planck span up to its upper corner.
+        if (found >= 0) return cy * edge + (found + 1) * cell - 1;
+      }
+      return null;
     }
     return null;
   }
@@ -343,35 +446,45 @@ export class Partition {
       throw new TypeError('topSolidAt fromY must be a finite number');
     const start = Math.min(LIMIT - 1, Math.floor(fromY), this.maxY);
     if (start < -LIMIT) return null;
-    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-    const lx = localCoord(x), lz = localCoord(z);
-    const qx = wrap(x), qz = wrap(z);
-    const firstCy = Math.floor(start / CHUNK);
-    for (let cy = firstCy; cy >= -SIDE / 2; cy--) {
-      const entry = this.chunks.get(chunkKey(cx, cy, cz));
-      if (!entry || entry.root === false) continue;
-      const limit = cy === firstCy ? start - cy * CHUNK : CHUNK - 1;
-      if (entry.mixels.size === 0) {
-        if (entry.root === true) return cy * CHUNK + limit;
-        const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limit);
-        if (found >= 0) return cy * CHUNK + found;
-        continue;
+    const qx = wrap(x, PERIOD), qz = wrap(z, PERIOD);
+    for (let lod = 0; lod < LOD_COUNT; lod++) {
+      const edge = levelEdge(lod), cell = levelCell(lod), h = levelHeight(lod);
+      const cx = Math.floor(qx / edge), cz = Math.floor(qz / edge);
+      const levels = this.columns.get(lodChunkId(lod, cx, cz));
+      if (!levels) continue;
+      const lx = Math.floor((qx - cx * edge) / cell), lz = Math.floor((qz - cz * edge) / cell);
+      const firstCy = Math.min(Math.floor(start / edge), h - 1);
+      for (let cy = firstCy; cy >= -h; cy--) {
+        if (!levels.has(cy)) continue;
+        const entry = this.chunks.get(chunkKey(cx, cy, cz, lod));
+        if (!entry || entry.root === false) continue;
+        const oy = cy * edge;
+        const limit = cy === Math.floor(start / edge)
+          ? Math.floor((start - oy) / cell) : CHUNK - 1;
+        const limitCells = Math.min(CHUNK - 1, limit);
+        if (entry.mixels.size === 0) {
+          if (entry.root === true) return oy + (limitCells + 1) * cell - 1;
+          const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limitCells);
+          if (found >= 0) return oy + (found + 1) * cell - 1;
+          continue;
+        }
+        let top = -Infinity;
+        const ceiling = oy + (limitCells + 1) * cell - 1;
+        for (const mixel of entry.mixels) {
+          let dx = qx - mixel.x;
+          if (dx < 0 || dx >= PERIOD) { dx %= PERIOD; if (dx < 0) dx += PERIOD; }
+          if (dx >= mixel.w) continue;
+          let dz = qz - mixel.z;
+          if (dz < 0 || dz >= PERIOD) { dz %= PERIOD; if (dz < 0) dz += PERIOD; }
+          if (dz >= mixel.l) continue;
+          if (!isSolid(mixel.occupant)) continue;
+          const upper = Math.min(ceiling, mixel.maxY - 1);
+          const lower = Math.max(oy, mixel.y);
+          if (upper >= lower && upper > top) top = upper;
+        }
+        if (top > -Infinity) return top;
       }
-      const oy = cy * CHUNK;
-      let top = -1;
-      for (const mixel of entry.mixels) {
-        let dx = qx - mixel.x;
-        if (dx < 0 || dx >= PERIOD) { dx %= PERIOD; if (dx < 0) dx += PERIOD; }
-        if (dx >= mixel.w) continue;
-        let dz = qz - mixel.z;
-        if (dz < 0 || dz >= PERIOD) { dz %= PERIOD; if (dz < 0) dz += PERIOD; }
-        if (dz >= mixel.l) continue;
-        if (!isSolid(mixel.occupant)) continue;
-        const upper = Math.min(limit, mixel.maxY - 1 - oy);
-        const lower = Math.max(0, mixel.y - oy);
-        if (upper >= lower && upper > top) top = upper;
-      }
-      if (top >= 0) return oy + top;
+      return null;
     }
     return null;
   }
@@ -379,12 +492,9 @@ export class Partition {
   /** Mixel record that owns an occupied Planck, or null. */
   mixelAt(x, y, z) {
     if (!this.occupiedAt(x, y, z)) return null;
-    const cy = Math.floor(y / CHUNK);
-    const key = chunkKey(Math.floor(x / CHUNK), cy, Math.floor(z / CHUNK));
-    const entry = this.chunks.get(key);
+    const qx = wrap(x, PERIOD), qz = wrap(z, PERIOD);
+    const entry = this.entryAt(qx, y, qz);
     if (!entry) return null;
-    // Stored Mixels use canonical X/Z addresses; wrap the query to match.
-    const qx = wrap(x), qz = wrap(z);
     for (const m of entry.mixels)
       if (qx >= m.x && qx < m.maxX && y >= m.y && y < m.maxY && qz >= m.z && qz < m.maxZ) return m;
     return null;
@@ -401,45 +511,62 @@ export class Partition {
   }
 
   /**
-   * Store one full Mixel record: adds it to the world Mixel set, registers it
-   * in every fixed chunk it overlaps, and fills the matching cells in those
-   * chunk octree roots. Stored Mixels must not overlap.
+   * Store one full Mixel record at LOD 0: adds it to the world Mixel set,
+   * registers it in every finest fixed chunk it overlaps, and fills the
+   * matching cells in those chunk octree roots. Stored Mixels must not
+   * overlap.
    */
-  addMixel(mixel) {
+  addMixel(mixel) { return this.addMixelAt(mixel, 0); }
+
+  /**
+   * Store one full Mixel record into chunks of one LOD level. Mixel extents
+   * and address must be aligned to that level's cell edge; terrain and water
+   * chunks publish their own Mixels at their chunk LOD.
+   */
+  addMixelAt(mixel, lod = 0) {
     if (!mixel || !Number.isInteger(mixel.x) || !Number.isInteger(mixel.y) || !Number.isInteger(mixel.z) ||
         !Number.isInteger(mixel.w) || !Number.isInteger(mixel.h) || !Number.isInteger(mixel.l) ||
         mixel.w <= 0 || mixel.h <= 0 || mixel.l <= 0)
       throw new TypeError('addMixel expects a Mixel record with integer address and positive integer extents');
+    if (!Number.isInteger(lod) || lod < 0 || lod >= LOD_COUNT)
+      throw new RangeError(`Mixel LOD must be an integer in [0, ${LOD_COUNT})`);
     if (this.mixels.has(mixel)) return this;
+    const {side, height, cell, edge} = LOD_LAYOUT[lod];
     this.mixels.add(mixel);
     if (mixel.maxY - 1 > this.maxY) this.maxY = mixel.maxY - 1;
-    const cx0 = Math.floor(mixel.x / CHUNK), cx1 = Math.floor((mixel.maxX - 1) / CHUNK);
-    const cy0 = Math.floor(mixel.y / CHUNK), cy1 = Math.floor((mixel.maxY - 1) / CHUNK);
-    const cz0 = Math.floor(mixel.z / CHUNK), cz1 = Math.floor((mixel.maxZ - 1) / CHUNK);
+    const cx0 = Math.floor(mixel.x / edge), cx1 = Math.floor((mixel.maxX - 1) / edge);
+    const cy0 = Math.floor(mixel.y / edge), cy1 = Math.floor((mixel.maxY - 1) / edge);
+    const cz0 = Math.floor(mixel.z / edge), cz1 = Math.floor((mixel.maxZ - 1) / edge);
     for (let cy = cy0; cy <= cy1; cy++) {
-      if (cy < -SIDE / 2 || cy >= SIDE / 2) continue;
+      if (cy < -height || cy >= height) continue;
       for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
-        const key = chunkKey(cx, cy, cz);
+        const key = chunkKey(cx, cy, cz, lod);
         let entry = this.chunks.get(key);
         if (!entry) {
-          entry = {cx: wrap(cx, SIDE), cy, cz: wrap(cz, SIDE), root: false, mixels: new Set(), flat: null};
+          entry = {
+            cx: wrap(cx, side), cy, cz: wrap(cz, side),
+            lod, cell, edge, root: false, mixels: new Set(), flat: null
+          };
           this.chunks.set(key, entry);
+          indexColumn(this.columns, lod, entry.cx, entry.cz, cy);
         }
         entry.mixels.add(mixel);
-        const ox = cx * CHUNK, oy = cy * CHUNK, oz = cz * CHUNK;
-        const x0 = Math.max(mixel.x, ox), x1 = Math.min(mixel.maxX, ox + CHUNK);
-        const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + CHUNK);
-        const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + CHUNK);
-        entry.root = fillChunkBox(entry.root, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, true);
+        const ox = cx * edge, oy = cy * edge, oz = cz * edge;
+        const x0 = Math.max(mixel.x, ox), x1 = Math.min(mixel.maxX, ox + edge);
+        const y0 = Math.max(mixel.y, oy), y1 = Math.min(mixel.maxY, oy + edge);
+        const z0 = Math.max(mixel.z, oz), z1 = Math.min(mixel.maxZ, oz + edge);
+        entry.root = fillChunkBox(entry.root,
+          (x0 - ox) / cell, (y0 - oy) / cell, (z0 - oz) / cell,
+          (x1 - ox) / cell, (y1 - oy) / cell, (z1 - oz) / cell, true);
         entry.flat = null;
       }
     }
     return this;
   }
 
-  /** Store several Mixels in order. */
-  addMixels(mixels) {
-    for (const mixel of mixels) this.addMixel(mixel);
+  /** Store several Mixels in order at one LOD level (default 0). */
+  addMixels(mixels, lod = 0) {
+    for (const mixel of mixels) this.addMixelAt(mixel, lod);
     return this;
   }
 
@@ -460,44 +587,48 @@ export class Partition {
         throw new TypeError('Installed chunk needs integer chunk coordinates');
       if (chunk.root === undefined)
         throw new TypeError('Installed chunk needs an octree root');
-      const key = chunkKey(chunk.cx, chunk.cy, chunk.cz);
+      const lod = chunk.lod ?? 0;
+      if (!Number.isInteger(lod) || lod < 0 || lod >= LOD_COUNT)
+        throw new RangeError(`Installed chunk LOD must be an integer in [0, ${LOD_COUNT})`);
+      const key = chunkKey(chunk.cx, chunk.cy, chunk.cz, lod);
       if (key === null)
         throw new RangeError(`Installed chunk outside vertical world bounds: cy=${chunk.cy}`);
       if (entries.has(key) || this.chunks.has(key))
         throw new Error(`Chunk already exists at (${chunk.cx}, ${chunk.cy}, ${chunk.cz})`);
+      const {side, cell, edge} = LOD_LAYOUT[lod];
       entries.set(key, {
-        cx: wrap(chunk.cx, SIDE), cy: chunk.cy, cz: wrap(chunk.cz, SIDE),
-        root: chunk.root, mixels: new Set(), flat: null
+        cx: wrap(chunk.cx, side), cy: chunk.cy, cz: wrap(chunk.cz, side),
+        lod, cell, edge, root: chunk.root, mixels: new Set(), flat: null
       });
     }
-    const seen = new Set();
+    const seen = new Set(), cover = new Map();
     for (const mixel of mixels) {
       if (!validMixel(mixel))
         throw new TypeError('install expects Mixel records with integer address and positive integer extents');
+      if (mixel.y < -LIMIT || mixel.maxY > LIMIT)
+        throw new RangeError('Installed Mixel lies outside vertical world bounds');
       if (this.mixels.has(mixel) || seen.has(mixel))
         throw new Error('Installed Mixel is already stored');
-      forEachChunkOverlap(mixel, (cx, cy, cz) => {
-        const key = chunkKey(cx, cy, cz);
-        if (key === null)
-          throw new RangeError('Installed Mixel lies outside vertical world bounds');
-        if (!entries.has(key))
-          throw new Error(`Installed Mixel is not covered by an installed chunk at (${cx}, ${cy}, ${cz})`);
-      });
+      const list = coverEntries(entries, mixel);
+      if (!list)
+        throw new Error(`Installed Mixel is not covered by an installed chunk at (${mixel.x}, ${mixel.y}, ${mixel.z})`);
+      cover.set(mixel, list);
       seen.add(mixel);
     }
     for (const entry of entries.values()) {
       if (entry.root !== false) {
-        const chunkTop = (entry.cy + 1) * CHUNK - 1;
+        const chunkTop = (entry.cy + 1) * entry.edge - 1;
         if (chunkTop > this.maxY) this.maxY = chunkTop;
       }
     }
-    for (const [key, entry] of entries) this.chunks.set(key, entry);
+    for (const [key, entry] of entries) {
+      this.chunks.set(key, entry);
+      indexColumn(this.columns, entry.lod, entry.cx, entry.cz, entry.cy);
+    }
     for (const mixel of mixels) {
       this.mixels.add(mixel);
       if (mixel.maxY - 1 > this.maxY) this.maxY = mixel.maxY - 1;
-      forEachChunkOverlap(mixel, (cx, cy, cz) => {
-        entries.get(chunkKey(cx, cy, cz)).mixels.add(mixel);
-      });
+      for (const entry of cover.get(mixel)) entry.mixels.add(mixel);
     }
     return this;
   }
@@ -512,16 +643,23 @@ export class Partition {
     const affected = new Map();
     for (const mixel of mixels) {
       if (!this.mixels.delete(mixel)) continue;
-      forEachChunkOverlap(mixel, (cx, cy, cz) => {
-        const key = chunkKey(cx, cy, cz);
-        if (key === null) return;
-        const entry = this.chunks.get(key);
-        if (entry && entry.mixels.delete(mixel)) affected.set(key, entry);
-      });
+      for (let lod = 0; lod < LOD_COUNT; lod++) {
+        const {edge, height} = LOD_LAYOUT[lod];
+        const cx0 = Math.floor(mixel.x / edge), cx1 = Math.floor((mixel.maxX - 1) / edge);
+        const cy0 = Math.max(-height, Math.floor(mixel.y / edge)), cy1 = Math.min(height - 1, Math.floor((mixel.maxY - 1) / edge));
+        const cz0 = Math.floor(mixel.z / edge), cz1 = Math.floor((mixel.maxZ - 1) / edge);
+        for (let cy = cy0; cy <= cy1; cy++) for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+          const key = chunkKey(cx, cy, cz, lod);
+          if (key === null) continue;
+          const entry = this.chunks.get(key);
+          if (entry && entry.mixels.has(mixel) && entry.mixels.delete(mixel)) affected.set(key, entry);
+        }
+      }
     }
     for (const [key, entry] of affected) {
       if (entry.mixels.size === 0) {
         this.chunks.delete(key);
+        unindexColumn(this.columns, entry.lod, entry.cx, entry.cz, entry.cy);
         continue;
       }
       let root = false;
@@ -540,6 +678,7 @@ export class Partition {
   /** Remove every chunk tree and Mixel record. */
   clear() {
     this.chunks.clear();
+    this.columns.clear();
     this.mixels.clear();
     this.maxY = -LIMIT - 1;
   }

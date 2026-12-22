@@ -82,6 +82,21 @@ export class WaterVolume {
   }
 
   /**
+   * Cell-quantized water range of one LOD water column. The cell has lower
+   * corner (x0, z0) and edge `cell` Plancks; floor is the terrain floor of
+   * the column (world PL). Returns the full wet cells [floor, surface) or null
+   * when the column holds no full wet cell.
+   */
+  cellRange(x0, z0, floor, cell) {
+    if (floor === -LIMIT) return null;
+    const half = cell >> 1;
+    const top = this.surface(x0 + half, z0 + half, floor);
+    const lo = Math.ceil(floor / cell) * cell;
+    const hi = Math.floor(top / cell) * cell;
+    return hi > lo ? {floor: lo, surface: hi} : null;
+  }
+
+  /**
    * First wet Planck along a straight ray in Planck space. The ray walks the
    * 1-Planck horizontal columns with a DDA and intersects each column's wet
    * height range directly, so it does not sample every step in metres.

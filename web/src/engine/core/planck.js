@@ -17,18 +17,29 @@
  *
  * Units and world box
  * -------------------
- *   PER_METER = 10 PL       one Planck edge is 10 cm (0.1 m)
- *   CHUNK     = 64 PL       one chunk edge is 6.4 m
- *   DEPTH     = 6           pure binary octree: 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 PL
- *   SIDE      = 160         chunks along X, Y and Z in the periodic sandbox
- *   PERIOD    = SIDE * CHUNK = 10240 PL = 1024 m
- *   LIMIT     = PERIOD / 2 = 5120 PL = 512 m
- *   WIDTH     = 2 * CHUNK = 128 PL (12.8 m): streamed tile pairs two X chunks
+ *   PER_METER = 100 PL      one Planck edge is 1 cm (0.01 m)
+ *   CHUNK     = 64 cells    one finest chunk edge is 64 PL = 64 cm at LOD 0
+ *   DEPTH     = 6           pure binary octree: 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 cell
+ *   SIDE      = 1600        finest chunks along X and Z in the periodic sandbox
+ *   PERIOD    = SIDE * CHUNK = 102400 PL = 1024 m
+ *   LIMIT     = 5120 PL = 51.2 m vertical half-extent; Y is in [-LIMIT, LIMIT)
+ *   WIDTH     = 2 * CHUNK = 128 PL (1.28 m): streamed tile pairs two X chunks
  *
- * The chunk edge is a power of two Plancks so every equal 8-way split reaches
- * exactly one Planck at the leaf. An 8 m chunk would be 80 PL; 80 does not
- * halve evenly to 1 PL, so it cannot be the root of this pure octree. 64 PL
- * (6.4 m) is the nearest power-of-two chunk above the old 4 m chunk.
+ * Level of detail
+ * ---------------
+ * One chunk octree always has 64 cells per edge. Its LOD level chooses the
+ * cell edge in base Plancks:
+ *
+ *   LOD 0: 1 PL (1 cm)   chunk edge 64 PL  (0.64 m)
+ *   LOD 1: 2 PL (2 cm)   chunk edge 128 PL (1.28 m)
+ *   LOD 2: 4 PL (4 cm)   chunk edge 256 PL (2.56 m)
+ *   LOD 3: 8 PL (8 cm)   chunk edge 512 PL (5.12 m)
+ *
+ * Every LOD cell edge is a power of two Plancks, so the same 64^3 octree
+ * reaches one cell at its leaf. A coarse cell covers an aligned cube of that
+ * many base Plancks. The shared fixed partition stores chunks of every LOD;
+ * the streaming court chooses one LOD per chunk column by square rings around
+ * the player.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
  * not wrap. Canonical horizontal address:
@@ -41,14 +52,14 @@
  *
  * Fixed chunk partition
  * ---------------------
- * Divide each world coordinate by CHUNK with floor (Euclidean division), not
- * truncation. This gives the fixed chunk coordinate c and the local coordinate
- * l inside that chunk:
+ * Divide each world coordinate by the chunk edge with floor (Euclidean
+ * division), not truncation. This gives the fixed chunk coordinate c and the
+ * local coordinate l inside that chunk:
  *
- *   c = floor(u / CHUNK)
- *   l = u - CHUNK * floor(u / CHUNK)      in [0, 64)
+ *   c = floor(u / (CHUNK * cell))
+ *   l = u - edge * floor(u / edge)         in [0, edge)
  *
- * Negative addresses stay ordered: u = -1 maps to chunk -1, local 63.
+ * Negative addresses stay ordered: u = -1 maps to chunk -1.
  *
  * ============================================================================
  * FRACTAL OCTREE EQUATION
@@ -128,20 +139,40 @@
  * reports empty.
  */
 
-/** Plancks per metre. One Planck edge is 10 cm. */
-export const PER_METER = 10;
-/** Edge of one fixed chunk octree root in Plancks (6.4 m). */
+/** Plancks per metre. One Planck edge is 1 cm. */
+export const PER_METER = 100;
+/** Cells per edge in one chunk octree (64 cells at every LOD). */
 export const CHUNK = 64;
-/** Number of equal binary octree splits from chunk root to one Planck leaf. */
+/** Number of equal binary octree splits from chunk root to one cell leaf. */
 export const DEPTH = 6;
-/** Chunks along X, Y and Z in the periodic sandbox world. */
-export const SIDE = 160;
+/** Finest chunks along X and Z in the periodic sandbox world. */
+export const SIDE = 1600;
 /** World period in Plancks along X and Z (1024 m). */
 export const PERIOD = SIDE * CHUNK;
-/** Vertical half-extent in Plancks: Y is in [-LIMIT, LIMIT). */
-export const LIMIT = PERIOD / 2;
+/** Vertical half-extent in Plancks (51.2 m): Y is in [-LIMIT, LIMIT). */
+export const LIMIT = 5120;
 /** Tile width used by the sandbox streamer: two X-adjacent chunk columns. */
 export const WIDTH = 2 * CHUNK;
+
+/** LOD levels: cell edge in base Plancks (1, 2, 4 and 8 cm). */
+export const LODS = Object.freeze([1, 2, 4, 8]);
+/** Number of LOD levels. */
+export const LOD_COUNT = LODS.length;
+/** Coarsest LOD index. */
+export const MAX_LOD = LOD_COUNT - 1;
+const checkLod = lod => {
+  if (!Number.isInteger(lod) || lod < 0 || lod >= LOD_COUNT)
+    throw new RangeError(`LOD level must be an integer in [0, ${LOD_COUNT})`);
+  return lod;
+};
+/** Cell edge in Plancks for one LOD level. */
+export const lodCell = lod => LODS[checkLod(lod)];
+/** Chunk edge in Plancks for one LOD level (CHUNK cells). */
+export const lodEdge = lod => CHUNK * LODS[checkLod(lod)];
+/** Chunks per horizontal world period at one LOD level. */
+export const lodSIDE = lod => SIDE / LODS[checkLod(lod)];
+/** Vertical chunk layers from y = 0 to LIMIT at one LOD level. */
+export const lodHeight = lod => LIMIT / lodEdge(lod);
 
 /** Canonical positive remainder in [0, n). */
 export const wrap = (v, n = PERIOD) => v - n * Math.floor(v / n);
@@ -154,6 +185,17 @@ export const localCoord = u => u - CHUNK * Math.floor(u / CHUNK);
 
 /** Sandbox tile hash for a fixed pair of horizontal chunk columns. */
 export const tileHash = (i, k) => wrap(i, PERIOD / WIDTH) + (PERIOD / WIDTH) * wrap(k, SIDE);
+
+/**
+ * Canonical streaming id for one chunk at one LOD level. Distinct LODs and
+ * locations give distinct ids; horizontal coordinates wrap on the period.
+ */
+export const lodChunkId = (lod, cx, cz) => {
+  if (!Number.isInteger(lod) || lod < 0 || lod >= LOD_COUNT)
+    throw new RangeError(`LOD level must be an integer in [0, ${LOD_COUNT})`);
+  const n = lodSIDE(lod);
+  return lod * SIDE * SIDE + wrap(cx, n) + n * wrap(cz, n);
+};
 
 /**
  * Decompose a world Planck address into its fixed chunk, chunk-local

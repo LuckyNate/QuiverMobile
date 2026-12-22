@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {TerrainSource} from '../../src/engine/core/terrain-source.js';
 import {RegionStreamer} from '../../src/engine/core/region-streamer.js';
-import {WIDTH, CHUNK, PERIOD, LIMIT, tileHash} from '../../src/engine/core/planck.js';
+import {WIDTH, CHUNK, PERIOD, LIMIT, SIDE, tileHash} from '../../src/engine/core/planck.js';
+
+const chunkCountOf = tile => tile.layers.reduce(
+  (n, l) => n + (l.roots[0] !== false ? 1 : 0) + (l.roots[1] !== false ? 1 : 0), 0);
 
 function fakeSource() {
   const source = {
@@ -120,11 +123,11 @@ test('RegionStreamer wraps tile indices across the period seam', () => {
   assert.equal(streamer.update(-1, -1), true);
   assert.equal(source.built.length, 1);
   assert.equal(source.built[0].i, PERIOD / WIDTH - 1);
-  assert.equal(source.built[0].k, 160 - 1);
+  assert.equal(source.built[0].k, SIDE - 1);
   assert.equal(streamer.tileAt(PERIOD - 1, PERIOD - 1), source.built[0]);
   assert.equal(streamer.tileAt(-1, -1), source.built[0]);
   assert.equal(streamer.tileAt(0, 0), null);
-  const key = tileHash(PERIOD / WIDTH - 1, 159);
+  const key = tileHash(PERIOD / WIDTH - 1, SIDE - 1);
   assert.equal(streamer.tiles.has(key), true);
 });
 
@@ -141,7 +144,7 @@ test('RegionStreamer streams real terrain through the shared World', () => {
   assert.equal(tile.k, 0);
   assert.equal(streamer.changes[0].type, 'add');
   assert.equal(world.mixelCount, tile.mixels.length);
-  assert.equal(world.chunkCount, tile.layers.length * 2);
+  assert.equal(world.chunkCount, chunkCountOf(tile));
 
   const h = tile.heights[10 + WIDTH * 20];
   assert.equal(world.occupiedAt(10, h - 1, 20), true);
@@ -160,7 +163,7 @@ test('RegionStreamer streams real terrain through the shared World', () => {
   assert.deepEqual(streamer.changes.map(c => c.type).sort().join(','), 'add,remove');
   assert.equal(streamer.tiles.size, 1);
   assert.equal(world.mixelCount, next.mixels.length);
-  assert.equal(world.chunkCount, next.layers.length * 2);
+  assert.equal(world.chunkCount, chunkCountOf(next));
   assert.equal(world.occupiedAt(10, h - 1, 20), false, 'old tile records are gone from the World');
   assert.equal(world.chunk(0, 0, 0), null);
   assert.equal(world.chunk(1, 0, 0), null);

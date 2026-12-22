@@ -8,22 +8,38 @@
  * Mixel is one box and its neighbouring Mixels hide the faces between them by
  * depth, not by cutting geometry.
  *
- * Streamed tiles are batched like the working view: one InstancedMesh per
- * fixed tile, positioned at the nearest periodic copy of the tile for the
+ * LOD chunk columns are batched one InstancedMesh per chunk (`chunk.key`,
+ * `lodChunkId`), positioned at the nearest periodic copy of the chunk for the
  * current camera position. `install`, `remove` and `apply` follow the
- * RegionStreamer changes. Visibility is camera-only: distance fades discard
- * pixels in the shader, and no world record is ever edited or removed for
- * display reasons.
+ * LodTerrainStreamer changes; the legacy tile shape `{i, k, x, z, mixels}` is
+ * still accepted for the old tile path and tests.
+ *
+ * LOD replacement is dithered: each batch carries a per-instance `aFade`
+ * attribute (0..1) that the shader compares against screen-space interleaved
+ * gradient noise. `apply(changes, {dither: true})` fades replaced chunks in
+ * from 0 while removed chunks fade out to 0, and `step(dt)` advances those
+ * fades; a chunk is disposed only after its fade reaches 0. `apply(changes)`
+ * without `dither` installs and removes immediately. Visibility stays a
+ * display choice: distant batches are discarded by a dithered distance fade
+ * beyond the LOD court (`LOD_REACH`), and no world record is ever edited or
+ * removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
- * from OverlayView; grid lines mark fixed chunk boundaries (`CHUNK` Plancks)
- * and the orange mark shows the periodic world seam.
+ * from OverlayView; grid lines mark fixed chunk boundaries (`chunk.edge`
+ * Plancks, one shared grid per LOD level) and the orange mark shows the
+ * periodic world seam.
  */
 import * as T from 'three';
 import {PERIOD, PER_METER, CHUNK, wrap, tileHash} from '../core/planck.js';
+import {LOD_REACH} from '../core/lod-terrain.js';
 
 const SIZE = PERIOD / PER_METER;
-const CHUNK_M = CHUNK / PER_METER;
+const FADE_START = LOD_REACH / PER_METER;
+const FADE_END = FADE_START + 2.56;
+
+/** Seconds to dither-fade a replacement chunk in or an old chunk out. */
+export const DITHER_IN = 0.35;
+export const DITHER_OUT = 0.3;
 
 /** Ground, soil and hill palette shader shared with the far overlay patches. */
 export const TERRAIN_PALETTE = `
@@ -68,7 +84,6 @@ export class TerrainView {
     this.world = world;
     this.grid = overlay?.grid ?? {value: 0};
     this.volume = overlay?.volume ?? {value: 0};
-    this.unit = new T.BoxGeometry();
     // Only samples covered by surviving Mixel fragments are marked.
     this.material = new T.MeshLambertMaterial({
       fog: false, stencilWrite: true, stencilRef: 1, stencilZPass: T.ReplaceStencilOp
@@ -77,35 +92,38 @@ export class TerrainView {
     this.material.onBeforeCompile = p => {
       p.uniforms.showGrid = grid;
       p.uniforms.showVolume = volume;
-      p.vertexShader = 'varying vec3 wp; varying float face; varying float volume;\n' +
+      p.vertexShader = 'attribute float aFade; attribute float aGrid; varying vec3 wp; varying float face; varying float volume; varying float vFade; varying float vGrid;\n' +
         p.vertexShader.replace('#include <begin_vertex>', `
     #include <begin_vertex>
     wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
     face=normal.y;
     volume=instanceMatrix[0].x*instanceMatrix[1].y*instanceMatrix[2].z*1000.;
+    vFade=aFade;
+    vGrid=aGrid;
    `);
       p.fragmentShader = TERRAIN_PALETTE +
-        'varying vec3 wp;varying float face;varying float volume;uniform float showGrid;uniform float showVolume;\n' +
+        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;uniform float showGrid;uniform float showVolume;\n' +
         p.fragmentShader.replace('#include <color_fragment>', `
     #include <color_fragment>
     // Stable screen-space interleaved gradient noise across one chunk.
-    float fade=smoothstep(12.,16.,length(wp.xz-cameraPosition.xz));
+    float fade=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},length(wp.xz-cameraPosition.xz));
     float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
-    if(threshold<fade)discard;
+    float dither=fract(threshold+.3819);
+    if(threshold<fade||dither>=vFade)discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
     vec2 tile=floor(mod(wp.xz,${SIZE}.)*2.);
     float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
     diffuseColor.rgb=face>.5?ground(wp.y)*tint:mix(soil,ground(wp.y),.24);
     if(showVolume>.5)diffuseColor.rgb=mix(vec3(.048,.37,.59),vec3(.97,.42,.09),log2(volume+1.)/17.);
     if(showGrid>.5&&face>.5){
-      vec2 d=abs(fract(wp.xz/${CHUNK_M}+.5)-.5)*${CHUNK_M};
+      vec2 d=abs(fract(wp.xz/vGrid+.5)-.5)*vGrid;
       float g=1.-smoothstep(.012,.036,min(d.x,d.y));
       vec2 seam=abs(fract(wp.xz/${SIZE}.+.5)-.5)*${SIZE}.;
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.80,1.,.94),g*.84);
       if(min(seam.x,seam.y)<.075)diffuseColor.rgb=vec3(1.,.4,.02);
     }`);
     };
-    /** Drawn tile batches keyed by canonical tile hash. */
+    /** Drawn batches keyed by lodChunkId (or legacy canonical tile hash). */
     this.batches = new Map();
   }
 
@@ -116,27 +134,38 @@ export class TerrainView {
     return n;
   }
 
-  /** Drawn batch for a canonical tile hash, or null. */
+  /** Drawn batch for a chunk id (or legacy tile hash), or null. */
   batch(id) { return this.batches.get(id) ?? null; }
 
   /**
-   * Build one instanced batch from the Mixels of a built tile that the World
-   * actually stores. Returns the batch, or null when nothing is stored.
+   * Build one instanced batch from the Mixels of a built chunk (or legacy
+   * tile) that the World actually stores. Returns the batch, or null when
+   * nothing is stored or the chunk is already drawn.
+   *
+   * `fade` is the starting `aFade` value: 1 shows the chunk at once, 0 lets
+   * the dithered replacement fade in through `step`.
    */
-  install(tile) {
-    if (!tile || !Array.isArray(tile.mixels))
-      throw new TypeError('TerrainView.install expects a built terrain tile');
-    const id = tileHash(tile.i, tile.k);
+  install(chunk, {fade = 1} = {}) {
+    if (!chunk || !Array.isArray(chunk.mixels))
+      throw new TypeError('TerrainView.install expects a built terrain chunk');
+    const id = chunk.key ?? tileHash(chunk.i, chunk.k);
     if (this.batches.has(id)) return null;
-    const mixels = tile.mixels.filter(m => this.world.mixels.has(m));
+    if (!Number.isFinite(fade)) throw new TypeError('TerrainView fade must be a number');
+    const mixels = chunk.mixels.filter(m => this.world.mixels.has(m));
     if (!mixels.length) return null;
-    const mesh = new T.InstancedMesh(this.unit, this.material, mixels.length);
+    const geometry = new T.BoxGeometry();
+    const start = Math.max(0, Math.min(1, fade));
+    const attr = new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(start), 1);
+    geometry.setAttribute('aFade', attr);
+    const edge = (chunk.edge ?? CHUNK) / PER_METER;
+    geometry.setAttribute('aGrid', new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(edge), 1));
+    const mesh = new T.InstancedMesh(geometry, this.material, mixels.length);
     const m = new T.Matrix4();
-    const ox = tile.x / PER_METER, oz = tile.z / PER_METER;
+    const ox = chunk.x / PER_METER, oz = chunk.z / PER_METER;
     const local = new T.Vector3();
     for (let i = 0; i < mixels.length; i++) {
-      // Instances are stored relative to the tile origin; mesh.position poses
-      // the whole tile at its nearest periodic copy around the camera.
+      // Instances are stored relative to the chunk origin; mesh.position poses
+      // the whole chunk at its nearest periodic copy around the camera.
       mixelMatrix(mixels[i], m);
       local.setFromMatrixPosition(m);
       m.setPosition(local.x - ox, local.y, local.z - oz);
@@ -144,15 +173,16 @@ export class TerrainView {
     }
     mesh.instanceMatrix.needsUpdate = true;
     this.scene.add(mesh);
-    const batch = {tile, mesh};
+    const batch = {
+      chunk, tile: chunk, mesh, geometry, fade: start, target: 1, rate: 1 / DITHER_IN, removing: false
+    };
+    if (start < 1) attr.needsUpdate = true;
     this.batches.set(id, batch);
     return batch;
   }
 
-  /** Remove one drawn tile batch by canonical tile hash. */
-  remove(id) {
-    const batch = this.batches.get(id);
-    if (!batch) return false;
+  /** Release one batch's scene objects and geometry. */
+  disposeBatch(batch) {
     if (batch.surface) {
       batch.mesh.remove(batch.surface);
       batch.surface.geometry.dispose();
@@ -160,29 +190,84 @@ export class TerrainView {
     }
     this.scene.remove(batch.mesh);
     batch.mesh.dispose();
+    batch.geometry.dispose();
+  }
+
+  /**
+   * Remove one drawn chunk batch by id. With `dither: true` the batch fades
+   * out and is disposed by `step`; otherwise it is removed at once.
+   */
+  remove(id, {dither = false} = {}) {
+    const batch = this.batches.get(id);
+    if (!batch) return false;
+    if (dither) {
+      if (!batch.removing) {
+        batch.removing = true;
+        batch.target = 0;
+        batch.rate = 1 / DITHER_OUT;
+        if (batch.fade <= 0) {
+          this.disposeBatch(batch);
+          this.batches.delete(id);
+        }
+      }
+      return true;
+    }
+    this.disposeBatch(batch);
     this.batches.delete(id);
     return true;
   }
 
-  /** Follow the adds and removes of one RegionStreamer update. */
-  apply(changes) {
+  /**
+   * Follow the adds and removes of one streamer update. With `dither: true`
+   * new chunks fade in and replaced chunks fade out; otherwise the change is
+   * applied at once.
+   */
+  apply(changes, {dither = false} = {}) {
     let changed = false;
     for (const change of changes) {
       if (change.type === 'add') {
-        if (this.install(change.tile)) changed = true;
+        const chunk = change.chunk ?? change.tile;
+        const start = dither && this.batches.size ? 0 : 1;
+        if (this.install(chunk, {fade: start})) changed = true;
       } else if (change.type === 'remove') {
-        if (this.remove(change.id)) changed = true;
+        if (this.remove(change.id, {dither})) changed = true;
       }
     }
     return changed;
   }
 
-  /** Place each tile batch at its nearest periodic copy around the camera. */
+  /**
+   * Advance dither fades by `dt` seconds. Returns the number of batches still
+   * fading. A removed batch is disposed when its fade reaches 0.
+   */
+  step(dt) {
+    if (!Number.isFinite(dt) || dt < 0) throw new RangeError('TerrainView step dt must be non-negative');
+    let active = 0;
+    for (const [id, batch] of [...this.batches]) {
+      if (batch.fade === batch.target) continue;
+      const delta = batch.rate * dt;
+      batch.fade = batch.target > batch.fade
+        ? Math.min(batch.target, batch.fade + delta)
+        : Math.max(batch.target, batch.fade - delta);
+      if (batch.removing && batch.fade <= 0) {
+        this.disposeBatch(batch);
+        this.batches.delete(id);
+        continue;
+      }
+      const array = batch.geometry.attributes.aFade.array;
+      array.fill(batch.fade);
+      batch.geometry.attributes.aFade.needsUpdate = true;
+      active++;
+    }
+    return active;
+  }
+
+  /** Place each chunk batch at its nearest periodic copy around the camera. */
   pose(position) {
-    for (const {tile, mesh} of this.batches.values())
+    for (const {chunk, mesh} of this.batches.values())
       mesh.position.set(
-        nearest(tile.x / PER_METER, position.x), 0,
-        nearest(tile.z / PER_METER, position.z)
+        nearest(chunk.x / PER_METER, position.x), 0,
+        nearest(chunk.z / PER_METER, position.z)
       );
   }
 
@@ -192,10 +277,9 @@ export class TerrainView {
     return this.count;
   }
 
-  /** Remove every batch and release the shared box geometry and material. */
+  /** Remove every batch and release the shared material. */
   dispose() {
     for (const id of [...this.batches.keys()]) this.remove(id);
-    this.unit.dispose();
     this.material.dispose();
   }
 }

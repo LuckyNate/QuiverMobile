@@ -2,20 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   Planck, decompose, addressFrom, wrap, chunkCoord, localCoord, tileHash,
-  PER_METER, CHUNK, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
+  PER_METER, CHUNK, DEPTH, SIDE, PERIOD, LIMIT, WIDTH,
+  LODS, LOD_COUNT, MAX_LOD, lodCell, lodEdge, lodSIDE, lodHeight, lodChunkId
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 10 cm Plancks and 1024 m period', () => {
-  assert.equal(PER_METER, 10);
+test('sandbox addressing constants match 1 cm Plancks and 1024 m period', () => {
+  assert.equal(PER_METER, 100);
   assert.equal(CHUNK, 64);
   assert.equal(CHUNK, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
   assert.equal(DEPTH, 6);
-  assert.equal(SIDE, 160);
-  assert.equal(PERIOD, 10240);
-  assert.equal(LIMIT, 5120);
+  assert.equal(SIDE, 1600, '1600 finest chunks across 1024 m');
+  assert.equal(PERIOD, 102400);
+  assert.equal(LIMIT, 5120, '51.2 m vertical half-extent in Plancks');
   assert.equal(WIDTH, 128);
   assert.equal(PERIOD / PER_METER, 1024);
-  assert.equal(CHUNK / PER_METER, 6.4);
+  assert.equal(CHUNK / PER_METER, 0.64, 'a finest chunk is 64 cm wide');
+  assert.equal(SIDE * CHUNK / PER_METER, 1024);
+});
+
+test('LOD levels are 1, 2, 4 and 8 cm cell edges with chunk helpers', () => {
+  assert.deepEqual([...LODS], [1, 2, 4, 8]);
+  assert.equal(LOD_COUNT, 4);
+  assert.equal(MAX_LOD, 3);
+  for (let lod = 0; lod < LOD_COUNT; lod++) {
+    assert.equal(lodCell(lod), LODS[lod]);
+    assert.equal(lodEdge(lod), CHUNK * LODS[lod], 'a chunk stays 64 cells per edge');
+    assert.equal(lodSIDE(lod), SIDE / LODS[lod]);
+    assert.equal(lodHeight(lod), LIMIT / lodEdge(lod));
+    assert.equal(lodSIDE(lod) * lodEdge(lod), PERIOD);
+    assert.equal(lodHeight(lod) * 2 * lodEdge(lod), 2 * LIMIT);
+  }
+  assert.throws(() => lodCell(-1), RangeError);
+  assert.throws(() => lodCell(4), RangeError);
+  assert.throws(() => lodCell(1.5), RangeError);
+  const ids = new Set();
+  for (let lod = 0; lod < LOD_COUNT; lod++) for (const [cx, cz] of [[0, 0], [-1, 0], [1, 2], [lodSIDE(lod) - 1, 1]])
+    ids.add(lodChunkId(lod, cx, cz));
+  assert.equal(ids.size, LOD_COUNT * 4, 'chunk ids are unique across levels');
+  assert.equal(lodChunkId(0, lodSIDE(0), 0), lodChunkId(0, 0, 0), 'X wraps');
+  assert.equal(lodChunkId(3, 0, lodSIDE(3)), lodChunkId(3, 0, 0), 'Z wraps');
+  assert.throws(() => lodChunkId(4, 0, 0), RangeError);
 });
 
 test('Planck is an immutable integer address', () => {
@@ -108,9 +134,9 @@ test('Planck reads boolean occupancy and occupant material from its partition', 
 
 test('tile hash uses the fixed horizontal chunk-pair location', () => {
   assert.equal(tileHash(0, 0), 0);
-  assert.equal(tileHash(79, 0), 79);
-  assert.equal(tileHash(80, 0), 0, 'i wraps at PERIOD / WIDTH = 80');
-  assert.equal(tileHash(0, 160), 0, 'k wraps at SIDE = 160');
-  assert.equal(tileHash(1, 2), 1 + 80 * 2);
-  assert.equal(tileHash(-1, 0), 79);
+  assert.equal(tileHash(799, 0), 799);
+  assert.equal(tileHash(800, 0), 0, 'i wraps at PERIOD / WIDTH = 800');
+  assert.equal(tileHash(0, 1600), 0, 'k wraps at SIDE = 1600');
+  assert.equal(tileHash(1, 2), 1 + 800 * 2);
+  assert.equal(tileHash(-1, 0), 799);
 });

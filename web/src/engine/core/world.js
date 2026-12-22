@@ -72,7 +72,10 @@ export class World {
   get mixels() { return this.partition.mixels; }
 
   /** Fixed chunk entry (root octree and overlapping Mixels), or null. */
-  chunk(cx, cy, cz) { return this.partition.chunk(cx, cy, cz); }
+  chunk(cx, cy, cz, lod = 0) { return this.partition.chunk(cx, cy, cz, lod); }
+
+  /** Chunk entry covering a world Planck, checked finest LOD first, or null. */
+  entryAt(x, y, z) { return this.partition.entryAt(x, y, z); }
 
   /** Physical solidity query: true when the Planck holds matter. */
   occupiedAt(x, y, z) { return this.partition.occupiedAt(x, y, z); }
@@ -138,9 +141,15 @@ export class World {
     return this;
   }
 
-  /** Store several full Mixel records in order. */
-  addMixels(mixels) {
-    this.partition.addMixels(mixels);
+  /** Store one full Mixel record in chunks of one LOD level. */
+  addMixelAt(mixel, lod = 0) {
+    this.partition.addMixelAt(mixel, lod);
+    return this;
+  }
+
+  /** Store several full Mixel records in order at one LOD level (default 0). */
+  addMixels(mixels, lod = 0) {
+    this.partition.addMixels(mixels, lod);
     return this;
   }
 

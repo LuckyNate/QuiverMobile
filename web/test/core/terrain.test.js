@@ -53,7 +53,7 @@ test('TerrainTileBuilder builds full support layers, exact heights and matching 
   assert.equal(tile.layers.length, (tile.top - tile.base) / CHUNK);
   assert.ok(tile.layers.length > 1);
 
-  assert.equal(tile.layers[0].cy, -SIDE / 2);
+  assert.equal(tile.layers[0].cy, -LIMIT / CHUNK, 'vertical chunk range comes from LIMIT, not SIDE');
   assert.equal(tile.layers[0].base, -LIMIT);
   assert.deepEqual(tile.layers[0].roots, [true, true], 'bottom layer is uniformly full');
   assert.equal(tile.layers[0].mixels.length, 1);
@@ -65,7 +65,7 @@ test('TerrainTileBuilder builds full support layers, exact heights and matching 
   let flat = 0, partial = 0;
   for (let n = 0; n < tile.layers.length; n++) {
     const layer = tile.layers[n];
-    assert.equal(layer.cy, -SIDE / 2 + n, 'layers are contiguous from the bottom');
+    assert.equal(layer.cy, -LIMIT / CHUNK + n, 'layers are contiguous from the bottom');
     assert.equal(layer.base, tile.base + n * CHUNK);
     assert.equal(layer.roots.length, 2);
     assert.ok(layer.mixels.length > 0);
@@ -143,7 +143,9 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
   assert.ok(samples.length > 100);
 
   source.install(tile);
-  assert.equal(world.chunkCount, tile.layers.length * 2);
+  const expectedChunks = tile.layers.reduce(
+    (n, l) => n + (l.roots[0] !== false ? 1 : 0) + (l.roots[1] !== false ? 1 : 0), 0);
+  assert.equal(world.chunkCount, expectedChunks, 'empty roots store no chunk entry');
   assert.equal(world.mixelCount, tile.mixels.length);
   for (const {lx, y, lz, solid} of samples) {
     assert.equal(source.tileOccupied(tile, lx, y, lz), solid, `tile root at ${lx},${y},${lz}`);
@@ -169,6 +171,8 @@ test('TerrainSource bulk installs a tile into World and matches per-Mixel fill',
   assert.equal(world.chunkCount, 0);
   assert.equal(world.mixelCount, 0);
   assert.equal(world.occupiedAt(0, 0, 0), false);
+  assert.equal(world.occupiedAt(0, tile.heights[0] - 1, 0), false, 'removed tile leaves no solid Planck');
+  assert.equal(filled.chunkCount, expectedChunks);
 
   assert.throws(() => source.tileOccupied(tile, -1, 0, 0), RangeError);
   assert.throws(() => source.tileOccupied(tile, WIDTH, 0, 0), RangeError);

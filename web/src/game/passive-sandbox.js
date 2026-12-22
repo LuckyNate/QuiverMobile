@@ -36,10 +36,11 @@ export function startPassiveSandbox(app) {
 
   const message = (text, ms = 2200) => hud.message(text, ms, performance.now());
 
-  // Apply streamer changes to the views, then rebuild dirty water surfaces
-  // and far ocean caps before clearing the shared dirty set.
+  // Apply streamer changes to the views with the dithered LOD replacement,
+  // then rebuild dirty water surfaces and far ocean caps before clearing the
+  // shared dirty set.
   function sync(changes) {
-    if (changes.length) terrain.apply(changes);
+    if (changes.length) terrain.apply(changes, {dither: true});
     water.refresh(session.volume.dirty);
     overlay.stream(player, {
       water: session.farWater, loaded: terrain.batches, dirty: session.volume.dirty
@@ -95,6 +96,7 @@ export function startPassiveSandbox(app) {
     session.update(player.x, player.z);
     session.stepWater(dt, player.waterBody);
     sync(session.takeChanges());
+    terrain.step(dt);
     terrain.pose(player);
     water.tick(now);
     rig.draw(player, player.yaw, player.pitch);

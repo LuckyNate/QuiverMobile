@@ -282,31 +282,36 @@ test('WaterVolume rounds wave offsets to whole wet Plancks and respects bed, sea
   assert.throws(() => new WaterVolume({world, wave: {}}), TypeError);
 });
 
-const LOW_I = 65, LOW_K = 140;
-const lowCenter = {
-  x: (LOW_I * WIDTH + WIDTH / 2) / PER_METER,
-  z: (LOW_K * CHUNK + CHUNK / 2) / PER_METER
-};
+// Deep ocean world point: the terrain bed is about 11 m below sea level.
+const lowCenter = {x: 838.4, z: 899.2};
+
+/** Stream a session around lowCenter until its LOD court is complete. */
+function lowSession(wave, budget = 4) {
+  const session = new LiveSession({budget, wave});
+  for (let n = 0; n < 200 && (n === 0 || session.streamer.pendingCount); n++)
+    session.update(lowCenter.x, lowCenter.z);
+  session.takeChanges();
+  return session;
+}
 
 test('LiveSession stepWater publishes quantized wave Mixels and restores sea level', () => {
   const solver = new ColumnWaveSolver({wind: 0, bodyPush: 0});
-  const session = new LiveSession({reach: 0, budget: 1, wave: solver});
-  session.update(lowCenter.x, lowCenter.z);
-  session.takeChanges();
+  const session = lowSession(solver);
   const px = Math.floor(lowCenter.x * PER_METER), pz = Math.floor(lowCenter.z * PER_METER);
-  const tile = session.streamer.tileAt(px, pz);
-  const id = tileHash(tile.i, tile.k);
+  const chunk = session.streamer.chunkAt(px, pz);
+  assert.equal(chunk.lod, 0, 'the chunk under the player is 1 cm');
+  const id = chunk.key;
   const record = session.publisher.published.get(id);
   const mixels = record.mixels;
   const flatCount = mixels.length;
-  const terrainMixels = [...session.streamer.tiles.values()]
-    .reduce((n, t) => n + t.mixels.length, 0);
+  const terrainMixels = [...session.streamer.chunks.values()]
+    .reduce((n, c) => n + c.mixels.length, 0);
   const earth = session.world.materials.get('earth');
   const water = session.world.materials.get('water');
   assert.equal(session.world.materialAt(px, 0, pz), null, 'sea level is dry at rest');
 
-  // Position the wave window on the tile centre, then poke its centre column.
-  const at = {x: px, z: pz, feet: 500, radius: 2.5, vx: 0, vz: 0, vy: 0};
+  // Position the wave window on the column, then poke its centre column.
+  const at = {x: px, z: pz, feet: -500, radius: 25, vx: 0, vz: 0, vy: 0};
   session.stepWater(WAVE_STEP, at);
   const i = session.wave.indexOf(px, pz);
   assert.ok(i >= 0);
@@ -314,8 +319,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   session.wave.velocity[i] = 0;
   session.volume.dirty.clear();
   const changed = session.stepWater(0.05, at);
-  assert.equal(changed, 1, 'the wave tile is refreshed');
-  assert.equal(session.publisher.published.size, 1);
+  assert.ok(changed >= 1, 'the wave chunks are refreshed');
   assert.equal(record.mixels, mixels, 'the published Mixel array identity is stable');
   assert.equal(session.publisher.published.get(id).mixels, mixels);
   assert.equal(session.volume.dirty.has(id), true);
@@ -331,9 +335,9 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   assert.equal(session.world.materialAt(px, session.volume.floor(px, pz) - 1, pz), earth);
   assert.equal(session.world.mixelCount, terrainMixels + session.publisher.mixelCount);
 
-  // Sampled columns across the tile match the volume's integer tops.
-  for (let lz = 1; lz < CHUNK; lz += 9) for (let lx = 2; lx < WIDTH; lx += 13) {
-    const x = tile.x + lx, z = tile.z + lz;
+  // Sampled columns across the 1 cm chunk match the volume's integer tops.
+  for (let lz = 1; lz < CHUNK; lz += 9) for (let lx = 2; lx < CHUNK; lx += 13) {
+    const x = chunk.x + lx, z = chunk.z + lz;
     const top = session.volume.surface(x, z);
     assert.equal(session.world.topOccupiedAt(x, z), top - 1, `top at ${x},${z}`);
   }
@@ -352,7 +356,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   assert.equal(session.world.topSolidAt(px, pz), session.volume.floor(px, pz) - 1);
   assert.equal(session.world.occupiedAt(px, session.volume.floor(px, pz), pz), true);
 
-  // No wave changes means no dirty tile and no World churn on the next publish.
+  // No wave changes means no dirty chunk and no World churn on the next publish.
   session.volume.dirty.clear();
   assert.equal(session.stepWater(0.05, at), 0);
   assert.equal(session.volume.dirty.size, 0);
@@ -361,13 +365,11 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
 
 test('LiveSession stepWater excites waves with the player body wake and skips dry land', () => {
   const solver = new ColumnWaveSolver({wind: 0});
-  const session = new LiveSession({reach: 0, budget: 1, wave: solver});
-  session.update(lowCenter.x, lowCenter.z);
-  session.takeChanges();
+  const session = lowSession(solver);
   const px = Math.floor(lowCenter.x * PER_METER), pz = Math.floor(lowCenter.z * PER_METER);
-  const tile = session.streamer.tileAt(px, pz);
-  const id = tileHash(tile.i, tile.k);
-  const body = {x: px - 10, z: pz, feet: -20, radius: 2.5, vx: 60, vz: 0, vy: 0};
+  const chunk = session.streamer.chunkAt(px, pz);
+  const id = chunk.key;
+  const body = {x: px - 10, z: pz, feet: -500, radius: 25, vx: 60, vz: 0, vy: 0};
   let dirty = false;
   for (let f = 0; f < 24; f++) {
     body.x = px - 10 + f;
@@ -376,21 +378,24 @@ test('LiveSession stepWater excites waves with the player body wake and skips dr
     if (session.volume.dirty.has(id)) dirty = true;
   }
   assert.ok(solver.active, 'the moving body leaves a wake');
-  assert.ok(dirty, 'the wake was published to the shared tile');
+  assert.ok(dirty, 'the wake was published to the shared chunk');
   let waveColumns = 0;
-  for (let lz = 0; lz < CHUNK; lz += 2) for (let lx = 0; lx < WIDTH; lx += 2) {
-    if (session.volume.surface(tile.x + lx, tile.z + lz) !== 0) waveColumns++;
+  for (let lz = 0; lz < CHUNK; lz += 2) for (let lx = 0; lx < CHUNK; lx += 2) {
+    if (session.volume.surface(chunk.x + lx, chunk.z + lz) !== 0) waveColumns++;
   }
-  assert.ok(waveColumns > 0, 'quantized wave tops are visible in the tile');
+  assert.ok(waveColumns > 0, 'quantized wave tops are visible in the chunk');
   assert.equal(session.world.topSolidAt(px, pz), session.volume.floor(px, pz) - 1,
     'the wake never changes the ground');
 
   // On dry land the same step publishes no water Mixels.
-  const home = new LiveSession({reach: 0, budget: 1, wave: new ColumnWaveSolver({wind: 0})});
+  const home = new LiveSession({budget: 4, wave: new ColumnWaveSolver({wind: 0})});
   home.home();
   home.takeChanges();
   home.volume.dirty.clear();
-  for (let f = 0; f < 12; f++) home.stepWater(1 / 60, {x: 10210, z: 10210, feet: 101, radius: 2.5, vx: 60, vz: 0});
+  const homePx = Math.floor(home.player.x * PER_METER);
+  for (let f = 0; f < 12; f++) home.stepWater(1 / 60, {
+    x: homePx, z: homePx, feet: home.player.y * PER_METER - 165, radius: 25, vx: 60, vz: 0
+  });
   assert.equal(home.wave.wetCount, 0);
   assert.equal(home.volume.dirty.size, 0, 'no wave refresh on dry land');
   assert.equal(home.publisher.mixelCount, 0);

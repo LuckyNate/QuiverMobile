@@ -178,7 +178,8 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
   const world = oceanWorld();
   const earth = world.materials.get('earth');
   const water = world.materials.get('water');
-  // Publish water Mixels into the shared World for the column under (5.5, 5.5).
+  // Publish water Mixels into the shared World for the column under (5, 5)
+  // Plancks (0.05 m, 0.05 m).
   world.addMixel(new Mixel(5, -10, 5, 4, 10, 4, water));
   const volume = new WaterVolume({world, settings: new WaterSettings({seaLevel: 0})});
   let columnCalls = 0;
@@ -186,8 +187,8 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
   volume.column = (x, z) => { columnCalls++; return column(x, z); };
 
   const camera = new T.PerspectiveCamera(68, 1, .035, 660);
-  // 0.55 m = 5.5 PL, inside the wet column at Planck (5, 5).
-  const origin = {x: 0.55, y: 20, z: 0.55};
+  // 0.055 m = 5.5 PL, inside the wet column at Planck (5, 5).
+  const origin = {x: 0.055, y: 20, z: 0.055};
   camera.position.set(origin.x, origin.y, origin.z);
   camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
   camera.updateMatrixWorld();
@@ -198,7 +199,7 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
   assert.deepEqual([hit.x, hit.y, hit.z], [5, -1, 5]);
   assert.equal(hit.amount, 1);
   assert.equal(hit.material, water);
-  assert.equal(columnCalls, 1, 'a vertical water tap asks one column, not every 0.035 m');
+  assert.equal(columnCalls, 1, 'a vertical water tap asks one column, not a sampled ray walk');
 
   // Water in front of un-published terrain still wins for the same viewer.
   const plainWorld = oceanWorld();
@@ -210,7 +211,7 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
 
   // A solid Mixel above the sea is hit before any water below it.
   plainWorld.addMixel(new Mixel(12, 5, 12, 4, 2, 4, earth));
-  const solidOrigin = {x: 1.35, y: 20, z: 1.35};
+  const solidOrigin = {x: 0.14, y: 20, z: 0.14};
   camera.position.set(solidOrigin.x, solidOrigin.y, solidOrigin.z);
   camera.updateMatrixWorld();
   const solidHit = plainInspector.pick(0, 0, solidOrigin);
