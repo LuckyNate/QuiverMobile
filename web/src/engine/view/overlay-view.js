@@ -106,8 +106,6 @@ export class OverlayView {
     const x0 = mesh.position.x - PATCH / 2, z0 = mesh.position.z - PATCH / 2;
     for (let z = 0; z < side; z++) for (let x = 0; x < side; x++) {
       const X = x0 + (x + .5) * STEP, Z = z0 + (z + .5) * STEP;
-      const i = Math.floor(X * PER_METER / WIDTH), k = Math.floor(Z * PER_METER / CHUNK);
-      if (loaded.has(tileHash(i, k))) continue;
       wet[x + z * side] = Number(water.occupied(X * PER_METER, -1, Z * PER_METER));
     }
     const pos = [], nor = [], tri = [], half = PATCH / 2;
@@ -127,7 +125,31 @@ export class OverlayView {
         l++;
       }
       for (let j = 0; j < l; j++) wet.fill(0, p + j * side, p + j * side + w);
-      quad(x * STEP, z * STEP, (x + w) * STEP, (z + l) * STEP);
+      // A wet sample cell is skipped only where loaded tiles cover it. A
+      // sample can straddle a loaded tile edge, so clip the merged quad on
+      // tile borders: loaded tiles keep their exact column water and the far
+      // cap fills the rest with no gap and no overlapping coplanar faces.
+      const ax = x * STEP, az = z * STEP, bx = (x + w) * STEP, bz = (z + l) * STEP;
+      const wx0 = x0 + ax, wx1 = x0 + bx, wz0 = z0 + az, wz1 = z0 + bz;
+      const i0 = Math.floor(wx0 * PER_METER / WIDTH);
+      const i1 = Math.floor((wx1 * PER_METER - 1e-6) / WIDTH);
+      const k0 = Math.floor(wz0 * PER_METER / CHUNK);
+      const k1 = Math.floor((wz1 * PER_METER - 1e-6) / CHUNK);
+      let overlaps = false;
+      for (let i = i0; i <= i1 && !overlaps; i++)
+        for (let k = k0; k <= k1; k++)
+          if (loaded.has(tileHash(i, k))) { overlaps = true; break; }
+      if (!overlaps) { quad(ax, az, bx, bz); continue; }
+      for (let i = i0; i <= i1; i++) {
+        const sx0 = Math.max(wx0, i * WIDTH / PER_METER), sx1 = Math.min(wx1, (i + 1) * WIDTH / PER_METER);
+        if (sx1 <= sx0) continue;
+        for (let k = k0; k <= k1; k++) {
+          if (loaded.has(tileHash(i, k))) continue;
+          const sz0 = Math.max(wz0, k * CHUNK / PER_METER), sz1 = Math.min(wz1, (k + 1) * CHUNK / PER_METER);
+          if (sz1 <= sz0) continue;
+          quad(sx0 - x0, sz0 - z0, sx1 - x0, sz1 - z0);
+        }
+      }
     }
     if (!tri.length) return;
     const geometry = new T.BufferGeometry();

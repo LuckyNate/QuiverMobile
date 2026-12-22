@@ -304,6 +304,42 @@ test('OverlayView streams far terrain patches within range and builds water caps
   assert.throws(() => new OverlayView({scene, field: {}}), TypeError);
 });
 
+test('OverlayView far water caps clip at loaded tile edges without gaps or overlap', () => {
+  const scene = fogScene();
+  const overlay = new OverlayView({scene, field: new ElevationField(), range: 32});
+  overlay.waterMaterial = new T.MeshBasicMaterial();
+  const mesh = overlay.makePatch(0, 0);
+  mesh.position.set(0, 0, 0);
+  const water = {occupied: () => true, dirty: new Set()};
+  overlay.patchWater(mesh, {water, loaded: new Set([tileHash(0, 0)])});
+  const surface = mesh.userData.water;
+  assert.ok(surface);
+  const pos = surface.geometry.attributes.position, index = surface.geometry.index;
+  let area = 0;
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
+    area += Math.abs(
+      (pos.getX(b) - pos.getX(a)) * (pos.getZ(c) - pos.getZ(a)) -
+      (pos.getX(c) - pos.getX(a)) * (pos.getZ(b) - pos.getZ(a))
+    ) / 2;
+  }
+  const tileW = WIDTH / 10, tileL = CHUNK / 10;
+  for (let q = 0; q < pos.count; q += 4) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let j = 0; j < 4; j++) {
+      const x = pos.getX(q + j), z = pos.getZ(q + j);
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    assert.equal(x1 > 0 && x0 < tileW && z1 > 0 && z0 < tileL, false,
+      `far cap quad covers the loaded tile: ${x0},${z0}-${x1},${z1}`);
+  }
+  assert.ok(Math.abs(area - (64 * 64 - tileW * tileL)) < 1e-3, 'far cap fills the patch outside the loaded tile');
+  surface.geometry.dispose();
+  mesh.geometry.dispose();
+  overlay.dispose();
+});
+
 test('Inspector ray-marches the World: water first, then the owning Mixel, else nothing', () => {
   const world = new World();
   const earth = world.materials.get('earth');
