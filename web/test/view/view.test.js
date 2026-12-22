@@ -1,0 +1,302 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as T from 'three';
+import {World} from '../../src/engine/core/world.js';
+import {Mixel} from '../../src/engine/core/mixel.js';
+import {ElevationField} from '../../src/engine/core/elevation-field.js';
+import {WIDTH, CHUNK, PERIOD, LIMIT, tileHash, wrap} from '../../src/engine/core/planck.js';
+import {SceneRig} from '../../src/engine/view/scene-rig.js';
+import {TerrainView, mixelMatrix} from '../../src/engine/view/terrain-view.js';
+import {OverlayView} from '../../src/engine/view/overlay-view.js';
+import {WaterView} from '../../src/engine/view/water-view.js';
+import {Inspector} from '../../src/engine/view/inspector.js';
+
+const waterAddress = (x, y, z) => wrap(x, PERIOD) + PERIOD * (wrap(z, PERIOD) + PERIOD * (y + LIMIT));
+const fogScene = () => {
+  const scene = new T.Scene();
+  scene.fog = new T.Fog(0xc4e2ed, 160, 256);
+  return scene;
+};
+
+test('SceneRig owns the render stack, poses the camera and draws', () => {
+  const calls = [];
+  const renderer = {
+    setSize(w, h) { calls.push(['size', w, h]); },
+    render(scene, camera) { calls.push(['render', scene, camera]); }
+  };
+  const rig = new SceneRig({renderer});
+  assert.equal(rig.renderer, renderer);
+  assert.equal(rig.camera.fov, 68);
+  assert.equal(rig.camera.near, .035);
+  assert.equal(rig.camera.far, 660);
+  assert.equal(rig.scene.background.getHex(), 0xc4e2ed);
+  assert.equal(rig.scene.fog.color.getHex(), 0xc4e2ed);
+  assert.equal(rig.scene.fog.near, 160);
+  assert.equal(rig.scene.fog.far, 256);
+  assert.equal(rig.sky.geometry.parameters.radius, 370);
+  assert.equal(rig.scene.children.length, 3, 'hemisphere light, sun and sky');
+  assert.ok(rig.sky.renderOrder === -1);
+
+  rig.resize(800, 600);
+  assert.equal(rig.camera.aspect, 800 / 600);
+  assert.deepEqual(calls[0], ['size', 800, 600]);
+
+  const position = new T.Vector3(3, 4, 5);
+  rig.pose(position, .5, -.25);
+  assert.deepEqual(rig.camera.position.toArray(), [3, 4, 5]);
+  assert.equal(rig.camera.rotation.order, 'YXZ');
+  assert.ok(Math.abs(rig.camera.rotation.x + .25) < 1e-12);
+  assert.ok(Math.abs(rig.camera.rotation.y - .5) < 1e-12);
+  assert.deepEqual(rig.sky.position.toArray(), [3, 4, 5]);
+
+  rig.draw(position, .5, -.25);
+  assert.equal(calls[1][0], 'render');
+  assert.equal(calls[1][1], rig.scene);
+  assert.equal(calls[1][2], rig.camera);
+  assert.equal(calls.length, 2);
+  assert.throws(() => new SceneRig(), TypeError);
+});
+
+test('TerrainView draws only stored World Mixels as instanced boxes and follows changes', () => {
+  const scene = new T.Scene();
+  const world = new World();
+  const earth = world.materials.get('earth');
+  const m1 = new Mixel(0, 0, 0, 2, 3, 4, earth);
+  const m2 = new Mixel(WIDTH, -CHUNK, 0, 2, 2, 2, earth);
+  const missing = new Mixel(10, 0, 0, 1, 1, 1, earth);
+  world.addMixel(m1).addMixel(m2);
+
+  const overlay = new OverlayView({scene, field: new ElevationField()});
+  const terrain = new TerrainView({scene, world, overlay});
+  assert.equal(terrain.grid, overlay.grid);
+  assert.equal(terrain.volume, overlay.volume);
+  assert.equal(terrain.count, 0);
+
+  const tile0 = {i: 0, k: 0, x: 0, z: 0, mixels: [m1, missing]};
+  const batch = terrain.install(tile0);
+  assert.ok(batch);
+  assert.equal(scene.children.length, 1);
+  assert.equal(batch.mesh.count, 1, 'only the Mixel stored in the World is drawn');
+  assert.equal(terrain.count, 1);
+  assert.equal(terrain.install(tile0), null, 'a tile installs once');
+  assert.equal(terrain.batch(tileHash(0, 0)), batch);
+
+  // InstancedMesh stores single-precision floats, so compare with tolerance.
+  const matrix = terrain.batch(tileHash(0, 0)).mesh.instanceMatrix.array;
+  assert.ok(Math.abs(matrix[0] - .2) < 1e-6, 'scale X in metres');
+  assert.ok(Math.abs(matrix[5] - .3) < 1e-6, 'scale Y in metres');
+  assert.ok(Math.abs(matrix[10] - .4) < 1e-6, 'scale Z in metres');
+  assert.ok(Math.abs(matrix[12] - .1) < 1e-6, 'centre X in metres');
+  assert.ok(Math.abs(matrix[13] - .15) < 1e-6, 'centre Y in metres');
+  assert.ok(Math.abs(matrix[14] - .2) < 1e-6, 'centre Z in metres');
+  const m = new T.Matrix4();
+  mixelMatrix(m1, m);
+  assert.deepEqual(m.elements, [
+    .2, 0, 0, 0, 0, .3, 0, 0, 0, 0, .4, 0, .1, .15, .2, 1
+  ]);
+
+  // Tile placement wraps to the nearest periodic copy around the camera.
+  terrain.pose(new T.Vector3(1023, 0, 0));
+  assert.equal(batch.mesh.position.x, 1024);
+  assert.equal(batch.mesh.position.z, 0);
+  terrain.pose(new T.Vector3(-1, 0, 0));
+  assert.equal(batch.mesh.position.x, 0);
+
+  const tile1 = {i: 1, k: 0, x: WIDTH, z: 0, mixels: [m2]};
+  assert.equal(terrain.apply([{type: 'add', id: tileHash(1, 0), tile: tile1}]), true);
+  assert.equal(terrain.count, 2);
+  assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0), tile: tile1}]), true);
+  assert.equal(terrain.count, 1);
+  assert.equal(terrain.batch(tileHash(1, 0)), null);
+  assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0)}]), false);
+
+  // Shader compiler sees the shared overlay uniforms and fixed chunk grid.
+  const shader = {
+    uniforms: {},
+    vertexShader: '#include <begin_vertex>',
+    fragmentShader: '#include <color_fragment>'
+  };
+  terrain.material.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.showGrid, overlay.grid);
+  assert.equal(shader.uniforms.showVolume, overlay.volume);
+  assert.ok(shader.vertexShader.includes('instanceMatrix'));
+  assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
+  assert.ok(shader.fragmentShader.includes('wp.xz/6.4'));
+
+  assert.throws(() => new TerrainView({}), TypeError);
+  assert.throws(() => new TerrainView({scene, world: {}}), TypeError);
+  assert.throws(() => terrain.install({}), TypeError);
+  terrain.dispose();
+  assert.equal(scene.children.length, 0);
+});
+
+test('WaterView builds clean outside water cubes and attaches them to terrain batches', () => {
+  const scene = fogScene();
+  const tile = {i: 0, k: 0, x: 0, z: 0, heights: new Int16Array(WIDTH * CHUNK)};
+  const mesh = new T.Group();
+  const batch = {tile, mesh};
+  const terrain = {
+    scene,
+    batches: new Map([[tileHash(0, 0), batch]]),
+    batch(id) { return this.batches.get(id) ?? null; }
+  };
+  const changes = new Map();
+  let wetMode = true;
+  const water = {
+    changes,
+    dirty: new Set([tileHash(0, 0)]),
+    occupied(x, y, z) {
+      if (!wetMode) return false;
+      if (changes.has(waterAddress(x, y, z))) return true;
+      return y >= -2 && y < 0;
+    },
+    amount(x, y, z) { return this.occupied(x, y, z) ? 1 : 0; },
+    floor() { return -2; }
+  };
+  const view = new WaterView({terrain, water});
+  assert.equal(view.water, water);
+  assert.equal(view.material.side, T.DoubleSide);
+
+  // One isolated wet Planck: one top face and four side faces. The bottom
+  // face is against solid terrain, and no face is made between wet cells.
+  wetMode = false;
+  changes.set(waterAddress(10, 0, 10), 1);
+  const single = view.buildGeometry(tile);
+  assert.ok(single);
+  assert.equal(single.index.count, 5 * 6, 'five outside quads');
+  assert.equal(single.attributes.position.count, 5 * 4);
+
+  // Two touching wet Plancks merge their top into one run and share no face.
+  changes.set(waterAddress(11, 0, 10), 1);
+  const merged = view.buildGeometry(tile);
+  assert.equal(merged.index.count, 1 * 6 + 6 * 6, 'one merged top plus six side faces');
+  assert.equal(merged.attributes.position.count, 7 * 4);
+
+  // A full tile of water below sea level has only merged top faces: a clean
+  // outside with no inner faces.
+  wetMode = true;
+  changes.clear();
+  const ocean = view.buildGeometry({
+    i: 0, k: 0, x: 0, z: 0, heights: new Int16Array(WIDTH * CHUNK).fill(-2)
+  });
+  assert.equal(ocean.index.count, CHUNK * 6, 'one merged top run per Z row');
+  for (let i = 0; i < ocean.attributes.normal.count; i++)
+    assert.equal(ocean.attributes.normal.getY(i), 1, 'only upward top faces');
+
+  // Attach, refresh and remove through the terrain batch.
+  changes.set(waterAddress(10, 0, 10), 1);
+  const surface = view.update(tile);
+  assert.ok(surface);
+  assert.equal(batch.surface, surface);
+  assert.equal(mesh.children.includes(surface), true);
+  assert.equal(surface.renderOrder, 2);
+  view.tick(2500);
+  assert.equal(view.time.value, 2.5);
+
+  const old = surface;
+  assert.equal(view.refresh(), 1);
+  assert.notEqual(batch.surface, old);
+  assert.equal(mesh.children.includes(old), false);
+  assert.equal(view.refresh(new Set([tileHash(5, 5)])), 0);
+
+  assert.equal(view.remove(tileHash(0, 0)), true);
+  assert.equal(batch.surface, null);
+  assert.equal(view.remove(tileHash(0, 0)), false);
+  assert.equal(view.buildGeometry({i: 5, k: 5, x: 5 * WIDTH, z: 5 * CHUNK,
+    heights: new Int16Array(WIDTH * CHUNK)}), null, 'dry tile has no surface');
+  assert.throws(() => new WaterView({}), TypeError);
+});
+
+test('OverlayView streams far terrain patches within range and builds water caps', () => {
+  const scene = fogScene();
+  const field = new ElevationField();
+  const overlay = new OverlayView({scene, field, range: 64});
+  assert.equal(overlay.grid.value, 0);
+  assert.equal(overlay.volume.value, 0);
+  assert.equal(overlay.patches.size, 0);
+
+  overlay.stream(new T.Vector3(0, 0, 0));
+  assert.equal(overlay.patches.size, 4, 'four 64 m patches cover a 64 m circle');
+  assert.equal(scene.children.length, 4);
+  for (const mesh of overlay.patches.values()) {
+    assert.equal(mesh.visible, true);
+    assert.equal(mesh.renderOrder, 1);
+  }
+
+  const firstId = [...overlay.patches.keys()][0];
+  const keep = overlay.patches.get(firstId);
+  overlay.stream(new T.Vector3(500, 0, 500));
+  assert.equal(overlay.patches.size, 8, 'eight patches cover the 64 m circle near (500, 500)');
+  assert.equal(scene.children.length, 8);
+  assert.equal([...overlay.patches.values()].includes(keep), false, 'old patch removed');
+  assert.equal(scene.children.includes(keep), false);
+  for (const mesh of overlay.patches.values())
+    assert.ok(Math.hypot(mesh.position.x - 500, mesh.position.z - 500) < 128);
+
+  // Far water cap: one merged quad when every sample is wet, skipped when a
+  // loaded terrain batch covers every sample.
+  overlay.waterMaterial = new T.MeshBasicMaterial();
+  const mesh = overlay.makePatch(0, 0);
+  const water = {occupied: () => true, dirty: new Set()};
+  overlay.patchWater(mesh, {water, loaded: {has: () => true}});
+  assert.equal(mesh.userData.water ?? null, null, 'loaded tiles are left to exact geometry');
+  overlay.patchWater(mesh, {water, loaded: new Set()});
+  assert.ok(mesh.userData.water);
+  assert.equal(mesh.userData.water.geometry.index.count, 6, 'one merged top quad');
+  assert.equal(mesh.userData.water.geometry.attributes.position.count, 4);
+  overlay.patchWater(mesh, {water: null});
+  assert.equal(mesh.userData.water ?? null, null);
+  scene.remove(mesh);
+  mesh.geometry.dispose();
+
+  overlay.dispose();
+  assert.equal(overlay.patches.size, 0);
+  assert.equal(scene.children.length, 0);
+  assert.throws(() => new OverlayView({}), TypeError);
+  assert.throws(() => new OverlayView({scene, field: {}}), TypeError);
+});
+
+test('Inspector ray-marches the World: water first, then the owning Mixel, else nothing', () => {
+  const world = new World();
+  const earth = world.materials.get('earth');
+  const mixel = new Mixel(0, 0, 0, 4, 4, 4, earth);
+  world.addMixel(mixel);
+
+  const camera = new T.PerspectiveCamera(68, 1, .035, 660);
+  camera.position.set(.2, 2, .2);
+  camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
+  camera.updateMatrixWorld();
+  const origin = {x: .2, y: 2, z: .2};
+
+  const inspector = new Inspector({world, camera});
+  const hit = inspector.pick(0, 0, origin);
+  assert.ok(hit);
+  assert.equal(hit.type, 'mixel');
+  assert.equal(hit.mixel, mixel);
+  assert.equal(hit.material, earth);
+  assert.ok(hit.x >= 0 && hit.x < 4 && hit.y >= 0 && hit.y < 4 && hit.z >= 0 && hit.z < 4);
+  assert.equal(inspector.describe(hit), 'MIXEL [0, 0, 0] · 4 × 4 × 4 P · 64 Plancks');
+  assert.equal(inspector.inspect(0, 0, origin), 'MIXEL [0, 0, 0] · 4 × 4 × 4 P · 64 Plancks');
+
+  // Water is reported first when the ray crosses a wet Planck.
+  const water = {
+    occupied: (x, y, z) => y === 10,
+    amount: () => .5
+  };
+  const wet = new Inspector({world, camera, water});
+  const wHit = wet.pick(0, 0, origin);
+  assert.equal(wHit.type, 'water');
+  assert.equal(wHit.y, 10);
+  assert.equal(wHit.amount, .5);
+  assert.equal(wHit.material, world.materials.get('water'));
+  assert.equal(wet.inspect(0, 0, origin), `Water [${wHit.x}, 10, ${wHit.z}] · 0.5`);
+
+  // A ray into empty sky returns nothing and the fallback hint.
+  camera.rotation.set(Math.PI / 2, 0, 0, 'YXZ');
+  camera.updateMatrixWorld();
+  assert.equal(inspector.pick(0, 0, origin), null);
+  assert.equal(inspector.inspect(0, 0, origin), 'Tap nearby terrain to inspect a MIXEL');
+
+  assert.throws(() => new Inspector({}), TypeError);
+  assert.throws(() => new Inspector({world}), TypeError);
+});

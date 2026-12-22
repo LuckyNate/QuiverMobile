@@ -116,6 +116,14 @@ Sandbox tile hash for a fixed pair of horizontal chunk columns (streamer lookup 
 tileHash(i, k) = wrap(i, 80) + 80 * wrap(k, 160)
 ```
 
+Files in `web/src/engine/view/`:
+
+- `scene-rig.js` — `SceneRig`: WebGL2 renderer, camera, scene, sky shader, lights and fog; `pose`, `resize`, `render` and `draw`. Setup values match the working view.
+- `terrain-view.js` — `TerrainView`: draws stored World Mixels as instanced boxes (one batch per streamed tile, nearest periodic placement, `install`/`remove`/`apply` over RegionStreamer changes). It reads `world.mixels`; it never edits or removes records for display. Also exports the shared ground palette and `mixelMatrix`.
+- `water-view.js` — `WaterView`: draws the outside of the wet Planck volume as filled water cubes with a clean outside, no inner faces and no tiled wave texture. Surfaces attach to the TerrainView tile batch and rebuild on the water volume's dirty tiles.
+- `overlay-view.js` — `OverlayView`: display-only `grid` and `volume` mode uniforms shared with TerrainView, plus far terrain patches from `ElevationField` and flat sea-level caps for unloaded far tiles. Far patches are visual smoothness only.
+- `inspector.js` — `Inspector`: ray-marches Plancks and answers from the shared World and water volume; returns the owning Mixel, its registry material and the same hint text the working sandbox uses.
+
 Core tests in `web/test/core/` cover Planck addressing, Mixel bounds, the unit-Planck chunk octree, the hashed partition, greedy packing, the material registry and `World`. Parity tests check the built-in `earth`/`water` palette values against the working sandbox and check `World` occupancy against a working legacy terrain tile at sampled Plancks.
 
 Terrain tiles follow the sandbox streamer: X spans two fixed chunks (`WIDTH = 128 PL`), Z spans one fixed chunk (`CHUNK = 64 PL`), and the tile is built in layers of one Y chunk. Each layer stores the octree roots for its two fixed chunks and its packed Mixels. Tile indices wrap on the fixed period, so a tile address always covers the same Plancks. Terrain is solid below the height field down to `-LIMIT`, stored as real full Mixels; uniform layers collapse to one full-prism Mixel and boolean `true` roots, and only layers the surface crosses are packed from a dense mask. `Partition.install` / `World.install` store prebuilt chunk roots with their Mixels in bulk; `removeMixels` removes records and rebuilds or deletes the trees they touched. Terrain parity tests compare the new elevation, tile heights, tile root queries and `World` occupancy against the working legacy `elevation`, `makeTile` and `tileOccupied` at sampled Plancks.
@@ -153,13 +161,13 @@ These working modules are documented with comments at the top of each file. Old 
 
 Migration is bottom-up. New code goes into `web/src/engine/core/` and later adapters, with parity tests against the working path. Old working files are not deleted until their adapter works. Old game modules outside the sandbox path (`world/`, `avatar/`, `creature/`, `flora/`, `physics/`, and similar) stay untouched and are not loaded.
 
-The working sandbox stays on its legacy path until an adapter has parity. `World` and `Material` currently exist only in the core and are not wired into the live view.
+The working sandbox stays on its legacy path until an adapter has parity. `World`, `Material`, the terrain classes and the view classes are not wired into the live view yet.
 
 Extraction order:
 
 1. `World` (owns the `Partition`) and `Material` registry — done in the core; parity tests in `web/test/core/world-parity.test.js`.
 2. `ElevationField`, `TerrainTileBuilder`, `TerrainSource`, `RegionStreamer` — done in the core; builds full chunk roots and installs them in bulk; parity tests in `web/test/core/terrain-parity.test.js`; not wired to the live view.
-3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector`.
+3. View classes: `SceneRig`, `TerrainView`, `WaterView`, `OverlayView`, `Inspector` — done in `web/src/engine/view/`; `TerrainView` and `Inspector` read the shared World, `WaterView` reads the water volume interface; parity tests in `web/test/view/view-parity.test.js`; not wired to the live view.
 4. Player, controls and HUD.
 5. Water adapters: settings, solver wrapper, `WaterVolume`, wet-Planck publication.
 6. Wire the new path and remove the legacy path once parity holds.
@@ -179,7 +187,8 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- Core octree/packer, `World`, the `Material` registry and the terrain classes are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
+- Core octree/packer, `World`, the `Material` registry, the terrain classes and the view classes are not connected to the live view. The visible sandbox still uses 4 m chunks and its local `EARTH`/`WATER` records.
+- `WaterView` reads a water volume interface (`occupied`, `amount`, `floor`, `changes`, `dirty`). The working `Water` bridge matches it except that dirty tile hashes use the legacy tile grid until the water adapter lands.
 - Water works better than no water, but its tests do not fully pass.
 - On-device APK performance has not been verified.
 - Terrain tiles build full chunk roots and install them in bulk through `World.install`. A worker entry that runs `TerrainTileBuilder` off the main thread is not wired yet; `RegionStreamer` builds through its source synchronously up to a per-update budget.
