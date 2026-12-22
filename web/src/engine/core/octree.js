@@ -78,7 +78,7 @@
  * greedy packer (`packer.js`).
  */
 import {
-  Planck, CHUNK, SIDE, wrap, localCoord
+  Planck, CHUNK, SIDE, LIMIT, wrap, localCoord
 } from './planck.js';
 
 const CHUNK_CELLS = CHUNK ** 3;
@@ -203,6 +203,24 @@ export function chunkKey(cx, cy, cz) {
   return wrap(cx, SIDE) + SIDE * (wrap(cz, SIDE) + SIDE * (cy + SIDE / 2));
 }
 
+/**
+ * Highest occupied local Y in one column of a chunk tree at or below `limit`,
+ * or -1 when the column is empty there. Uniform false/true nodes answer
+ * before the walk reaches a leaf.
+ */
+function topInNodeColumn(node, x0, y0, z0, size, lx, lz, limit) {
+  if (node === false || node == null || y0 > limit) return -1;
+  if (node === true) return Math.min(y0 + size - 1, limit);
+  const half = size >> 1;
+  const cx = lx - x0 >= half ? 1 : 0;
+  const cz = lz - z0 >= half ? 1 : 0;
+  const childX = x0 + cx * half, childZ = z0 + cz * half;
+  const upper = node[cx + 2 + 4 * cz];
+  const top = topInNodeColumn(upper, childX, y0 + half, childZ, half, lx, lz, limit);
+  if (top >= 0) return top;
+  return topInNodeColumn(node[cx + 4 * cz], childX, y0, childZ, half, lx, lz, limit);
+}
+
 const validMixel = mixel => !!mixel &&
   Number.isInteger(mixel.x) && Number.isInteger(mixel.y) && Number.isInteger(mixel.z) &&
   Number.isInteger(mixel.w) && Number.isInteger(mixel.h) && Number.isInteger(mixel.l) &&
@@ -267,6 +285,32 @@ export class Partition {
     const entry = this.chunks.get(key);
     if (!entry) return false;
     return chunkOccupied(entry.root, localCoord(x), localCoord(y), localCoord(z));
+  }
+
+  /**
+   * Highest occupied Planck Y in a fixed horizontal column at or below
+   * `fromY` (default top of the world), or null when the column is empty.
+   * X and Z wrap; Y is bounded to [-LIMIT, LIMIT). Uniform nodes collapse, so
+   * a deep solid column answers without walking every Planck.
+   */
+  topOccupiedAt(x, z, fromY = LIMIT - 1) {
+    if (!Number.isInteger(x) || !Number.isInteger(z))
+      throw new TypeError('Planck column address must be integers');
+    if (!Number.isFinite(fromY))
+      throw new TypeError('topOccupiedAt fromY must be a finite number');
+    const start = Math.min(LIMIT - 1, Math.floor(fromY));
+    if (start < -LIMIT) return null;
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const lx = localCoord(x), lz = localCoord(z);
+    const firstCy = Math.floor(start / CHUNK);
+    for (let cy = firstCy; cy >= -SIDE / 2; cy--) {
+      const entry = this.chunks.get(chunkKey(cx, cy, cz));
+      if (!entry || entry.root === false) continue;
+      const limit = cy === firstCy ? start - cy * CHUNK : CHUNK - 1;
+      const found = topInNodeColumn(entry.root, 0, 0, 0, CHUNK, lx, lz, limit);
+      if (found >= 0) return cy * CHUNK + found;
+    }
+    return null;
   }
 
   /** Mixel record that owns an occupied Planck, or null. */

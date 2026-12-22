@@ -78,6 +78,17 @@ test('Worlds do not share partitions or material registries', () => {
   assert.notEqual(a.partition, b.partition);
 });
 
+test('World.topOccupiedAt answers column solidity from the shared partition', () => {
+  const world = new World();
+  const earth = world.materials.get('earth');
+  assert.equal(world.topOccupiedAt(0, 0), null);
+  world.addMixel(new Mixel(PERIOD - 2, 5, 1, 2, 4, 1, earth));
+  assert.equal(world.topOccupiedAt(PERIOD - 1, 1), 8);
+  assert.equal(world.topOccupiedAt(-1, 1), 8, 'wraps X to the same stored column');
+  assert.equal(world.topOccupiedAt(-1, 1, 6), 6);
+  assert.equal(world.topOccupiedAt(0, 1), null);
+});
+
 test('World stores every full Mixel, including hidden matter, and never skips records', () => {
   const world = new World();
   const water = world.materials.get('water');

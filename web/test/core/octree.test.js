@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {PERIOD, CHUNK, SIDE} from '../../src/engine/core/planck.js';
+import {PERIOD, CHUNK, SIDE, LIMIT} from '../../src/engine/core/planck.js';
 import {
   buildChunk, chunkOccupied, setChunkOccupied, fillChunkBox, chunkKey, Partition
 } from '../../src/engine/core/octree.js';
@@ -274,6 +274,35 @@ test('Partition.removeMixels removes records and rebuilds or deletes their chunk
   assert.equal(partition.mixelAt(2, 0, 0), b);
   assert.equal(partition.mixelAt(1, 0, 0), null);
   assert.equal(partition.removeMixel(b).chunkCount, 0);
+});
+
+test('Partition.topOccupiedAt finds the highest full Planck in a column across chunks', () => {
+  const partition = new Partition();
+  const earth = {kind: 'earth'};
+  partition.addMixels([
+    new Mixel(5, 2, 7, 1, 3, 1, earth),
+    new Mixel(5, CHUNK + 1, 7, 1, 2, 1, earth),
+    new Mixel(PERIOD - 1, 0, 0, 1, 1, 1, earth)
+  ]);
+  assert.equal(partition.topOccupiedAt(5, 7), CHUNK + 2, 'top of the upper Mixel');
+  assert.equal(partition.topOccupiedAt(5, 7, CHUNK + 1), CHUNK + 1);
+  assert.equal(partition.topOccupiedAt(5, 7, CHUNK), 4, 'skips to the lower chunk when limited');
+  assert.equal(partition.topOccupiedAt(5, 7, 3), 3);
+  assert.equal(partition.topOccupiedAt(5, 7, 1), null);
+  assert.equal(partition.topOccupiedAt(6, 7), null, 'empty neighbour column');
+  assert.equal(partition.topOccupiedAt(-1, 0), 0, 'wraps X through the period');
+  assert.equal(partition.topOccupiedAt(PERIOD - 1, 0), 0);
+  assert.equal(partition.topOccupiedAt(-1 - PERIOD, 0), 0);
+  assert.equal(partition.topOccupiedAt(5, 7, LIMIT + 100), CHUNK + 2, 'clamps to the world top');
+  assert.equal(partition.topOccupiedAt(5, 7, -LIMIT - 1), null, 'below the world is empty');
+  assert.equal(new Partition().topOccupiedAt(0, 0), null);
+
+  const full = new Partition();
+  full.install({chunks: [{cx: 0, cy: 0, cz: 0, root: true}], mixels: []});
+  assert.equal(full.topOccupiedAt(0, 0), CHUNK - 1, 'uniform full root answers at its top');
+  assert.equal(full.topOccupiedAt(CHUNK - 1, CHUNK - 1, 10), 10, 'limited inside a uniform root');
+  assert.throws(() => partition.topOccupiedAt(0.5, 0), TypeError);
+  assert.throws(() => partition.topOccupiedAt(0, 0, NaN), TypeError);
 });
 
 test('packed Mixels install into the partition and match occupancy at every Planck', () => {

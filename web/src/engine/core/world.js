@@ -52,6 +52,13 @@ export class World {
   /** Physical solidity query: true when the Planck holds matter. */
   occupiedAt(x, y, z) { return this.partition.occupiedAt(x, y, z); }
 
+  /**
+   * Highest occupied Planck Y in a horizontal column at or below `fromY`
+   * (default top of the world), or null when the column is empty. Physical
+   * solidity reads this from the same fixed octree as occupancy.
+   */
+  topOccupiedAt(x, z, fromY) { return this.partition.topOccupiedAt(x, z, fromY); }
+
   /** Mixel record that owns this occupied Planck, or null. */
   mixelAt(x, y, z) { return this.partition.mixelAt(x, y, z); }
 
