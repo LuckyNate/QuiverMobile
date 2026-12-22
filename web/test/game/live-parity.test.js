@@ -6,7 +6,7 @@ import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
 // Parity gate for the live passive path on the 1 cm Planck and full-resolution
-// 8 m chunks. LiveSession streams the 3 x 3 court of 800 PL chunks around the
+// 4 m chunks. LiveSession streams the 3 x 3 court of 400 PL chunks around the
 // player into the shared World, publishes passive water Mixels at full 1 cm
 // resolution, and grounds the Player on solid World columns. The ocean
 // baseline is compared with the working legacy elevation/water baseline.
@@ -24,7 +24,7 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   const homePx = Math.floor((SIZE - 3) * PER_METER);
   const homeChunk = session.streamer.chunkAt(homePx, homePx);
   assert.ok(homeChunk, 'chunk under home is loaded');
-  assert.equal(homeChunk.edge, 800, 'chunks are 800 Plancks = 8 m');
+  assert.equal(homeChunk.edge, 400, 'chunks are 400 Plancks = 4 m');
   assert.equal(session.streamer.chunks.size, 9, '3 x 3 court is loaded');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
   assert.equal(session.publisher.published.size, session.streamer.chunks.size);
@@ -54,10 +54,10 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   session.takeChanges();
   const chunk = session.streamer.chunkAt(lowPx, lowPz);
   assert.ok(chunk);
-  assert.equal(chunk.edge, 800);
+  assert.equal(chunk.edge, 400);
   assert.equal(session.streamer.chunks.size, 9);
   const record = session.publisher.published.get(chunk.key);
-  assert.ok(record, 'the 8 m chunk publishes its water');
+  assert.ok(record, 'the 4 m chunk publishes its water');
   assert.ok(record.mixels.length > 0, 'deep ocean publishes water Mixels');
   const earth = session.world.materials.get('earth');
   const water = session.world.materials.get('water');
@@ -65,7 +65,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
 
   // Every sampled 1 cm column matches the legacy ocean baseline in the same
   // world (legacy samples one column per 10 cm).
-  for (let lz = 3; lz < CHUNK; lz += 97) for (let lx = 4; lx < CHUNK; lx += 89) {
+  for (let lz = 3; lz < CHUNK; lz += 61) for (let lx = 4; lx < CHUNK; lx += 67) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.ok(bed < -50, 'sample column is deep ocean');

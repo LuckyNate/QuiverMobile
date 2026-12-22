@@ -309,8 +309,8 @@ export class WaterView {
   }
 
   /**
-   * Outer water geometry of one full-resolution 8 m chunk. Water columns are
-   * the chunk's 800 x 800 1 cm columns, each a wet run [floor, surface),
+   * Outer water geometry of one full-resolution 4 m chunk. Water columns are
+   * the chunk's 400 x 400 1 cm columns, each a wet run [floor, surface),
    * matching the water Mixels WetChunkPublisher stores in the shared World.
    * Only top faces and exposed side faces are emitted, in chunk-local metres.
    */

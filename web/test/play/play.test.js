@@ -307,10 +307,10 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Stats plate keeps the working format with the fixed core chunk size.
   hud.update({x: 3.14159, y: 10.06, z: 1021.04, count: 1234, fps: 60});
   assert.equal(hud.pos.textContent, 'XYZ 3.1 10.1 1021.0');
-  assert.equal(hud.chunks.textContent, 'Chunk 0 · 9 · 127', 'chunk edge is 800 Plancks = 8 m');
+  assert.equal(hud.chunks.textContent, 'Chunk 0 · 18 · 255', 'chunk edge is 400 Plancks = 4 m');
   assert.equal(hud.stats.textContent, Number(1234).toLocaleString() + ' MIXELs · 60 fps');
   hud.update({x: 6.4, y: 0, z: 12.8, count: 1, fps: 1});
-  assert.equal(hud.chunks.textContent, 'Chunk 0 · 8 · 1');
+  assert.equal(hud.chunks.textContent, 'Chunk 1 · 16 · 3');
 
   // Walk/fly button state mirrors the working sandbox.
   hud.setFlight(true);
@@ -327,11 +327,11 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Display mode buttons show their hint when switched on.
   hud.setMode('grid', true, 1000);
   assert.equal(hud.grid.active, true);
-  assert.equal(hud.hint.textContent, '8 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '4 m chunks · Orange marks the wrap');
   assert.equal(hud.hint.hidden, false);
   hud.setMode('grid', false, 1000);
   assert.equal(hud.grid.active, false);
-  assert.equal(hud.hint.textContent, '8 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '4 m chunks · Orange marks the wrap');
   hud.setMode('volume', true, 2000);
   assert.equal(hud.volume.active, true);
   assert.equal(hud.hint.textContent, 'MIXEL volume · Small blue to large orange');

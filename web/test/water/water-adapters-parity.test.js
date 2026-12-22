@@ -42,7 +42,7 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
   assert.equal(volume.changes.size, 0);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 97) for (let lx = 4; lx < CHUNK; lx += 89) {
+  for (let lz = 3; lz < CHUNK; lz += 61) for (let lx = 4; lx < CHUNK; lx += 67) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.equal(volume.floor(x, z), bed, 'World solid floor equals the terrain height');
@@ -85,7 +85,7 @@ test('WetChunkPublisher reproduces the ocean in the shared World for a full-reso
     assert.equal(volume.dirty.has(chunkId(chunk.cx + dx, chunk.cz + dz)), true, `neighbour ${dx},${dz} dirty`);
 
   let wetSamples = 0, drySamples = 0;
-  for (let lz = 3; lz < CHUNK; lz += 97) for (let lx = 4; lx < CHUNK; lx += 89) {
+  for (let lz = 3; lz < CHUNK; lz += 61) for (let lx = 4; lx < CHUNK; lx += 67) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
     for (const y of [bed - 2, bed - 1, bed, -1, 0, 1]) {
@@ -170,7 +170,7 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.equal(batch.mesh.children.length, 0);
 });
 
-test('chunkCells returns the nine 8 m chunks of the court', () => {
+test('chunkCells returns the nine 4 m chunks of the court', () => {
   const cells = chunkCells(LOW_PX, LOW_PZ);
   assert.equal(cells.length, 9);
   assert.equal(new Set(cells.map(c => c.id)).size, 9);

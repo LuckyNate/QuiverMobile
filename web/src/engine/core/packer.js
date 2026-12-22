@@ -303,7 +303,7 @@ export function packHeightfield({x: originX = 0, y: originY = 0, z: originZ = 0,
 }
 
 /**
- * Greedy slab packer for a tall heightfield (chunk edge up to 800 Plancks).
+ * Greedy slab packer for a tall heightfield (chunk edge up to 400 Plancks).
  *
  * Each column is filled from 0 up to `heights[col]` (local, 0..h). The
  * packer scans columns in Z/X order and emits one full Mixel per slab:

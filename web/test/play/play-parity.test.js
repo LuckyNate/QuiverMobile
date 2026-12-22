@@ -9,7 +9,7 @@ import {PER_METER, LIMIT} from '../../src/engine/core/planck.js';
 
 // Parity gate for the Player and Controls on the 1 cm Planck. The new Player
 // reads ground solidity from the shared World (installed from full-resolution
-// 8 m terrain chunks around the origin); the reference floor samples the same
+// 4 m terrain chunks around the origin); the reference floor samples the same
 // elevation field over the footprint circle at 5-Planck stride. Movement constants,
 // wrapping, jumping, flying, falling and the Planck-unit water body keep the
 // working sandbox values.
@@ -61,7 +61,7 @@ function streamedWorld() {
 test('Player floor follows the terrain elevation field over the swept footprint', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Stay inside the first full-resolution 8 m chunk: the 0.25 m footprint
+  // Stay inside the first full-resolution 4 m chunk: the 0.25 m footprint
   // stays inside the loaded 1 cm region.
   let samples = 0;
   for (const x of [.32, .38, .44, .50, .56]) for (const z of [.32, .38, .44, .50, .56]) {

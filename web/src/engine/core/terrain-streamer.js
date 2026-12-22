@@ -1,5 +1,5 @@
 /**
- * TerrainStreamer — keeps the 3 x 3 court of full-resolution 8 m terrain
+ * TerrainStreamer — keeps the 3 x 3 court of full-resolution 4 m terrain
  * chunks loaded in the one shared World.
  *
  * Each update asks `chunkCells` for the 9 wanted chunks around the chunk that

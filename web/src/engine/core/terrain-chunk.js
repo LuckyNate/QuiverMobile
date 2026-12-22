@@ -1,15 +1,15 @@
 /**
- * Terrain chunk — one full-resolution 8 m chunk of the shared World.
+ * Terrain chunk — one full-resolution 4 m chunk of the shared World.
  *
- * A terrain chunk is a fixed square column of 800 x 800 Plancks (8 m x 8 m,
- * CHUNK = 800 PL) at full 1 cm Planck resolution. Its record holds the column
+ * A terrain chunk is a fixed square column of 400 x 400 Plancks (4 m x 4 m,
+ * CHUNK = 400 PL) at full 1 cm Planck resolution. Its record holds the column
  * heights and the greedy Mixel records of one full-support vertical stack and
  * the layers the surface crosses. Mixels are stored in the one shared octree
  * partition through World.addMixels; the terrain chunk record is only the
  * streaming and draw unit.
  *
- * `chunkCells(px, pz)` returns the 3 x 3 court of 8 m chunks around the chunk
- * that holds the player, nearest first. That is 9 chunks / 24 m square. The
+ * `chunkCells(px, pz)` returns the 3 x 3 court of 4 m chunks around the chunk
+ * that holds the player, nearest first. That is 9 chunks / 12 m square. The
  * view draws those chunks at full detail; beyond the court it dithers to the
  * smooth heightfield (OverlayView).
  *
@@ -22,7 +22,7 @@ import {ElevationField} from './elevation-field.js';
 
 /** Number of chunks along one side of the full-resolution court (3 x 3). */
 export const COURT = 3;
-/** Columns along one chunk edge (800 full-resolution 1 cm columns). */
+/** Columns along one chunk edge (400 full-resolution 1 cm columns). */
 export const CELLS = CHUNK;
 
 /** Shortest signed periodic distance from a point to one chunk interval. */
@@ -33,7 +33,7 @@ function intervalDistance(p, a, b) {
 }
 
 /**
- * The 3 x 3 court of 8 m terrain chunks around a horizontal Planck position.
+ * The 3 x 3 court of 4 m terrain chunks around a horizontal Planck position.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
  * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
@@ -71,7 +71,7 @@ export class TerrainChunkBuilder {
   }
 
   /**
-   * Build one 8 m terrain chunk column at full 1 cm resolution.
+   * Build one 4 m terrain chunk column at full 1 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @returns {object} chunk record

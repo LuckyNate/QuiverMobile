@@ -8,21 +8,21 @@
  * Units and world box
  * -------------------
  *   PER_METER  = 100 PL      one Planck edge is 1 cm (0.01 m)
- *   CHUNK      = 800 PL      one streamed terrain chunk edge is 800 PL (8 m)
+ *   CHUNK      = 400 PL      one streamed terrain chunk edge is 400 PL (4 m)
  *   ROOT       = 64 PL       one fixed octree root cube: 64^3 cells (0.64 m)
  *   DEPTH      = 6           64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 cell per root
  *   SIDE       = 1600        octree roots along X and Z in the periodic world
- *   CHUNK_SIDE = 128         streamed 8 m chunks along X and Z
+ *   CHUNK_SIDE = 256         streamed 4 m chunks along X and Z
  *   PERIOD     = 102400 PL   = 1024 m period along X and Z
  *   LIMIT      = 6400 PL     vertical half-extent; Y in [-64 m, 64 m)
  *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.28 m)
  *
- * Terrain is streamed and drawn in 8 m chunks of 800 x 800 full-resolution
+ * Terrain is streamed and drawn in 4 m chunks of 400 x 400 full-resolution
  * 1 cm columns. A terrain chunk record holds the column heights and its full
  * Mixel records. Those Mixels live in the same fixed octree partition as
  * every other Mixel: the partition fills the fixed 64 PL octree roots that a
  * Mixel overlaps, so rendering, solidity and material collision still read
- * one shared tree. A 3 x 3 court of 8 m chunks (24 m square) stays loaded
+ * one shared tree. A 3 x 3 court of 4 m chunks (12 m square) stays loaded
  * around the player; beyond it the view dithers to the smooth heightfield.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
@@ -62,8 +62,8 @@ export const PER_METER = 100;
 export const ROOT = 64;
 /** Number of equal binary octree splits from root to one Planck leaf. */
 export const DEPTH = 6;
-/** Streamed terrain chunk edge in Plancks: 800 PL = 8 m. */
-export const CHUNK = 800;
+/** Streamed terrain chunk edge in Plancks: 400 PL = 4 m. */
+export const CHUNK = 400;
 /** Octree roots along X and Z in the periodic world. */
 export const SIDE = 1600;
 /** World period in Plancks along X and Z (1024 m). */
@@ -87,7 +87,7 @@ export const localCoord = u => u - ROOT * Math.floor(u / ROOT);
 /** Streamed terrain chunk coordinate containing a single axis address. */
 export const terrainChunkCoord = u => Math.floor(u / CHUNK);
 
-/** Canonical streaming id for one 8 m terrain chunk column. */
+/** Canonical streaming id for one 4 m terrain chunk column. */
 export const chunkId = (cx, cz) => {
   if (!Number.isInteger(cx) || !Number.isInteger(cz))
     throw new TypeError('Chunk coordinates must be integers');

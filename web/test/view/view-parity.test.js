@@ -16,7 +16,7 @@ import {SandboxView} from '../../src/engine/render/sandbox-view.js';
 import {nearest as legacyNearest} from '../../src/engine/space/sandbox.js';
 
 // Parity gate for the view classes on the 1 cm Planck and full-resolution
-// 8 m chunks. Drawn boxes must be exactly the stored World Mixels and match
+// 4 m chunks. Drawn boxes must be exactly the stored World Mixels and match
 // the terrain height field; far patches keep the working view structure; the
 // water view builds the outside of the water Mixels stored in the shared
 // World; the inspector reports the same hits as a sampled reference walk over

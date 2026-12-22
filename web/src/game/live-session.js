@@ -1,7 +1,7 @@
 /**
  * LiveSession — headless state for the passive live sandbox.
  *
- * Owns the one shared World, the 3 x 3 court streamer of full-resolution 8 m
+ * Owns the one shared World, the 3 x 3 court streamer of full-resolution 4 m
  * terrain chunks around the player, the passive water volume and wet-chunk
  * publisher, and the Player. The live shell (game/passive-sandbox.js) attaches
  * the new view classes to the same World. No view or DOM code lives here, so

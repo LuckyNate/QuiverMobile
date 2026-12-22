@@ -8,7 +8,7 @@
  * Mixel is one box and its neighbouring Mixels hide the faces between them by
  * depth, not by cutting geometry.
  *
- * Full-resolution 800-Planck terrain chunks are batched one InstancedMesh per
+ * Full-resolution 400-Planck terrain chunks are batched one InstancedMesh per
  * chunk (`chunk.key`, a chunkId), positioned at the nearest periodic copy of
  * the chunk for the current camera position. `install`, `remove` and `apply`
  * follow the TerrainStreamer changes; the legacy tile shape
@@ -16,7 +16,7 @@
  *
  * The far transition is dithered: each batch carries a per-instance `aFade`
  * attribute (0..1) that the shader compares against screen-space interleaved
- * gradient noise. Distant chunks fade out between 8 m and 12 m from the camera
+ * gradient noise. Distant chunks fade out between 6 m and 10 m from the camera
  * into the smooth heightfield that OverlayView draws behind them.
  * `apply(changes, {dither: true})` fades new chunks in from 0 while removed
  * chunks fade out to 0, and `step(dt)` advances those fades; a chunk is
@@ -25,17 +25,17 @@
  * world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
- * from OverlayView; grid lines mark the 8 m chunk boundaries (`chunk.edge`
+ * from OverlayView; grid lines mark the 4 m chunk boundaries (`chunk.edge`
  * Plancks) and the orange mark shows the periodic world seam.
  */
 import * as T from 'three';
 import {PERIOD, PER_METER, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js';
 
 const SIZE = PERIOD / PER_METER;
-// Chunks dither out toward the edge of the 3 x 3 court (one 8 m chunk away)
-// into the smooth heightfield that OverlayView draws behind them.
-const FADE_START = CHUNK / PER_METER;
-const FADE_END = FADE_START + 4;
+// Chunks dither out toward the edge of the 3 x 3 court (1.5 chunks to the
+// edge, 2.5 chunks full fade) into the smooth heightfield behind them.
+const FADE_START = CHUNK * 1.5 / PER_METER;
+const FADE_END = CHUNK * 2.5 / PER_METER;
 
 /** Seconds to dither-fade a replacement chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;

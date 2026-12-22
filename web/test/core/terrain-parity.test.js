@@ -10,10 +10,10 @@ import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 // Parity gate against the shipped 10 cm sandbox. The Planck is now 1 cm, so
 // the new field samples the same world at 10x the legacy Planck coordinates:
 // the legacy elevation in metres times 100 must equal the new field height in
-// Plancks. Full-resolution 8 m terrain chunks (800 PL, 1 cm columns) are
+// Plancks. Full-resolution 4 m terrain chunks (400 PL, 1 cm columns) are
 // checked against that field for exact height, greedy Mixel coverage, full
 // support down to -LIMIT and the shared earth material. The court is 3 x 3
-// chunks = 9 chunks / 24 m square.
+// chunks = 9 chunks / 12 m square.
 
 const SCALE = PER_METER / LEGACY_PER_METER;
 
@@ -33,11 +33,11 @@ test('ElevationField matches the legacy elevation over the same world points', (
   assert.ok(samples > 300);
 });
 
-test('the court is 9 full-resolution 8 m chunks around the player chunk', () => {
-  assert.equal(CHUNK, 800);
+test('the court is 9 full-resolution 4 m chunks around the player chunk', () => {
+  assert.equal(CHUNK, 400);
   assert.equal(COURT, 3);
   assert.equal(CELLS, CHUNK);
-  for (const [px, pz] of [[102100, 102100], [0, 0], [PERIOD - 1, 3], [800, 799]]) {
+  for (const [px, pz] of [[102100, 102100], [0, 0], [PERIOD - 1, 3], [400, 399]]) {
     const cells = chunkCells(px, pz);
     assert.equal(cells.length, 9, '3 x 3 chunks');
     assert.equal(new Set(cells.map(c => c.id)).size, 9, 'unique chunk ids');
@@ -47,7 +47,7 @@ test('the court is 9 full-resolution 8 m chunks around the player chunk', () => 
       wanted.add(wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE));
     assert.deepEqual(new Set(cells.map(c => c.id)), wanted);
     for (const c of cells) {
-      assert.equal(c.edge, 800);
+      assert.equal(c.edge, 400);
       assert.equal(c.x, c.cx * CHUNK);
       assert.equal(c.z, c.cz * CHUNK);
       assert.ok(c.distance >= 0 && c.distance <= CHUNK);
@@ -61,7 +61,7 @@ test('the court is 9 full-resolution 8 m chunks around the player chunk', () => 
   assert.throws(() => chunkCells(NaN, 0), TypeError);
 });
 
-test('full-resolution 8 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {
+test('full-resolution 4 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {
   const field = new ElevationField();
   const world = new World();
   const earth = world.materials.get('earth');
@@ -79,9 +79,9 @@ test('full-resolution 8 m chunks match the field and greedy Mixels cover every s
   assert.equal(chunk.layers[0].full, true);
   assert.equal(chunk.layers[0].mixels[0].volume, CHUNK ** 3);
 
-  // Exact full-resolution heights at sampled columns (stride coprime to 800).
+  // Exact full-resolution heights at sampled columns (stride coprime to 400).
   let sampled = 0;
-  for (let lz = 0; lz < CHUNK; lz += 97) for (let lx = 0; lx < CHUNK; lx += 89) {
+  for (let lz = 0; lz < CHUNK; lz += 37) for (let lx = 0; lx < CHUNK; lx += 41) {
     const col = lx + CHUNK * lz;
     assert.equal(chunk.heights[col], field.height(lx, lz), `height at ${lx},${lz}`);
     sampled++;
@@ -106,7 +106,7 @@ test('full-resolution 8 m chunks match the field and greedy Mixels cover every s
   world.installTerrain(chunk);
   assert.equal(world.terrainChunkCount, 1);
   assert.equal(world.mixels.size, chunk.mixels.length);
-  for (let lz = 0; lz < CHUNK; lz += 97) for (let lx = 0; lx < CHUNK; lx += 89) {
+  for (let lz = 0; lz < CHUNK; lz += 37) for (let lx = 0; lx < CHUNK; lx += 41) {
     const col = lx + CHUNK * lz, h = chunk.heights[col];
     assert.equal(world.occupiedAt(lx, h - 1, lz), true);
     assert.equal(world.materialAt(lx, h - 1, lz), earth, 'top solid Planck is earth');
@@ -125,7 +125,7 @@ test('full-resolution 8 m chunks match the field and greedy Mixels cover every s
   assert.equal(world.occupiedAt(10, 900, 10), false);
 });
 
-test('two adjacent 8 m chunks meet with no gap and no overlap in the shared World', () => {
+test('two adjacent 4 m chunks meet with no gap and no overlap in the shared World', () => {
   const field = new ElevationField();
   const world = new World();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});
@@ -149,7 +149,7 @@ test('two adjacent 8 m chunks meet with no gap and no overlap in the shared Worl
     assert.equal(world.occupiedAt(b.x, y, b.z), y < b.heights[0]);
   }
   // Rays from above report the same surface Planck as the column height.
-  for (const [x, z, c] of [[a.x + 37, a.z + 41, a], [b.x + 613, b.z + 529, b]]) {
+  for (const [x, z, c] of [[a.x + 37, a.z + 41, a], [b.x + 313, b.z + 329, b]]) {
     const h = c.heights[(x - c.x) + CHUNK * (z - c.z)];
     const hit = world.raycast({x: x + 0.5, y: h + 900.5, z: z + 0.5}, {x: 0, y: -1, z: 0}, {reach: 2000});
     assert.ok(hit, 'ray hits terrain');

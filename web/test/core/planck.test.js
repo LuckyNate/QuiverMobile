@@ -5,19 +5,19 @@ import {
   terrainChunkCoord, chunkId, PER_METER, ROOT, CHUNK, CHUNK_SIDE, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 1 cm Plancks, 800 PL chunks and 1024 m period', () => {
+test('sandbox addressing constants match 1 cm Plancks, 400 PL chunks and 1024 m period', () => {
   assert.equal(PER_METER, 100);
   assert.equal(ROOT, 64, 'fixed octree root cube edge in Plancks');
   assert.equal(ROOT, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
   assert.equal(DEPTH, 6);
-  assert.equal(CHUNK, 800, 'streamed terrain chunk edge is 800 Plancks = 8 m');
-  assert.equal(CHUNK_SIDE, 128, '128 chunks of 8 m across the 1024 m period');
+  assert.equal(CHUNK, 400, 'streamed terrain chunk edge is 400 Plancks = 4 m');
+  assert.equal(CHUNK_SIDE, 256, '256 chunks of 4 m across the 1024 m period');
   assert.equal(SIDE, 1600, '1600 octree roots across 1024 m');
   assert.equal(PERIOD, 102400);
   assert.equal(LIMIT, 6400, '64 m vertical half-extent in Plancks');
   assert.equal(WIDTH, 128);
   assert.equal(PERIOD / PER_METER, 1024);
-  assert.equal(CHUNK / PER_METER, 8, 'a terrain chunk is 8 m wide');
+  assert.equal(CHUNK / PER_METER, 4, 'a terrain chunk is 4 m wide');
   assert.equal(ROOT / PER_METER, 0.64, 'an octree root is 64 cm wide');
   assert.equal(SIDE * ROOT / PER_METER, 1024);
   assert.equal(CHUNK_SIDE * CHUNK, PERIOD);
