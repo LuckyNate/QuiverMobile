@@ -70,8 +70,11 @@ vec3 atomColour(int m, vec3 n, vec3 wp) {
   vec3 cell = floor(wp / ATOM + 0.001);
   float tint = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
   c *= 0.93 + 0.14 * tint;
-  float light = 0.42 + 0.62 * max(dot(n, normalize(vec3(-0.45, 0.82, 0.36))), 0.0);
-  if (abs(n.y) < 0.5) light *= 0.82;
+  vec3 sun = normalize(vec3(-0.45, 0.82, 0.36));
+  // The base terrain is a smooth field cut into 2 cm atoms, so its one-atom
+  // steps must not read as dark lines. Light side faces like top faces; the
+  // per-atom tint and the material colour carry the look.
+  float light = 0.42 + 0.62 * (abs(n.y) < 0.5 ? sun.y : max(dot(n, sun), 0.0));
   return c * light;
 }
 
@@ -248,6 +251,10 @@ export class AtomRenderer {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
     gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R8UI, RING_X, RING_Y, RING_Z);
+    // X slices are one texel wide (one byte per row). The default 4-byte row
+    // alignment makes texSubImage3D reject them with INVALID_OPERATION, so
+    // those slices would keep stale atoms after the ring shifts.
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
     this.sliceX = new Uint8Array(RING_Y * RING_Z);
     this.sliceZ = new Uint8Array(RING_X * RING_Y);
