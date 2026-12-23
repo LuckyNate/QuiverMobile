@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {TerrainChunkBuilder, chunkCells, COURT, CELLS} from '../../src/engine/core/terrain-chunk.js';
+import {TerrainChunkBuilder, chunkCells, courtShift, COURT, CELLS} from '../../src/engine/core/terrain-chunk.js';
 import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, wrap} from '../../src/engine/core/planck.js';
 import {EARTH as LEGACY_EARTH, PER_METER as LEGACY_PER_METER} from '../../src/engine/space/mixel.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
@@ -58,6 +58,28 @@ test('the court is 9 full-resolution 4 m chunks around the player chunk', () => 
     for (let i = 1; i < cells.length; i++) assert.ok(cells[i].distance >= cells[i - 1].distance);
   }
   assert.throws(() => chunkCells(NaN, 0), TypeError);
+
+  // A look direction shifts the court one row out front and drops the row behind.
+  assert.deepEqual(courtShift(0), {dx: 0, dz: -1});
+  assert.deepEqual(courtShift(Math.PI / 2), {dx: -1, dz: 0});
+  assert.deepEqual(courtShift(-3 * Math.PI / 4), {dx: 1, dz: 0}, 'diagonal look picks X');
+  // Hysteresis keeps the court on its axis until the look passes the diagonal by a margin.
+  assert.deepEqual(courtShift(-2.45, {dx: 1, dz: 0}), {dx: 1, dz: 0});
+  assert.deepEqual(courtShift(-2.6, {dx: 1, dz: 0}), {dx: 0, dz: 1});
+  assert.deepEqual(courtShift(null, {dx: 1, dz: 0}), {dx: 0, dz: 0});
+  assert.throws(() => courtShift(NaN), TypeError);
+
+  const px = 51000, pz = 51000;
+  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
+  const id = (dx, dz) => wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE);
+  const shifted = chunkCells(px, pz, {dx: 1, dz: 0});
+  assert.equal(shifted.length, 9);
+  assert.equal(new Set(shifted.map(c => c.id)).size, 9);
+  const shiftedIds = new Set(shifted.map(c => c.id));
+  assert.equal(shiftedIds.has(id(0, 0)), true, 'player chunk stays loaded');
+  assert.equal(shiftedIds.has(id(2, 0)), true, 'extra row out front is loaded');
+  assert.equal(shiftedIds.has(id(-1, 0)), false, 'no row behind the player is loaded');
+  assert.throws(() => chunkCells(0, 0, {dx: .5, dz: 0}), TypeError);
 });
 
 test('full-resolution 4 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {

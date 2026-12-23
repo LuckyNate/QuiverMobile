@@ -32,6 +32,8 @@ export const RADIUS = .25;
 export const SIZE = PERIOD / PER_METER;
 /** Ceiling height in metres. */
 export const CEILING = LIMIT / PER_METER;
+/** Home look yaw in radians (facing the seam corner). */
+export const HOME_YAW = -3 * Math.PI / 4;
 
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
 
@@ -59,7 +61,7 @@ export class Player {
   /** Return to the home corner and walk stance, like the working sandbox. */
   home() {
     this.x = this.z = SIZE - 3;
-    this.yaw = -3 * Math.PI / 4;
+    this.yaw = HOME_YAW;
     this.pitch = -.24;
     this.grounded = true;
     this.flying = false;

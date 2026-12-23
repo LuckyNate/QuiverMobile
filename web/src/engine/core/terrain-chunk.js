@@ -9,9 +9,11 @@
  * streaming and draw unit.
  *
  * `chunkCells(px, pz)` returns the 3 x 3 court of 4 m chunks around the chunk
- * that holds the player, nearest first. That is 9 chunks / 12 m square. The
- * view draws those chunks at full detail; beyond the court it dithers to the
- * smooth heightfield (OverlayView).
+ * that holds the player, nearest first. That is 9 chunks / 12 m square. With
+ * a court shift (`courtShift`, one chunk along the look direction) the court
+ * is centred one chunk out front, so it holds an extra row ahead and no row
+ * behind. The view draws those chunks at full detail; beyond the court it
+ * dithers to the smooth heightfield (OverlayView).
  *
  * No mesh, face list or triangle is built here: terrain is full Mixels.
  */
@@ -25,6 +27,31 @@ export const COURT = 3;
 /** Columns along one chunk edge (80 full-resolution 5 cm columns). */
 export const CELLS = CHUNK;
 
+/** Forward margin in look axis score that keeps the court on one axis near a diagonal. */
+const SHIFT_MARGIN = .2;
+
+/**
+ * Chunk shift of the 3 x 3 court for a camera yaw in radians: one chunk out
+ * front along the dominant look axis and no row behind. `previous` is the
+ * last shift; it keeps the court on the same axis until the look passes the
+ * diagonal by a small margin, so small turns do not rebuild the court.
+ * @param {number|null} yaw camera yaw in radians, or null for no shift
+ * @param {{dx:number,dz:number}|null} [previous=null] last shift
+ * @returns {{dx:number,dz:number}}
+ */
+export function courtShift(yaw, previous = null) {
+  if (yaw == null) return {dx: 0, dz: 0};
+  if (!Number.isFinite(yaw)) throw new TypeError('courtShift yaw must be a finite number');
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const ax = Math.abs(fx), az = Math.abs(fz);
+  const px = previous?.dx ?? 0, pz = previous?.dz ?? 0;
+  if (px && az > ax + SHIFT_MARGIN) return {dx: 0, dz: fz >= 0 ? 1 : -1};
+  if (pz && ax > az + SHIFT_MARGIN) return {dx: fx >= 0 ? 1 : -1, dz: 0};
+  if (px) return {dx: fx >= 0 ? 1 : -1, dz: 0};
+  if (pz) return {dx: 0, dz: fz >= 0 ? 1 : -1};
+  return ax >= az ? {dx: fx >= 0 ? 1 : -1, dz: 0} : {dx: 0, dz: fz >= 0 ? 1 : -1};
+}
+
 /** Shortest signed periodic distance from a point to one chunk interval. */
 function intervalDistance(p, a, b) {
   const m = Math.round(((a + b) / 2 - p) / PERIOD);
@@ -33,15 +60,22 @@ function intervalDistance(p, a, b) {
 }
 
 /**
- * The 3 x 3 court of 4 m terrain chunks around a horizontal Planck position.
+ * The 3 x 3 court of 4 m terrain chunks around a horizontal Planck position,
+ * centred on the chunk shifted by `shift` (one row out front when courtShift
+ * gives a look direction). Distance is measured from the position, so the
+ * player's own chunk is first.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
+ * @param {{dx:number,dz:number}|null} [shift=null] court shift in chunks
  * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
  */
-export function chunkCells(px, pz) {
+export function chunkCells(px, pz, shift = null) {
   if (!Number.isFinite(px) || !Number.isFinite(pz))
     throw new TypeError('chunkCells position must be finite numbers');
-  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
+  const sx = shift?.dx ?? 0, sz = shift?.dz ?? 0;
+  if (!Number.isInteger(sx) || !Number.isInteger(sz))
+    throw new TypeError('chunkCells shift must be integer chunks');
+  const qx = Math.floor(px / CHUNK) + sx, qz = Math.floor(pz / CHUNK) + sz;
   const half = (COURT - 1) >> 1;
   const out = [];
   for (let dz = -half; dz <= half; dz++) for (let dx = -half; dx <= half; dx++) {
@@ -57,18 +91,23 @@ export function chunkCells(px, pz) {
 
 /**
  * The ring of 4 m terrain chunks around the 3 x 3 court: the outer border of
- * the 5 x 5 block around the player's chunk, nearest first. The streamer
- * builds this ring ahead of time so a chunk is ready before the court shifts.
+ * the 5 x 5 block around the court's centre chunk (the player's chunk shifted
+ * by `shift`), nearest first. The streamer builds this ring ahead of time so
+ * a chunk is ready before the court shifts.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
  * @param {number} [biasX=px] horizontal Planck point to sort the ring around
  * @param {number} [biasZ=pz] horizontal Planck point to sort the ring around
+ * @param {{dx:number,dz:number}|null} [shift=null] court shift in chunks
  * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
  */
-export function ringCells(px, pz, biasX = px, biasZ = pz) {
+export function ringCells(px, pz, biasX = px, biasZ = pz, shift = null) {
   if (!Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(biasX) || !Number.isFinite(biasZ))
     throw new TypeError('ringCells position must be finite numbers');
-  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
+  const sx = shift?.dx ?? 0, sz = shift?.dz ?? 0;
+  if (!Number.isInteger(sx) || !Number.isInteger(sz))
+    throw new TypeError('ringCells shift must be integer chunks');
+  const qx = Math.floor(px / CHUNK) + sx, qz = Math.floor(pz / CHUNK) + sz;
   const half = (COURT - 1) >> 1, reach = half + 1;
   const out = [];
   for (let dz = -reach; dz <= reach; dz++) for (let dx = -reach; dx <= reach; dx++) {

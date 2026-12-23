@@ -3,7 +3,10 @@
  * chunks loaded in the one shared World, and prefetches the ring around it.
  *
  * Each update asks `chunkCells` for the 9 wanted chunks around the chunk that
- * holds the player. A wanted chunk that already sits in the prefetch cache is
+ * holds the player, shifted one chunk out front in the look direction
+ * (`courtShift`) so the court holds an extra row ahead and no row behind;
+ * without a yaw the court stays centred on the player's chunk. A wanted chunk
+ * that already sits in the prefetch cache is
  * installed at once; a missing wanted chunk is built nearest-first through
  * `TerrainChunkBuilder` first and installed into the shared World when the
  * build is complete. Until then the area stays obscured by the dither and the
@@ -21,7 +24,7 @@
  */
 import {wrap, PERIOD, CHUNK, chunkId} from './planck.js';
 import {ElevationField} from './elevation-field.js';
-import {TerrainChunkBuilder, chunkCells, ringCells} from './terrain-chunk.js';
+import {TerrainChunkBuilder, chunkCells, ringCells, courtShift} from './terrain-chunk.js';
 
 export class TerrainStreamer {
   /**
@@ -51,6 +54,8 @@ export class TerrainStreamer {
     this.wanted = new Set();
     /** Canonical chunk ids of the prefetch ring around the last position. */
     this.ring = new Set();
+    /** Court shift in chunks: one row out front in the look direction. */
+    this.shift = {dx: 0, dz: 0};
     /** Missing wanted chunks, nearest first. */
     this.pending = [];
     /** Adds and removes of the last update: {type, id, chunk}. */
@@ -72,15 +77,22 @@ export class TerrainStreamer {
   /**
    * Stream the 3 x 3 chunk court around horizontal position (x, z) in Plancks
    * and prefetch its ring with any budget the court leaves.
+   * @param {number} x horizontal Planck position
+   * @param {number} z horizontal Planck position
+   * @param {number|null} [yaw=null] camera yaw in radians; the court shifts
+   *   one row out front in the look direction, null keeps it centred
    * @returns {boolean} true when the loaded chunk set changed
    */
-  update(x, z) {
+  update(x, z, yaw = null) {
     if (!Number.isFinite(x) || !Number.isFinite(z))
       throw new TypeError('TerrainStreamer position must be finite numbers');
+    if (yaw != null && !Number.isFinite(yaw))
+      throw new TypeError('TerrainStreamer yaw must be a finite number');
     this.position = {x, z};
     this.changes = [];
+    this.shift = courtShift(yaw, this.shift);
 
-    const leaves = chunkCells(x, z);
+    const leaves = chunkCells(x, z, this.shift);
     const wanted = new Set();
     const pending = [];
     for (const leaf of leaves) {
@@ -137,7 +149,7 @@ export class TerrainStreamer {
       if (len > 0) { biasX += dx / len * 200; biasZ += dz / len * 200; }
     }
     this.last = {x, z};
-    const ring = ringCells(x, z, biasX, biasZ);
+    const ring = ringCells(x, z, biasX, biasZ, this.shift);
     this.ring = new Set(ring.map(cell => cell.id));
     for (const id of [...this.cache.keys()]) if (!this.ring.has(id)) this.cache.delete(id);
     for (const job of ring) {
@@ -164,5 +176,6 @@ export class TerrainStreamer {
     this.ring.clear();
     this.pending = [];
     this.last = null;
+    this.shift = {dx: 0, dz: 0};
   }
 }

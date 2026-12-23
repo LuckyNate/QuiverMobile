@@ -31,6 +31,7 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   assert.ok(homeChunk, 'chunk under home is loaded');
   assert.equal(homeChunk.edge, CHUNK, 'chunks are 80 Plancks = 4 m');
   assert.equal(session.streamer.chunks.size, 9, '3 x 3 court is loaded');
+  assert.deepEqual(session.streamer.shift, {dx: 1, dz: 0}, 'home court shifts one row out front');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
   assert.equal(session.publisher.published.size, session.streamer.chunks.size);
   assert.ok(session.publisher.published.size === 9);
@@ -50,6 +51,37 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
 
   assert.throws(() => new LiveSession({settings: {}}), TypeError);
   assert.throws(() => new LiveSession({budget: 0}), RangeError);
+});
+
+test('LiveSession shifts the court one row out front in the look direction', () => {
+  const session = new LiveSession({budget: 4});
+  const x = 100, z = 100;
+  const px = x * PER_METER, pz = z * PER_METER;
+  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
+  const id = (dx, dz) => wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE);
+  // Looking -X: the court holds an extra row to -X and no row to +X.
+  for (let n = 0; n < 40 && (n === 0 || session.streamer.pendingCount); n++)
+    session.update(x, z, Math.PI / 2);
+  assert.deepEqual(session.streamer.shift, {dx: -1, dz: 0});
+  assert.equal(session.streamer.chunks.size, 9);
+  assert.equal(session.streamer.chunks.has(id(0, 0)), true, 'player chunk is loaded');
+  assert.equal(session.streamer.chunks.has(id(-2, 0)), true, 'extra row out front is loaded');
+  assert.equal(session.streamer.chunks.has(id(1, 0)), false, 'no row behind the player is loaded');
+  session.takeChanges();
+  // Turn to face +X: the court flips to the other side.
+  for (let n = 0; n < 40 && (n === 0 || session.streamer.pendingCount); n++)
+    session.update(x, z, -Math.PI / 2);
+  assert.deepEqual(session.streamer.shift, {dx: 1, dz: 0});
+  assert.equal(session.streamer.chunks.size, 9);
+  assert.equal(session.streamer.chunks.has(id(2, 0)), true, 'extra row out front is loaded');
+  assert.equal(session.streamer.chunks.has(id(-1, 0)), false, 'no row behind the player is loaded');
+  // Without a yaw the court stays centred on the player chunk.
+  const centred = new LiveSession({budget: 4});
+  for (let n = 0; n < 40 && (n === 0 || centred.streamer.pendingCount); n++)
+    centred.update(x, z);
+  assert.deepEqual(centred.streamer.shift, {dx: 0, dz: 0});
+  assert.equal(centred.streamer.chunks.size, 9);
+  assert.equal(centred.streamer.chunks.has(id(-1, 0)), true, 'centred court keeps the behind row');
 });
 
 test('LiveSession streams, publishes and retires passive ocean matching the legacy baseline on low ground', () => {

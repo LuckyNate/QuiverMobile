@@ -101,12 +101,12 @@ export function startPassiveSandbox(app) {
       acc = Math.min(acc - STEP, STEP);
       const seam = player.advance(STEP, controls.input());
       if (seam.length) message('Wrapped ' + seam.join(' + '), 1300);
-      session.update(player.x, player.z);
+      session.update(player.x, player.z, player.yaw);
       session.stepWater(STEP, player.waterBody);
       sync(session.takeChanges());
       terrain.step(STEP);
       rig.pose(player, player.yaw, player.pitch);
-      terrain.pose(player, rig.camera);
+      terrain.pose(player, rig.camera, session.streamer.shift);
       water.tick(now);
       rig.render();
       frames++;

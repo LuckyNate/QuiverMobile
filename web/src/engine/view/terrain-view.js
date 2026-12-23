@@ -19,7 +19,9 @@
  * gradient noise. All 9 squares of the 3 x 3 court draw solid terrain; only
  * the last 1.5 m at the court edge dithers, from solid at 4.5 m from the
  * court centre to gone at the court edge (6 m), into the smooth heightfield
- * that OverlayView draws behind it.
+ * that OverlayView draws behind it. The shell passes the streamer's court
+ * shift to `pose`: the court centre follows the shifted loaded square, which
+ * holds an extra row out front and no row behind.
  * `apply(changes, {dither: true})` fades every new chunk in from close to far
  * as soon as it is ready while removed chunks fade out to 0, and `step(dt)`
  * advances those fades; a chunk is disposed only after its fade reaches 0.
@@ -305,12 +307,13 @@ export class TerrainView {
    * Place each chunk batch at its nearest periodic copy around the camera.
    * When `camera` is given, batches outside its view are hidden: chunks
    * behind the player stay loaded in the World and are not drawn until the
-   * camera turns back to them.
+   * camera turns back to them. `shift` is the streamer's court shift in
+   * chunks; the court centre (and its edge dither) moves with it.
    */
-  pose(position, camera = null) {
-    // Court centre is the middle of the chunk that holds the player.
-    const qx = Math.floor(position.x * PER_METER / CHUNK);
-    const qz = Math.floor(position.z * PER_METER / CHUNK);
+  pose(position, camera = null, shift = null) {
+    // Court centre is the middle of the loaded court's centre chunk.
+    const qx = Math.floor(position.x * PER_METER / CHUNK) + (shift?.dx ?? 0);
+    const qz = Math.floor(position.z * PER_METER / CHUNK) + (shift?.dz ?? 0);
     this.court.value.set((qx + .5) * CHUNK / PER_METER, (qz + .5) * CHUNK / PER_METER);
     if (camera) {
       camera.updateMatrixWorld();
