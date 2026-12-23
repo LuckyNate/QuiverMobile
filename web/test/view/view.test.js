@@ -190,8 +190,13 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.ok(shader.vertexShader.includes('aGrid'));
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
   assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
+  assert.equal(terrain.material.transparent, true, 'the mist edge blends with the far heightfield');
+  assert.ok(shader.uniforms.look && shader.uniforms.time, 'mist look and clock uniforms');
   assert.ok(shader.fragmentShader.includes('cameraPosition'));
-  assert.ok(shader.fragmentShader.includes('order>=vFade'));
+  assert.ok(shader.fragmentShader.includes('mist('));
+  assert.ok(shader.fragmentShader.includes('diffuseColor.a=alpha'));
+  assert.ok(shader.fragmentShader.includes('vNear'));
+  assert.ok(shader.vertexShader.includes('vNear'));
 
   assert.throws(() => new TerrainView({}), TypeError);
   assert.throws(() => new TerrainView({scene, world: {}}), TypeError);

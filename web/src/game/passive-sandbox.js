@@ -108,6 +108,7 @@ export function startPassiveSandbox(app) {
       rig.pose(player, player.yaw, player.pitch);
       terrain.pose(player, rig.camera, session.streamer.shift);
       water.tick(now);
+      terrain.tick(now);
       rig.render();
       frames++;
       hud.expire(now);
