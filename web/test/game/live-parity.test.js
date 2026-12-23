@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LiveSession} from '../../src/game/live-session.js';
+import {chunkCells, CLEAR_RADIUS} from '../../src/engine/core/terrain-chunk.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, CHUNK_SIDE, wrap} from '../../src/engine/core/planck.js';
 import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
 // Parity gate for the live passive path on the 5 cm Planck and full-resolution
-// 5 m chunks. LiveSession streams the 3 x 3 court of 100 PL chunks around the
+// 5 m chunks. LiveSession streams the load circle of 100 PL chunks around the
 // player into the shared World, publishes passive water Mixels at full 5 cm
 // resolution, and grounds the Player on solid World columns. The ocean
 // baseline is compared with the working legacy elevation/water baseline.
@@ -30,11 +31,12 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   const homeChunk = session.streamer.chunkAt(homePx, homePx);
   assert.ok(homeChunk, 'chunk under home is loaded');
   assert.equal(homeChunk.edge, CHUNK, 'chunks are 100 Plancks = 5 m');
-  assert.equal(session.streamer.chunks.size, 9, '3 x 3 court is loaded');
-  assert.deepEqual(session.streamer.shift, {dx: 1, dz: 0}, 'home court shifts one row out front');
+  const homeCells = chunkCells(homePx, homePx);
+  assert.equal(session.streamer.chunks.size, homeCells.length, 'the load circle is loaded');
+  assert.ok(homeCells.length > 9, 'the load circle holds more chunks than the old 3 x 3 court');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
   assert.equal(session.publisher.published.size, session.streamer.chunks.size);
-  assert.ok(session.publisher.published.size === 9);
+  assert.equal(session.publisher.published.size, homeCells.length);
 
   const player = session.player;
   assert.equal(player.grounded, true);
@@ -46,42 +48,41 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   assert.equal(session.world.mixelCount,
     [...session.streamer.chunks.values()].reduce((n, chunk) => n + chunk.mixels.length, 0) +
     session.publisher.mixelCount, 'World holds every terrain and water Mixel');
-  assert.equal(session.world.terrainChunkCount, 9);
+  assert.equal(session.world.terrainChunkCount, homeCells.length);
   assert.ok(session.world.terrainHeight(homePx, homePx) === homeChunk.heights[(homePx - homeChunk.x) + CHUNK * (homePx - homeChunk.z)]);
 
   assert.throws(() => new LiveSession({settings: {}}), TypeError);
   assert.throws(() => new LiveSession({budget: 0}), RangeError);
 });
 
-test('LiveSession shifts the court one row out front in the look direction', () => {
+test('LiveSession loads a circle of chunks around the player with a clear inner circle', () => {
   const session = new LiveSession({budget: 4});
-  const x = 100, z = 100;
+  const x = 102.5, z = 102.5;
   const px = x * PER_METER, pz = z * PER_METER;
+  for (let n = 0; n < 60 && (n === 0 || session.streamer.pendingCount); n++)
+    session.update(x, z);
+  const cells = chunkCells(px, pz);
+  assert.equal(session.streamer.chunks.size, cells.length, 'every chunk that touches the load circle is loaded');
+  assert.deepEqual(new Set(session.streamer.chunks.keys()), new Set(cells.map(c => c.id)), 'loaded chunks match the load circle');
   const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
   const id = (dx, dz) => wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE);
-  // Looking -X: the court holds an extra row to -X and no row to +X.
-  for (let n = 0; n < 40 && (n === 0 || session.streamer.pendingCount); n++)
-    session.update(x, z, Math.PI / 2);
-  assert.deepEqual(session.streamer.shift, {dx: -1, dz: 0});
-  assert.equal(session.streamer.chunks.size, 9);
   assert.equal(session.streamer.chunks.has(id(0, 0)), true, 'player chunk is loaded');
-  assert.equal(session.streamer.chunks.has(id(-2, 0)), true, 'extra row out front is loaded');
-  assert.equal(session.streamer.chunks.has(id(1, 0)), false, 'no row behind the player is loaded');
+  assert.equal(session.streamer.chunks.has(id(2, 2)), true, 'diagonal chunk inside the circle is loaded');
+  assert.equal(session.streamer.chunks.has(id(3, 3)), false, 'chunk beyond the load circle stays out');
+  assert.equal(session.streamer.chunks.has(id(3, 0)), false, 'chunk past the load circle along an axis stays out');
+  // The circle is centred on the player: a chunk and its opposite load together.
+  for (const [dx, dz] of [[2, 0], [0, 2], [2, 2], [2, 1], [1, 2], [-2, 1]])
+    assert.equal(session.streamer.chunks.has(id(dx, dz)), session.streamer.chunks.has(id(-dx, -dz)),
+      `circle is symmetric at ${dx},${dz}`);
+  // Every point of the clear circle sits in a loaded chunk.
+  for (let a = 0; a < 16; a++) {
+    const r = CLEAR_RADIUS * PER_METER;
+    const sx = px + Math.round(Math.cos(a * Math.PI / 8) * r);
+    const sz = pz + Math.round(Math.sin(a * Math.PI / 8) * r);
+    assert.ok(session.streamer.chunkAt(sx, sz), `clear circle point ${a} is loaded`);
+  }
   session.takeChanges();
-  // Turn to face +X: the court flips to the other side.
-  for (let n = 0; n < 40 && (n === 0 || session.streamer.pendingCount); n++)
-    session.update(x, z, -Math.PI / 2);
-  assert.deepEqual(session.streamer.shift, {dx: 1, dz: 0});
-  assert.equal(session.streamer.chunks.size, 9);
-  assert.equal(session.streamer.chunks.has(id(2, 0)), true, 'extra row out front is loaded');
-  assert.equal(session.streamer.chunks.has(id(-1, 0)), false, 'no row behind the player is loaded');
-  // Without a yaw the court stays centred on the player chunk.
-  const centred = new LiveSession({budget: 4});
-  for (let n = 0; n < 40 && (n === 0 || centred.streamer.pendingCount); n++)
-    centred.update(x, z);
-  assert.deepEqual(centred.streamer.shift, {dx: 0, dz: 0});
-  assert.equal(centred.streamer.chunks.size, 9);
-  assert.equal(centred.streamer.chunks.has(id(-1, 0)), true, 'centred court keeps the behind row');
+  assert.equal(session.update(x, z).length, 0, 'standing still does not rebuild the circle');
 });
 
 test('LiveSession streams, publishes and retires passive ocean matching the legacy baseline on low ground', () => {
@@ -92,7 +93,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   const chunk = session.streamer.chunkAt(lowPx, lowPz);
   assert.ok(chunk);
   assert.equal(chunk.edge, CHUNK);
-  assert.equal(session.streamer.chunks.size, 9);
+  assert.equal(session.streamer.chunks.size, chunkCells(lowPx, lowPz).length);
   const record = session.publisher.published.get(chunk.key);
   assert.ok(record, 'the 5 m chunk publishes its water');
   assert.ok(record.mixels.length > 0, 'deep ocean publishes water Mixels');
@@ -134,13 +135,13 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
     session.player.floor(lowCenter.x, lowCenter.z) >= session.player.column(lowPx, lowPz) / PER_METER - 1e-9,
     'player stands on the ocean bed, not the water');
 
-  // Every water Mixel in every court chunk is a full-resolution 5 cm prism
+  // Every water Mixel in every loaded chunk is a full-resolution 5 cm prism
   // of water, disjoint from the terrain Mixels.
   const terrainKeys = new Set();
   for (const loaded of session.streamer.chunks.values())
     for (const m of loaded.mixels) terrainKeys.add(`${m.x},${m.y},${m.z},${m.w},${m.h},${m.l}`);
   for (const rec of session.publisher.published.values()) {
-    assert.ok(rec.mixels.length > 0, 'every court chunk over ocean publishes water');
+    assert.ok(rec.mixels.length > 0, 'every loaded chunk over ocean publishes water');
     for (const m of rec.mixels) {
       assert.equal(m.occupant, water);
       assert.ok(Number.isInteger(m.x) && Number.isInteger(m.y) && Number.isInteger(m.z));
@@ -154,14 +155,15 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   for (let n = 0; n < 200 && (n === 0 || session.streamer.pendingCount); n++)
     session.update(high.x, high.z);
   const recentered = session.takeChanges();
+  const highWanted = chunkCells(Math.floor(high.x * PER_METER), Math.floor(high.z * PER_METER)).length;
   assert.ok(recentered.some(change => change.type === 'remove'), 'old chunks retired');
   assert.equal(session.streamer.chunkAt(lowPx, lowPz), null);
   assert.equal(session.publisher.published.has(chunk.key), false);
   assert.equal(session.world.materialAt(lowPx, -1, lowPz), null, 'retired water Mixels are gone');
   assert.equal(session.world.topOccupiedAt(lowPx, lowPz), null);
   assert.equal(session.world.topSolidAt(lowPx, lowPz), null);
-  assert.equal(session.world.terrainChunkCount, 9);
-  assert.equal(session.world.waterChunks.size, 9);
+  assert.equal(session.world.terrainChunkCount, highWanted);
+  assert.equal(session.world.waterChunks.size, highWanted);
   const terrainMixels = [...session.streamer.chunks.values()]
     .reduce((n, loaded) => n + loaded.mixels.length, 0);
   assert.equal(session.world.mixelCount, terrainMixels + session.publisher.mixelCount);

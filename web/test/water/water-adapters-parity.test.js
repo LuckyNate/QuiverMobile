@@ -173,9 +173,13 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.equal(batch.mesh.children.length, 0);
 });
 
-test('chunkCells returns the nine 5 m chunks of the court', () => {
+test('chunkCells returns the 5 m chunks that cover the clear circle', () => {
   const cells = chunkCells(LOW_PX, LOW_PZ);
-  assert.equal(cells.length, 9);
-  assert.equal(new Set(cells.map(c => c.id)).size, 9);
+  assert.ok(cells.length > 9, 'the load circle holds more chunks than the old 3 x 3 court');
+  assert.equal(new Set(cells.map(c => c.id)).size, cells.length);
   assert.ok(cells.every(c => c.edge === CHUNK));
+  const own = cells.find(c => c.cx === Math.floor(LOW_PX / CHUNK) && c.cz === Math.floor(LOW_PZ / CHUNK));
+  assert.ok(own);
+  assert.equal(cells[0], own, 'the chunk under the position comes first');
+  assert.equal(own.distance, 0);
 });

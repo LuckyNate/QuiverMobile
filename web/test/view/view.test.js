@@ -106,10 +106,7 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(batch.mesh.position.z, 0);
   terrain.pose(new T.Vector3(-1, 0, 0));
   assert.equal(batch.mesh.position.x, 0);
-  terrain.pose(new T.Vector3(2, 0, 2), null, {dx: 1, dz: 0});
-  assert.deepEqual(terrain.court.value.toArray(), [7.5, 2.5], 'court centre follows the one-chunk-front shift');
   terrain.pose(new T.Vector3(2, 0, 2));
-  assert.deepEqual(terrain.court.value.toArray(), [2.5, 2.5], 'court stays on the player chunk without a shift');
 
   const tile1 = {i: 1, k: 0, x: WIDTH, z: 0, mixels: [m2]};
   assert.equal(terrain.apply([{type: 'add', id: tileHash(1, 0), tile: tile1}]), true);
@@ -191,7 +188,9 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
   assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
   assert.equal(terrain.material.transparent, false, 'the mist stays opaque so the ground never goes see-through');
-  assert.ok(shader.uniforms.look && shader.uniforms.time, 'mist look and clock uniforms');
+  assert.ok(shader.uniforms.time, 'mist clock uniform');
+  assert.ok(shader.fragmentShader.includes('length(wp.xz-cameraPosition.xz)'), 'mist is a circle around the player');
+  assert.ok(shader.fragmentShader.includes('smoothstep(7.00,10.00,radius+wisp*1.2)'), 'clear circle inside the load circle');
   assert.ok(shader.uniforms.haze && shader.uniforms.hazeNear && shader.uniforms.hazeFar, 'mist haze uniforms');
   assert.ok(shader.fragmentShader.includes('cameraPosition'));
   assert.ok(shader.fragmentShader.includes('mist('));

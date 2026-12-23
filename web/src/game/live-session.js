@@ -1,10 +1,10 @@
 /**
  * LiveSession — headless state for the passive live sandbox.
  *
- * Owns the one shared World, the 3 x 3 court streamer of full-resolution 4 m
- * terrain chunks around the player (shifted one row out front in the look
- * direction, so an extra row loads ahead and no row loads behind), the passive
- * water volume and wet-chunk
+ * Owns the one shared World, the streamer of full-resolution 5 m terrain
+ * chunks in a load circle around the player (with a smaller clear circle in
+ * the view, so chunks load in the mist before the ground goes clear), the
+ * passive water volume and wet-chunk
  * publisher, and the Player. The live shell (game/passive-sandbox.js) attaches
  * the new view classes to the same World. No view or DOM code lives here, so
  * streaming and water publication can be tested without a browser.
@@ -15,7 +15,7 @@ import {World} from '../engine/core/world.js';
 import {ElevationField} from '../engine/core/elevation-field.js';
 import {TerrainStreamer} from '../engine/core/terrain-streamer.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, wrap} from '../engine/core/planck.js';
-import {Player, SIZE, HOME_YAW} from '../engine/play/player.js';
+import {Player, SIZE} from '../engine/play/player.js';
 import {WaterSettings} from '../engine/water/settings.js';
 import {WaterVolume} from '../engine/water/water-volume.js';
 import {WetChunkPublisher} from '../engine/water/wet-chunks.js';
@@ -83,14 +83,12 @@ export class LiveSession {
    * Plancks at full 5 cm resolution.
    * @param {number} x horizontal position in metres
    * @param {number} z horizontal position in metres
-   * @param {number|null} [yaw=null] camera yaw in radians; the court loads an
-   *   extra row out front and no row behind, null keeps it centred
    * @returns {Array<{type:'add'|'remove',id:number,chunk:object}>} this update's changes
    */
-  update(x, z, yaw = null) {
+  update(x, z) {
     const px = wrap(x * PER_METER, PERIOD);
     const pz = wrap(z * PER_METER, PERIOD);
-    this.streamer.update(px, pz, yaw);
+    this.streamer.update(px, pz);
     const changes = this.streamer.changes;
     for (const change of changes) {
       if (change.type === 'add') this.publisher.publish(change.chunk);
@@ -170,8 +168,8 @@ export class LiveSession {
   }
 
   /**
-   * Stream around the home corner until the 3 x 3 chunk court is loaded, then
-   * place the player on solid ground. The queued changes are left for
+   * Stream around the home corner until the load circle of chunks is loaded,
+   * then place the player on solid ground. The queued changes are left for
    * takeChanges().
    */
   home() {
@@ -180,7 +178,7 @@ export class LiveSession {
     let guard = 0;
     while ((!this.streamer.chunkAt(px, pz) || this.streamer.pendingCount > 0) && guard++ < 1024) {
       const version = this.streamer.version;
-      this.update(HOME, HOME, HOME_YAW);
+      this.update(HOME, HOME);
       if (this.streamer.pendingCount === 0 && this.streamer.version === version) break;
     }
     this.player.home();

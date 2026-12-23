@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
-import {TerrainChunkBuilder, chunkCells, courtShift, COURT, CELLS} from '../../src/engine/core/terrain-chunk.js';
+import {TerrainChunkBuilder, chunkCells, ringCells, CELLS, CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN} from '../../src/engine/core/terrain-chunk.js';
 import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, wrap} from '../../src/engine/core/planck.js';
 import {EARTH as LEGACY_EARTH, PER_METER as LEGACY_PER_METER, CHUNK as LEGACY_CHUNK} from '../../src/engine/space/mixel.js';
 import {elevation as legacyElevation, SIDE as LEGACY_SIDE} from '../../src/engine/space/sandbox.js';
@@ -12,7 +12,7 @@ import {elevation as legacyElevation, SIDE as LEGACY_SIDE} from '../../src/engin
 // one legacy Planck is 2 new Plancks. Full-resolution 5 m terrain chunks
 // (100 PL, 5 cm columns) are checked against that field for exact height,
 // greedy Mixel coverage, full support down to -LIMIT and the shared earth
-// material. The court is 3 x 3 chunks = 9 chunks / 15 m square.
+// material. The load circle is 10 m around the player, with a 7 m clear circle.
 
 const SCALE = PER_METER / LEGACY_PER_METER;
 
@@ -33,54 +33,57 @@ test('ElevationField matches the legacy elevation over the same world points', (
   assert.ok(samples > 300);
 });
 
-test('the court is 9 full-resolution 5 m chunks around the player chunk', () => {
+test('the load circle keeps a full-resolution 5 m chunk under every point of the clear circle', () => {
   assert.equal(CHUNK, 100);
-  assert.equal(COURT, 3);
   assert.equal(CELLS, CHUNK);
+  const reach = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
+  assert.ok(LOAD_RADIUS - LOAD_MARGIN > CLEAR_RADIUS, 'the clear circle stays inside the mist and the loaded terrain');
   for (const [px, pz] of [[51000, 51000], [0, 0], [PERIOD - 1, 3], [CHUNK, CHUNK - 1]]) {
     const cells = chunkCells(px, pz);
-    assert.equal(cells.length, 9, '3 x 3 chunks');
-    assert.equal(new Set(cells.map(c => c.id)).size, 9, 'unique chunk ids');
+    assert.equal(new Set(cells.map(c => c.id)).size, cells.length, 'unique chunk ids');
     const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
     const wanted = new Set();
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++)
-      wanted.add(wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE));
-    assert.deepEqual(new Set(cells.map(c => c.id)), wanted);
+    for (let dz = -5; dz <= 5; dz++) for (let dx = -5; dx <= 5; dx++) {
+      const ix = qx + dx, iz = qz + dz;
+      const x = ix * CHUNK, z = iz * CHUNK;
+      const ddx = Math.max(x - px, 0, px - (x + CHUNK));
+      const ddz = Math.max(z - pz, 0, pz - (z + CHUNK));
+      if (Math.hypot(ddx, ddz) <= reach)
+        wanted.add(wrap(ix, CHUNK_SIDE) + CHUNK_SIDE * wrap(iz, CHUNK_SIDE));
+    }
+    assert.deepEqual(new Set(cells.map(c => c.id)), wanted, 'every chunk that touches the load circle is wanted');
+    assert.ok(cells.length > 9, 'the circle holds more chunks than the old 3 x 3 court');
     for (const c of cells) {
       assert.equal(c.edge, CHUNK);
       assert.equal(c.x, c.cx * CHUNK);
       assert.equal(c.z, c.cz * CHUNK);
-      assert.ok(c.distance >= 0 && c.distance <= CHUNK);
+      assert.ok(c.distance >= 0 && c.distance <= reach);
     }
     // Nearest-first order; the player's own chunk is always at distance 0.
     const own = cells.find(c => c.cx === wrap(qx, CHUNK_SIDE) && c.cz === wrap(qz, CHUNK_SIDE));
     assert.ok(own);
     assert.equal(own.distance, 0);
     for (let i = 1; i < cells.length; i++) assert.ok(cells[i].distance >= cells[i - 1].distance);
+
+    // Every point of the clear circle sits inside a loaded chunk.
+    const loaded = new Set(cells.map(c => c.cx + CHUNK_SIDE * c.cz));
+    const clear = CLEAR_RADIUS * PER_METER;
+    for (let a = 0; a < 32; a++) for (const r of [0, clear * .5, clear]) {
+      const sx = px + Math.cos(a * Math.PI / 16) * r;
+      const sz = pz + Math.sin(a * Math.PI / 16) * r;
+      const cx = wrap(Math.floor(sx / CHUNK), CHUNK_SIDE), cz = wrap(Math.floor(sz / CHUNK), CHUNK_SIDE);
+      assert.ok(loaded.has(cx + CHUNK_SIDE * cz), `clear circle point ${a} is loaded`);
+    }
+
+    // The prefetch ring sits outside the load circle, nearest first.
+    const ring = ringCells(px, pz);
+    assert.ok(ring.length > 0, 'prefetch ring exists');
+    const loadedIds = new Set(cells.map(c => c.id));
+    assert.equal(ring.some(c => loadedIds.has(c.id)), false, 'ring does not overlap the load circle');
+    for (let i = 1; i < ring.length; i++) assert.ok(ring[i].distance >= ring[i - 1].distance);
   }
   assert.throws(() => chunkCells(NaN, 0), TypeError);
-
-  // A look direction shifts the court one row out front and drops the row behind.
-  assert.deepEqual(courtShift(0), {dx: 0, dz: -1});
-  assert.deepEqual(courtShift(Math.PI / 2), {dx: -1, dz: 0});
-  assert.deepEqual(courtShift(-3 * Math.PI / 4), {dx: 1, dz: 0}, 'diagonal look picks X');
-  // Hysteresis keeps the court on its axis until the look passes the diagonal by a margin.
-  assert.deepEqual(courtShift(-2.45, {dx: 1, dz: 0}), {dx: 1, dz: 0});
-  assert.deepEqual(courtShift(-2.6, {dx: 1, dz: 0}), {dx: 0, dz: 1});
-  assert.deepEqual(courtShift(null, {dx: 1, dz: 0}), {dx: 0, dz: 0});
-  assert.throws(() => courtShift(NaN), TypeError);
-
-  const px = 51000, pz = 51000;
-  const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
-  const id = (dx, dz) => wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE);
-  const shifted = chunkCells(px, pz, {dx: 1, dz: 0});
-  assert.equal(shifted.length, 9);
-  assert.equal(new Set(shifted.map(c => c.id)).size, 9);
-  const shiftedIds = new Set(shifted.map(c => c.id));
-  assert.equal(shiftedIds.has(id(0, 0)), true, 'player chunk stays loaded');
-  assert.equal(shiftedIds.has(id(2, 0)), true, 'extra row out front is loaded');
-  assert.equal(shiftedIds.has(id(-1, 0)), false, 'no row behind the player is loaded');
-  assert.throws(() => chunkCells(0, 0, {dx: .5, dz: 0}), TypeError);
+  assert.throws(() => ringCells(0, NaN), TypeError);
 });
 
 test('full-resolution 5 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {

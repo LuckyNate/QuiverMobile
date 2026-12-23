@@ -285,7 +285,7 @@ test('WaterVolume rounds wave offsets to whole wet Plancks and respects bed, sea
 // Deep ocean world point: the terrain bed is about 11 m below sea level.
 const lowCenter = {x: 838.4, z: 899.2};
 
-/** Stream a session around lowCenter until its LOD court is complete. */
+/** Stream a session around lowCenter until its load circle is complete. */
 function lowSession(wave, budget = 4) {
   const session = new LiveSession({budget, wave});
   for (let n = 0; n < 200 && (n === 0 || session.streamer.pendingCount); n++)

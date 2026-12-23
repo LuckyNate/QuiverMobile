@@ -1,30 +1,28 @@
 /**
- * TerrainStreamer — keeps the 3 x 3 court of full-resolution 4 m terrain
+ * TerrainStreamer — keeps the load circle of full-resolution 5 m terrain
  * chunks loaded in the one shared World, and prefetches the ring around it.
  *
- * Each update asks `chunkCells` for the 9 wanted chunks around the chunk that
- * holds the player, shifted one chunk out front in the look direction
- * (`courtShift`) so the court holds an extra row ahead and no row behind;
- * without a yaw the court stays centred on the player's chunk. A wanted chunk
- * that already sits in the prefetch cache is
- * installed at once; a missing wanted chunk is built nearest-first through
- * `TerrainChunkBuilder` first and installed into the shared World when the
- * build is complete. Until then the area stays obscured by the dither and the
- * heightfield. The view fades every add in from close to far as soon as the
- * chunk is fully built. Chunks that leave the court retire only after every wanted
- * chunk is loaded, so terrain under and ahead of the player streams in before
- * old chunks leave. Retired records stay in the cache while they are part of
- * the next ring.
+ * Each update asks `chunkCells` for the wanted chunks that touch the load
+ * circle around the player. A wanted chunk that already sits in the prefetch
+ * cache is installed at once; a missing wanted chunk is built nearest-first
+ * through `TerrainChunkBuilder` first and installed into the shared World when
+ * the build is complete. The view keeps the inner clear circle solid and mists
+ * across the band to the load circle, so a chunk that is still being built
+ * stays hidden in the mist. A chunk that is fully built fades in from close to
+ * far. Chunks that leave the load circle retire only after every wanted chunk
+ * is loaded, so terrain under and ahead of the player streams in before old
+ * chunks leave. Retired records stay in the cache while they are part of the
+ * next ring.
  *
- * Any build budget left after the court is loaded prefetches the 16 chunk
- * ring around the court (`ringCells`), nearest to the direction of travel
- * first, so the chunk in front of the player is ready before the court
- * shifts. `changes` lists every add and remove for the view shell, which
- * dithered-fades chunks in from close to far and out.
+ * Any build budget left after the load circle is loaded prefetches the ring
+ * just outside it (`ringCells`), nearest to the direction of travel first, so
+ * the next chunks are ready before the player walks near them. `changes` lists
+ * every add and remove for the view shell, which dithered-fades chunks in from
+ * close to far and out.
  */
 import {wrap, PERIOD, CHUNK, chunkId} from './planck.js';
 import {ElevationField} from './elevation-field.js';
-import {TerrainChunkBuilder, chunkCells, ringCells, courtShift} from './terrain-chunk.js';
+import {TerrainChunkBuilder, chunkCells, ringCells} from './terrain-chunk.js';
 
 export class TerrainStreamer {
   /**
@@ -46,16 +44,14 @@ export class TerrainStreamer {
     this.material = material;
     this.budget = budget;
     this.builder = new TerrainChunkBuilder({field, material});
-    /** Loaded court chunks keyed by chunkId. */
+    /** Loaded chunks in the load circle, keyed by chunkId. */
     this.chunks = new Map();
-    /** Built chunks of the prefetch ring around the court, keyed by chunkId. */
+    /** Built chunks of the prefetch ring around the load circle, keyed by chunkId. */
     this.cache = new Map();
     /** Canonical chunk ids wanted around the last position. */
     this.wanted = new Set();
     /** Canonical chunk ids of the prefetch ring around the last position. */
     this.ring = new Set();
-    /** Court shift in chunks: one row out front in the look direction. */
-    this.shift = {dx: 0, dz: 0};
     /** Missing wanted chunks, nearest first. */
     this.pending = [];
     /** Adds and removes of the last update: {type, id, chunk}. */
@@ -75,24 +71,19 @@ export class TerrainStreamer {
   }
 
   /**
-   * Stream the 3 x 3 chunk court around horizontal position (x, z) in Plancks
-   * and prefetch its ring with any budget the court leaves.
+   * Stream the load circle of chunks around horizontal position (x, z) in
+   * Plancks and prefetch its ring with any budget the load circle leaves.
    * @param {number} x horizontal Planck position
    * @param {number} z horizontal Planck position
-   * @param {number|null} [yaw=null] camera yaw in radians; the court shifts
-   *   one row out front in the look direction, null keeps it centred
    * @returns {boolean} true when the loaded chunk set changed
    */
-  update(x, z, yaw = null) {
+  update(x, z) {
     if (!Number.isFinite(x) || !Number.isFinite(z))
       throw new TypeError('TerrainStreamer position must be finite numbers');
-    if (yaw != null && !Number.isFinite(yaw))
-      throw new TypeError('TerrainStreamer yaw must be a finite number');
     this.position = {x, z};
     this.changes = [];
-    this.shift = courtShift(yaw, this.shift);
 
-    const leaves = chunkCells(x, z, this.shift);
+    const leaves = chunkCells(x, z);
     const wanted = new Set();
     const pending = [];
     for (const leaf of leaves) {
@@ -125,7 +116,7 @@ export class TerrainStreamer {
     }
     this.pending = pending;
 
-    // Retire chunks outside the court only when every wanted chunk is loaded.
+    // Retire chunks outside the load circle only when every wanted chunk is loaded.
     // Their records move to the cache so the next ring can reuse them.
     if (pending.length === 0) {
       for (const [id, record] of [...this.chunks]) {
@@ -137,8 +128,9 @@ export class TerrainStreamer {
       }
     }
 
-    // Prefetch the ring around the court, nearest to the direction of travel
-    // first. Builds that the court did not need this update fill the cache.
+    // Prefetch the ring around the load circle, nearest to the direction of
+    // travel first. Builds that the load circle did not need this update fill
+    // the cache.
     let biasX = x, biasZ = z;
     if (this.last) {
       let dx = x - this.last.x, dz = z - this.last.z;
@@ -149,7 +141,7 @@ export class TerrainStreamer {
       if (len > 0) { biasX += dx / len * 200; biasZ += dz / len * 200; }
     }
     this.last = {x, z};
-    const ring = ringCells(x, z, biasX, biasZ, this.shift);
+    const ring = ringCells(x, z, biasX, biasZ);
     this.ring = new Set(ring.map(cell => cell.id));
     for (const id of [...this.cache.keys()]) if (!this.ring.has(id)) this.cache.delete(id);
     for (const job of ring) {
@@ -176,6 +168,5 @@ export class TerrainStreamer {
     this.ring.clear();
     this.pending = [];
     this.last = null;
-    this.shift = {dx: 0, dz: 0};
   }
 }

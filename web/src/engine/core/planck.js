@@ -22,8 +22,9 @@
  * Mixel records. Those Mixels live in the same fixed octree partition as
  * every other Mixel: the partition fills the fixed 16 PL octree roots that a
  * Mixel overlaps, so rendering, solidity and material collision still read
- * one shared tree. A 3 x 3 court of 5 m chunks (15 m square) stays loaded
- * around the player; beyond it the view mists to the smooth heightfield.
+ * one shared tree. A circle of 5 m chunks loads around the player out to a
+ * 10 m radius, with a smaller 7 m clear circle; the view mists across the band
+ * between the two circles to the smooth heightfield.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
  * not wrap. Canonical horizontal address:

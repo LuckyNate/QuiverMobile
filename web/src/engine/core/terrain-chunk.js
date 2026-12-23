@@ -8,49 +8,38 @@
  * partition through World.addMixels; the terrain chunk record is only the
  * streaming and draw unit.
  *
- * `chunkCells(px, pz)` returns the 3 x 3 court of 5 m chunks around the chunk
- * that holds the player, nearest first. That is 9 chunks / 15 m square. With
- * a court shift (`courtShift`, one chunk along the look direction) the court
- * is centred one chunk out front, so it holds an extra row ahead and no row
- * behind. The view draws those chunks at full detail; beyond the court it
- * dithers to the smooth heightfield (OverlayView).
+ * `chunkCells(px, pz)` returns the circle of 5 m chunks that touch the load
+ * circle around the player (`LOAD_RADIUS`), nearest first. Every point of the
+ * clear circle (`CLEAR_RADIUS`) and of the mist band between the two circles
+ * sits on loaded terrain. The view draws the inner circle solid and mists to
+ * the smooth heightfield (OverlayView) across the band; the load circle keeps
+ * one chunk of built terrain outside the mist so the mist never opens onto a
+ * missing chunk.
+ *
+ * `ringCells(px, pz)` returns the prefetch ring just outside the load circle,
+ * nearest to a bias point first, so the streamer builds those chunks before
+ * the player walks near them.
  *
  * No mesh, face list or triangle is built here: terrain is full Mixels.
  */
-import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, chunkId, wrap} from './planck.js';
+import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, chunkId, wrap} from './planck.js';
 import {Mixel} from './mixel.js';
 import {packHeightSlabs} from './packer.js';
 import {ElevationField} from './elevation-field.js';
 
-/** Number of chunks along one side of the full-resolution court (3 x 3). */
-export const COURT = 3;
-/** Columns along one chunk edge (80 full-resolution 5 cm columns). */
+/** Columns along one chunk edge (100 full-resolution 5 cm columns). */
 export const CELLS = CHUNK;
+/** Clear circle around the player in metres: no mist inside it. */
+export const CLEAR_RADIUS = 7;
+/** Full-mist circle around the player in metres. */
+export const LOAD_RADIUS = 10;
+/** Extra load reach in metres so drifting mist at the full-mist circle stays on loaded terrain. */
+export const LOAD_MARGIN = .75;
+/** Prefetch circle around the player in metres: the ring lies between the load and prefetch circles. */
+export const PREFETCH_RADIUS = LOAD_RADIUS + CHUNK / PER_METER;
 
-/** Forward margin in look axis score that keeps the court on one axis near a diagonal. */
-const SHIFT_MARGIN = .2;
-
-/**
- * Chunk shift of the 3 x 3 court for a camera yaw in radians: one chunk out
- * front along the dominant look axis and no row behind. `previous` is the
- * last shift; it keeps the court on the same axis until the look passes the
- * diagonal by a small margin, so small turns do not rebuild the court.
- * @param {number|null} yaw camera yaw in radians, or null for no shift
- * @param {{dx:number,dz:number}|null} [previous=null] last shift
- * @returns {{dx:number,dz:number}}
- */
-export function courtShift(yaw, previous = null) {
-  if (yaw == null) return {dx: 0, dz: 0};
-  if (!Number.isFinite(yaw)) throw new TypeError('courtShift yaw must be a finite number');
-  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-  const ax = Math.abs(fx), az = Math.abs(fz);
-  const px = previous?.dx ?? 0, pz = previous?.dz ?? 0;
-  if (px && az > ax + SHIFT_MARGIN) return {dx: 0, dz: fz >= 0 ? 1 : -1};
-  if (pz && ax > az + SHIFT_MARGIN) return {dx: fx >= 0 ? 1 : -1, dz: 0};
-  if (px) return {dx: fx >= 0 ? 1 : -1, dz: 0};
-  if (pz) return {dx: 0, dz: fz >= 0 ? 1 : -1};
-  return ax >= az ? {dx: fx >= 0 ? 1 : -1, dz: 0} : {dx: 0, dz: fz >= 0 ? 1 : -1};
-}
+const LOAD_REACH = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
+const RING_REACH = (PREFETCH_RADIUS + LOAD_MARGIN) * PER_METER;
 
 /** Shortest signed periodic distance from a point to one chunk interval. */
 function intervalDistance(p, a, b) {
@@ -59,30 +48,30 @@ function intervalDistance(p, a, b) {
   return q < a ? a - q : q >= b ? q - b : 0;
 }
 
+/** Shortest periodic distance in Plancks from a point to one chunk square. */
+function chunkDistance(px, pz, x, z) {
+  return Math.hypot(intervalDistance(px, x, x + CHUNK), intervalDistance(pz, z, z + CHUNK));
+}
+
 /**
- * The 3 x 3 court of 4 m terrain chunks around a horizontal Planck position,
- * centred on the chunk shifted by `shift` (one row out front when courtShift
- * gives a look direction). Distance is measured from the position, so the
- * player's own chunk is first.
+ * The circle of 5 m terrain chunks around a horizontal Planck position that
+ * touch the load circle, nearest first. The union of these chunks covers the
+ * clear circle and the whole mist band.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
- * @param {{dx:number,dz:number}|null} [shift=null] court shift in chunks
  * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
  */
-export function chunkCells(px, pz, shift = null) {
+export function chunkCells(px, pz) {
   if (!Number.isFinite(px) || !Number.isFinite(pz))
     throw new TypeError('chunkCells position must be finite numbers');
-  const sx = shift?.dx ?? 0, sz = shift?.dz ?? 0;
-  if (!Number.isInteger(sx) || !Number.isInteger(sz))
-    throw new TypeError('chunkCells shift must be integer chunks');
-  const qx = Math.floor(px / CHUNK) + sx, qz = Math.floor(pz / CHUNK) + sz;
-  const half = (COURT - 1) >> 1;
+  const x0 = Math.floor((px - LOAD_REACH) / CHUNK), x1 = Math.floor((px + LOAD_REACH) / CHUNK);
+  const z0 = Math.floor((pz - LOAD_REACH) / CHUNK), z1 = Math.floor((pz + LOAD_REACH) / CHUNK);
   const out = [];
-  for (let dz = -half; dz <= half; dz++) for (let dx = -half; dx <= half; dx++) {
-    const ix = qx + dx, iz = qz + dz;
+  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
     const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
     const x = cx * CHUNK, z = cz * CHUNK;
-    const distance = Math.max(intervalDistance(px, x, x + CHUNK), intervalDistance(pz, z, z + CHUNK));
+    const distance = chunkDistance(px, pz, x, z);
+    if (distance > LOAD_REACH) continue;
     out.push({cx, cz, id: chunkId(cx, cz), x, z, edge: CHUNK, distance});
   }
   out.sort((a, b) => a.distance - b.distance || a.id - b.id);
@@ -90,40 +79,33 @@ export function chunkCells(px, pz, shift = null) {
 }
 
 /**
- * The ring of 4 m terrain chunks around the 3 x 3 court: the outer border of
- * the 5 x 5 block around the court's centre chunk (the player's chunk shifted
- * by `shift`), nearest first. The streamer builds this ring ahead of time so
- * a chunk is ready before the court shifts.
+ * The prefetch ring of 5 m terrain chunks just outside the load circle: the
+ * chunks that touch the prefetch circle but not the load circle, nearest to
+ * the bias point first. The streamer builds this ring ahead of time so a
+ * chunk is ready before the player walks near it.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
  * @param {number} [biasX=px] horizontal Planck point to sort the ring around
  * @param {number} [biasZ=pz] horizontal Planck point to sort the ring around
- * @param {{dx:number,dz:number}|null} [shift=null] court shift in chunks
  * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
  */
-export function ringCells(px, pz, biasX = px, biasZ = pz, shift = null) {
+export function ringCells(px, pz, biasX = px, biasZ = pz) {
   if (!Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(biasX) || !Number.isFinite(biasZ))
     throw new TypeError('ringCells position must be finite numbers');
-  const sx = shift?.dx ?? 0, sz = shift?.dz ?? 0;
-  if (!Number.isInteger(sx) || !Number.isInteger(sz))
-    throw new TypeError('ringCells shift must be integer chunks');
-  const qx = Math.floor(px / CHUNK) + sx, qz = Math.floor(pz / CHUNK) + sz;
-  const half = (COURT - 1) >> 1, reach = half + 1;
+  const x0 = Math.floor((px - RING_REACH) / CHUNK), x1 = Math.floor((px + RING_REACH) / CHUNK);
+  const z0 = Math.floor((pz - RING_REACH) / CHUNK), z1 = Math.floor((pz + RING_REACH) / CHUNK);
   const out = [];
-  for (let dz = -reach; dz <= reach; dz++) for (let dx = -reach; dx <= reach; dx++) {
-    if (Math.abs(dx) <= half && Math.abs(dz) <= half) continue;
-    const ix = qx + dx, iz = qz + dz;
+  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
     const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
     const x = cx * CHUNK, z = cz * CHUNK;
-    const distance = Math.max(intervalDistance(biasX, x, x + CHUNK), intervalDistance(biasZ, z, z + CHUNK));
+    const load = chunkDistance(px, pz, x, z);
+    if (load <= LOAD_REACH || load > RING_REACH) continue;
+    const distance = chunkDistance(biasX, biasZ, x, z);
     out.push({cx, cz, id: chunkId(cx, cz), x, z, edge: CHUNK, distance});
   }
   out.sort((a, b) => a.distance - b.distance || a.id - b.id);
   return out;
 }
-
-/** Number of chunks along one side of the prefetched ring around the court (5 x 5). */
-export const RING = COURT + 2;
 
 export class TerrainChunkBuilder {
   /**
@@ -141,7 +123,7 @@ export class TerrainChunkBuilder {
   }
 
   /**
-   * Build one 4 m terrain chunk column at full 5 cm resolution.
+   * Build one 5 m terrain chunk column at full 5 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @returns {object} chunk record

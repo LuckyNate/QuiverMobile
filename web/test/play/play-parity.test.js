@@ -73,7 +73,7 @@ test('Player floor follows the terrain elevation field over the swept footprint'
     samples++;
   }
   assert.ok(samples > 20);
-  // Across the court the floor stays the sampled World column height.
+  // Across the loaded chunks the floor stays the sampled World column height.
   for (const x of [.05, 1.3, 1.9]) for (const z of [.22, .8, 2.2])
     assert.equal(player.floor(x, z), referenceFloor(x, z, world), `floor matches World columns at (${x}, ${z})`);
   assert.equal(player.column(10, 20), field.height(10, 20), 'column surface is the field height in Plancks');
@@ -83,7 +83,7 @@ test('Player floor follows the terrain elevation field over the swept footprint'
 test('Player advance matches the reference movement step for step', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Start inside the chunky court, standing on the terrain.
+  // Start inside the loaded circle, standing on the terrain.
   player.x = .32; player.z = .32; player.yaw = 0; player.pitch = 0;
   player.vy = 0; player.flying = false; player.grounded = true;
   player.y = player.floor(player.x, player.z) + EYE;

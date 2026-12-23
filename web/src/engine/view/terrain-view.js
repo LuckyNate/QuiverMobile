@@ -14,16 +14,16 @@
  * follow the TerrainStreamer changes; the legacy tile shape
  * `{i, k, x, z, mixels}` is still accepted for the old tile path and tests.
  *
- * The court edge is a smooth mist border: terrain stays opaque and blends its
+ * The load circle is a smooth mist border: terrain stays opaque and blends its
  * colour into the smooth heightfield colour through drifting world-space
  * noise; fully misted pixels are then discarded so the far heightfield patches
- * that OverlayView draws behind it show through with no hole. All 9 squares
- * of the 3 x 3 court draw solid terrain; only the last 1.5 m at the court edge
- * mists out, from solid at 4.5 m from the court centre to gone at the court
- * edge (6 m). The front border clears as the player walks up to it, so the
- * mist blows away on approach. The shell passes the streamer's court shift to
- * `pose`: the court centre follows the shifted loaded square, which holds an
- * extra row out front and no row behind.
+ * that OverlayView draws behind it show through with no hole. Inside the
+ * clear circle around the player (CLEAR_RADIUS, 7 m) the terrain draws solid;
+ * across the mist band out to the load circle (LOAD_RADIUS, 10 m) it mists
+ * out, and the drifting noise makes the mist blow clear. The streamer loads
+ * every chunk that touches the load circle, so a chunk that is still building
+ * stays hidden in the mist instead of showing the smooth field in the clear
+ * circle.
  * `apply(changes, {dither: true})` fades every new chunk in as soon as it is
  * ready while removed chunks fade out to 0, and `step(dt)` advances those
  * fades; a chunk is disposed only after its fade reaches 0. A chunk is shown
@@ -41,28 +41,16 @@
  * Plancks) and the orange mark shows the periodic world seam.
  */
 import * as T from 'three';
-import {PERIOD, PER_METER, ROOT, CHUNK, wrap, tileHash} from '../core/planck.js';
+import {PERIOD, PER_METER, ROOT, wrap, tileHash} from '../core/planck.js';
+import {CLEAR_RADIUS, LOAD_RADIUS} from '../core/terrain-chunk.js';
 
 const SIZE = PERIOD / PER_METER;
-// Edge dither: the 3 x 3 court is 1.5 chunks from its centre chunk to each
-// outer edge (3 x 3 x CHUNK / 2). The whole court draws solid terrain and
-// only the last 1.5 m before the court edge dithers into the smooth
-// heightfield, so the loaded terrain meets the heightfield with no hard seam
-// while the chunk in front of the player stays fully rendered.
-const COURT_HALF = (3 * CHUNK / 2) / PER_METER;
-const DITHER_WIDTH = 1.5;
-const FADE_START = COURT_HALF - DITHER_WIDTH;
-const FADE_END = COURT_HALF;
-// Front edge distance from the player runs from APPROACH_NEAR (player at the
-// front of their own chunk) to APPROACH_FAR (player at the back).
-const APPROACH_NEAR = 2 * COURT_HALF - CHUNK / PER_METER + .5;
-const APPROACH_FAR = 2 * COURT_HALF;
 
 /** Seconds to fade a new chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;
 export const DITHER_OUT = 0.3;
 
-/** Smooth value-noise mist field shared by the court border and chunk fade. */
+/** Smooth value-noise mist field shared by the mist band and chunk fade. */
 const MIST_NOISE = `float hash21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash21(i),hash21(i+vec2(1.,0.)),f.x),mix(hash21(i+vec2(0.,1.)),hash21(i+vec2(1.,1.)),f.x),f.y);}
 float mist(vec2 p){return(vnoise(p)+.5*vnoise(p*2.03+vec2(5.2,1.3)))/1.5;}
@@ -115,10 +103,6 @@ export class TerrainView {
     this.world = world;
     this.grid = overlay?.grid ?? {value: 0};
     this.volume = overlay?.volume ?? {value: 0};
-    /** Centre of the loaded 3 x 3 chunk court in metres (nearest copy). */
-    this.court = {value: new T.Vector2()};
-    /** Court shift in chunks (one row out front in the look direction). */
-    this.look = {value: new T.Vector2()};
     /** Mist shader clock in seconds. */
     this.time = {value: 0};
     // The terrain stays opaque: misted pixels blend to the far heightfield
@@ -130,12 +114,10 @@ export class TerrainView {
     const haze = {value: fog?.color ?? new T.Color(0xc4e2ed)};
     const hazeNear = {value: fog?.near ?? 160};
     const hazeFar = {value: fog?.far ?? 256};
-    const grid = this.grid, volume = this.volume, court = this.court, look = this.look, time = this.time;
+    const grid = this.grid, volume = this.volume, time = this.time;
     this.material.onBeforeCompile = p => {
       p.uniforms.showGrid = grid;
       p.uniforms.showVolume = volume;
-      p.uniforms.court = court;
-      p.uniforms.look = look;
       p.uniforms.time = time;
       p.uniforms.haze = haze;
       p.uniforms.hazeNear = hazeNear;
@@ -152,21 +134,14 @@ export class TerrainView {
     vNear=length(dv);
    `);
       p.fragmentShader = (TERRAIN_PALETTE + MIST_NOISE +
-        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;varying float vNear;uniform float showGrid;uniform float showVolume;uniform vec2 court;uniform vec2 look;uniform float time;uniform vec3 haze;uniform float hazeNear;uniform float hazeFar;\n' +
+        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;varying float vNear;uniform float showGrid;uniform float showVolume;uniform float time;uniform vec3 haze;uniform float hazeNear;uniform float hazeFar;\n' +
         p.fragmentShader.replace('#include <color_fragment>', `
     #include <color_fragment>
-    // Smooth mist border at the loaded court edge: drifting world-space noise
-    // breaks the border into soft wisps.
-    vec2 rel=mod(wp.xz-court+${(SIZE / 2).toFixed(1)},${SIZE}.0)-${(SIZE / 2).toFixed(1)};
-    float edge=max(abs(rel.x),abs(rel.y));
+    // Circular mist band around the player: the clear circle draws solid and
+    // the mist thickens to the load circle, broken into soft drifting wisps.
+    float radius=length(wp.xz-cameraPosition.xz);
     float wisp=mist(wp.xz*1.15+vec2(.55,.34)*time)-.5;
-    float fade=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},edge+wisp*1.2);
-    // The front border clears as the player walks up to it, so the mist blows
-    // away on approach.
-    float axis=step(.5,dot(look,look));
-    float frontMask=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},dot(rel,look))*axis;
-    float approach=mix(1.,smoothstep(${APPROACH_NEAR.toFixed(2)},${APPROACH_FAR.toFixed(2)},${COURT_HALF.toFixed(2)}-dot(cameraPosition.xz-court,look)),axis);
-    float mistAmt=fade*mix(1.,approach,frontMask);
+    float mistAmt=smoothstep(${CLEAR_RADIUS.toFixed(2)},${LOAD_RADIUS.toFixed(2)},radius+wisp*1.2);
     // A new chunk blooms in from its near edge and fades to its far edge.
     float order=.72*clamp((length(wp.xz-cameraPosition.xz)-vNear)/max(vGrid,.001)+wisp*.3,0.,1.);
     if(vFade<1.&&order>=vFade)discard;
@@ -346,15 +321,9 @@ export class TerrainView {
    * Place each chunk batch at its nearest periodic copy around the camera.
    * When `camera` is given, batches outside its view are hidden: chunks
    * behind the player stay loaded in the World and are not drawn until the
-   * camera turns back to them. `shift` is the streamer's court shift in
-   * chunks; the court centre (and its edge dither) moves with it.
+   * camera turns back to them.
    */
-  pose(position, camera = null, shift = null) {
-    // Court centre is the middle of the loaded court's centre chunk.
-    const qx = Math.floor(position.x * PER_METER / CHUNK) + (shift?.dx ?? 0);
-    const qz = Math.floor(position.z * PER_METER / CHUNK) + (shift?.dz ?? 0);
-    this.court.value.set((qx + .5) * CHUNK / PER_METER, (qz + .5) * CHUNK / PER_METER);
-    this.look.value.set(shift?.dx ?? 0, shift?.dz ?? 0);
+  pose(position, camera = null) {
     if (camera) {
       camera.updateMatrixWorld();
       projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
