@@ -17,6 +17,9 @@
  *   LIMIT      = 600 PL      vertical half-extent; Y in [-60 m, 60 m)
  *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.6 m)
  *
+ * The constant values live in `constants.js`; this module re-exports them and
+ * adds the Planck addressing functions.
+ *
  * Terrain is streamed and drawn in 10 m chunks of 100 x 100 full-resolution
  * 10 cm columns. A terrain chunk record holds the column heights and its full
  * Mixel records. Those Mixels live in the same fixed octree partition as
@@ -57,24 +60,13 @@
  * reports empty.
  */
 
-/** Plancks per metre. One Planck edge is 10 cm. */
-export const PER_METER = 10;
-/** Cells per edge in one fixed octree root (8 cells, 3 binary splits). */
-export const ROOT = 8;
-/** Number of equal binary octree splits from root to one Planck leaf. */
-export const DEPTH = 3;
-/** Streamed terrain chunk edge in Plancks: 100 PL = 10 m. */
-export const CHUNK = 100;
-/** Octree roots along X and Z in the periodic world. */
-export const SIDE = 1250;
-/** World period in Plancks along X and Z (1000 m). */
-export const PERIOD = SIDE * ROOT;
-/** Streamed terrain chunks along X and Z in the periodic world. */
-export const CHUNK_SIDE = PERIOD / CHUNK;
-/** Vertical half-extent in Plancks (60 m): Y is in [-LIMIT, LIMIT). */
-export const LIMIT = 600;
-/** Tile width used by the legacy streamer: two X-adjacent octree roots. */
-export const WIDTH = 2 * ROOT;
+import {
+  PER_METER, ROOT, DEPTH, CHUNK, SIDE, PERIOD, CHUNK_SIDE, LIMIT, WIDTH
+} from './constants.js';
+
+export {
+  PER_METER, ROOT, DEPTH, CHUNK, SIDE, PERIOD, CHUNK_SIDE, LIMIT, WIDTH
+};
 
 /** Canonical positive remainder in [0, n). */
 export const wrap = (v, n = PERIOD) => v - n * Math.floor(v / n);
