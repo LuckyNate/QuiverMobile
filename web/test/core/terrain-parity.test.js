@@ -9,17 +9,18 @@ import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, wrap} from '../../src/engin
 import {EARTH as LEGACY_EARTH, PER_METER as LEGACY_PER_METER, CHUNK as LEGACY_CHUNK} from '../../src/engine/space/mixel.js';
 import {elevation as legacyElevation, SIDE as LEGACY_SIDE} from '../../src/engine/space/sandbox.js';
 
-// Parity gate against the shipped 10 cm sandbox. The Planck is now 5 cm, so
-// the new field samples the same world at 2x the legacy Planck coordinates:
-// one legacy Planck is 2 new Plancks. Full-resolution 5 m terrain chunks
-// (100 PL, 5 cm columns) are checked against that field for exact height,
-// greedy Mixel coverage, full support down to -LIMIT and the shared earth
-// material. The load circle is 10 m around the player, with a 7 m clear circle.
+// Parity gate against the shipped 10 cm sandbox. The core Planck is also
+// 10 cm, so the new field samples the same world at the same Planck
+// coordinates: one legacy Planck is one new Planck. Full-resolution 10 m
+// terrain chunks (100 PL, 10 cm columns) are checked against that field for
+// exact height, greedy Mixel coverage, full support down to -LIMIT and the
+// shared earth material. The load circle is 10 m around the player, with a
+// 5 m clear circle.
 
 const SCALE = PER_METER / LEGACY_PER_METER;
 
 test('ElevationField matches the legacy elevation over the same world points', () => {
-  assert.equal(SCALE, 2);
+  assert.equal(SCALE, 1);
   const field = new ElevationField();
   let maxDiff = 0, samples = 0;
   const legacyPeriod = LEGACY_SIDE * LEGACY_CHUNK;
@@ -30,12 +31,12 @@ test('ElevationField matches the legacy elevation over the same world points', (
     assert.ok(diff <= 6, `elevation at (${x}, ${z})`);
     samples++;
   }
-  assert.ok(maxDiff <= 6, 'new and legacy elevation agree over the whole period');
+  assert.equal(maxDiff, 0, 'new and legacy elevation agree exactly over the whole period');
   assert.equal(field.height(-1, -1), field.height(PERIOD - 1, PERIOD - 1), 'the field is periodic over 1000 m');
   assert.ok(samples > 300);
 });
 
-test('the load circle keeps a full-resolution 5 m chunk under every point of the clear circle', () => {
+test('the load circle keeps a full-resolution 10 m chunk under every point of the clear circle', () => {
   assert.equal(CHUNK, 100);
   assert.equal(CELLS, CHUNK);
   const reach = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
@@ -54,7 +55,7 @@ test('the load circle keeps a full-resolution 5 m chunk under every point of the
         wanted.add(wrap(ix, CHUNK_SIDE) + CHUNK_SIDE * wrap(iz, CHUNK_SIDE));
     }
     assert.deepEqual(new Set(cells.map(c => c.id)), wanted, 'every chunk that touches the load circle is wanted');
-    assert.ok(cells.length > 9, 'the circle holds more chunks than the old 3 x 3 court');
+    assert.ok(cells.length >= 4, 'the load circle holds the player chunk and its neighbours');
     for (const c of cells) {
       assert.equal(c.edge, CHUNK);
       assert.equal(c.x, c.cx * CHUNK);
@@ -88,7 +89,7 @@ test('the load circle keeps a full-resolution 5 m chunk under every point of the
   assert.throws(() => ringCells(0, NaN), TypeError);
 });
 
-test('full-resolution 5 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {
+test('full-resolution 10 m chunks match the field and greedy Mixels cover every solid Planck exactly once', () => {
   const field = new ElevationField();
   const world = new World();
   const earth = world.materials.get('earth');
@@ -114,7 +115,7 @@ test('full-resolution 5 m chunks match the field and greedy Mixels cover every s
     sampled++;
   }
   assert.ok(sampled > 80);
-  assert.equal(new Set(chunk.heights).size > 8, true, 'full 5 cm heights, not coarse cells');
+  assert.equal(new Set(chunk.heights).size > 8, true, 'full 10 cm heights, not coarse cells');
 
   // Greedy Mixel volume equals the exact solid volume of the chunk.
   let mixelVolume = 0;
@@ -152,7 +153,7 @@ test('full-resolution 5 m chunks match the field and greedy Mixels cover every s
   assert.equal(world.occupiedAt(10, 900, 10), false);
 });
 
-test('two adjacent 5 m chunks meet with no gap and no overlap in the shared World', () => {
+test('two adjacent 10 m chunks meet with no gap and no overlap in the shared World', () => {
   const field = new ElevationField();
   const world = new World();
   const builder = new TerrainChunkBuilder({field, material: world.materials.get('earth')});

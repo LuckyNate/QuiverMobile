@@ -8,13 +8,16 @@
  *
  * World model in one paragraph
  * ----------------------------
- * A Planck (PL) is the smallest cell: a 5 cm cube (`PER_METER = 20` Plancks
+ * A Planck (PL) is the smallest cell: a 10 cm cube (`PER_METER = 10` Plancks
  * per metre). Terrain has no level of detail. One chunk is 100 x 100 Plancks
- * of columns (5 m x 5 m, `CHUNK_PLANCKS = 100`) and is built at full 5 cm
- * resolution as vertical layers of 100 Plancks (5 m). Each layer is either one
- * full-chunk Mixel (below the lowest column) or the surface layer packed into
- * disjoint full Mixels. A chunk record holds the 10,000 column heights, its
- * layers and its flat Mixel list; the Mixels are stored in the shared `World`.
+ * of columns (10 m x 10 m, `CHUNK_PLANCKS = 100`) and is built at full 10 cm
+ * resolution as vertical layers of 100 Plancks (10 m). Each layer is either
+ * one full-chunk Mixel (below the lowest column) or the surface layer packed
+ * into disjoint full Mixels. A chunk record holds the 10,000 column heights,
+ * its layers and its flat Mixel list; the Mixels are stored in the shared
+ * `World`. Because the chunk and the textures count Plancks, they scale with
+ * the Planck edge: 100 Plancks is 10 m at 10 cm per Planck, and the grass
+ * grain cell is one Planck (10 cm).
  *
  * Circles (metres, measured from the player on the XZ plane)
  * ----------------------------------------------------------
@@ -22,9 +25,9 @@
  *   LOAD_RADIUS    10.00 m   mist is fully opaque here; the far heightfield
  *                            patches take over beyond it
  *   LOAD_MARGIN     0.75 m   built terrain reaches this far past the load
- *                            circle (`LOAD_REACH_PLANCKS = 215 PL`), so the
+ *                            circle (`LOAD_REACH_PLANCKS = 107.5 PL`), so the
  *                            drifting mist never opens onto a missing chunk
- *   PREFETCH_RADIUS 15.00 m  outer edge of the prefetch ring
+ *   PREFETCH_RADIUS 20.00 m  outer edge of the prefetch ring
  *                            (`LOAD_RADIUS + CHUNK_METRES`)
  *
  * Mist band
@@ -58,25 +61,25 @@
  */
 import {CHUNK, LIMIT, PER_METER} from './planck.js';
 
-/** Planck edge in metres (0.05 m). The atomic length of the world. */
+/** Planck edge in metres (0.10 m). The atomic length of the world. */
 export const PLANCK_EDGE = 1 / PER_METER;
-/** Planck edge in centimetres (5 cm). */
+/** Planck edge in centimetres (10 cm). */
 export const PLANCK_CENTIMETRES = 100 / PER_METER;
 
-/** Columns along one chunk edge (100 Plancks = 5 m). */
+/** Columns along one chunk edge (100 Plancks = 10 m). */
 export const CHUNK_COLUMNS = CHUNK;
 /** Chunk edge in Plancks (100 PL). */
 export const CHUNK_PLANCKS = CHUNK;
-/** Chunk edge in metres (5 m). */
+/** Chunk edge in metres (10 m). */
 export const CHUNK_METRES = CHUNK / PER_METER;
-/** Column count in one chunk: 100 x 100 5 cm columns = 10,000. */
+/** Column count in one chunk: 100 x 100 10 cm columns = 10,000. */
 export const CHUNK_COLUMN_COUNT = CHUNK_COLUMNS * CHUNK_COLUMNS;
 
-/** First vertical chunk layer (cy = -12, y = -LIMIT = -1200 PL). */
+/** First vertical chunk layer (cy = -6, y = -LIMIT = -600 PL). */
 export const FIRST_LAYER = -Math.floor(LIMIT / CHUNK_PLANCKS);
-/** Last vertical chunk layer (cy = 11, y = LIMIT - CHUNK = 1100 PL). */
+/** Last vertical chunk layer (cy = 5, y = LIMIT - CHUNK = 500 PL). */
 export const LAST_LAYER = Math.floor(LIMIT / CHUNK_PLANCKS) - 1;
-/** Vertical layers in one chunk column: 24 layers of 100 Plancks = 120 m. */
+/** Vertical layers in one chunk column: 12 layers of 100 Plancks = 120 m. */
 export const CHUNK_LAYER_COUNT = LAST_LAYER - FIRST_LAYER + 1;
 /** Y address of the first chunk layer (chunk record `base`): -LIMIT. */
 export const FIRST_LAYER_PLANCK = FIRST_LAYER * CHUNK_PLANCKS;
@@ -95,7 +98,7 @@ export const LOAD_REACH_PLANCKS = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
 export const PREFETCH_REACH_PLANCKS = (PREFETCH_RADIUS + LOAD_MARGIN) * PER_METER;
 /** Prefetch sorts the ring around a point this many metres ahead in the walk direction. */
 export const PREFETCH_AHEAD_METRES = 2;
-/** Prefetch bias in Plancks (2 m = 40 PL). */
+/** Prefetch bias in Plancks (2 m = 20 PL). */
 export const PREFETCH_AHEAD_PLANCKS = PREFETCH_AHEAD_METRES * PER_METER;
 
 /** Largest radial shift the drifting mist noise adds to the blend radius, in metres. */
@@ -145,9 +148,9 @@ export const SLOT_TEXTURE_HEIGHT = 64;
 /** Mixel slots available for one surface layer before the chunk falls back to the CPU. */
 export const SLOT_CAPACITY = SLOT_TEXTURE_WIDTH * SLOT_TEXTURE_HEIGHT;
 
-/** Width of one grass tint cell in Plancks: one Planck per cell (5 cm). */
+/** Width of one grass tint cell in Plancks: one Planck per cell (10 cm). */
 export const GRASS_TINT_PLANCKS = 1;
-/** Grass tint cells per metre: PER_METER / GRASS_TINT_PLANCKS (20 cells per metre). */
+/** Grass tint cells per metre: PER_METER / GRASS_TINT_PLANCKS (10 cells per metre). */
 export const GRASS_TINT_FREQUENCY = PER_METER / GRASS_TINT_PLANCKS;
 
 /** Frozen view of the terrain constants, for docs and invariant tests. */

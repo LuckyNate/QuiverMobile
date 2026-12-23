@@ -15,8 +15,8 @@ import {Inspector} from '../../src/engine/view/inspector.js';
 import {SandboxView} from '../../src/engine/render/sandbox-view.js';
 import {nearest as legacyNearest} from '../../src/engine/space/sandbox.js';
 
-// Parity gate for the view classes on the 2 cm Planck and full-resolution
-// 5 m chunks. Drawn boxes must be exactly the stored World Mixels and match
+// Parity gate for the view classes on the 10 cm Planck and full-resolution
+// 10 m chunks. Drawn boxes must be exactly the stored World Mixels and match
 // the terrain height field; far patches keep the working view structure; the
 // water view builds the outside of the water Mixels stored in the shared
 // World; the inspector reports the same hits as a sampled reference walk over
@@ -60,7 +60,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   assert.deepEqual(drawn.sort(), stored.sort());
   for (const m of chunk.mixels) assert.equal(world.allMixels.has(m), true);
 
-  // Box coverage of sampled Plancks equals the elevation field on the 5 cm grid.
+  // Box coverage of sampled Plancks equals the elevation field on the 10 cm grid.
   const boxes = [];
   for (let i = 0; i < batch.mesh.count; i++) {
     batch.mesh.getMatrixAt(i, matrix);
@@ -146,8 +146,7 @@ test('far terrain patches keep the working structure and sample the shared field
     assert.equal(mesh.position.z, legacyMesh.position.z);
     assert.equal(mesh.renderOrder, legacyMesh.renderOrder);
     assert.equal(mesh.geometry.attributes.position.count, legacyMesh.geometry.attributes.position.count);
-    // Both sample the same world with different Planck grids (1 cm vs 10 cm):
-    // heights agree within a few centimetres.
+    // Both sample the same world on the same 10 cm Planck grid: heights match.
     const a = mesh.geometry.attributes.position, b = legacyMesh.geometry.attributes.position;
     let maxDiff = 0;
     for (let i = 0; i < a.count; i++) {
@@ -157,7 +156,7 @@ test('far terrain patches keep the working structure and sample the shared field
       assert.ok(Math.abs(a.getY(i) - expected) < 1e-5, 'far patch vertex uses the shared field height');
       maxDiff = Math.max(maxDiff, Math.abs(a.getY(i) - b.getY(i)));
     }
-    assert.ok(maxDiff <= .07, `far patch heights agree with the legacy 10 cm grid within ${maxDiff} m`);
+    assert.equal(maxDiff, 0, 'far patch heights match the legacy 10 cm grid');
   }
 
   // Flat sea-level caps for a fully wet far patch keep the working geometry.
@@ -220,7 +219,7 @@ test('WaterView chunk geometry draws the outside of the stored water Mixels', ()
   let storedTop = -Infinity;
   for (const m of record.mixels) storedTop = Math.max(storedTop, m.maxY);
   assert.equal(Math.round(maxY * PER_METER), storedTop, 'geometry top matches the stored water Mixel top');
-  // A full 5 cm ocean chunk below sea level has only top faces, no walls.
+  // A full 10 cm ocean chunk below sea level has only top faces, no walls.
   assert.equal(tops, position.count, 'no inner faces or walls at the streaming edge');
   assert.equal(batch.mesh.count, chunk.mixels.length);
   // A dry chunk has no geometry.
@@ -309,9 +308,9 @@ test('Inspector reports the same hits as a sampled reference walk on the shared 
   assert.equal(dryInspector.inspect(0, 0.9, origin), referenceDDA(0, 0.9).text, 'sky miss text');
 
   // Wet pass: water is reported first for the simple-predicate sampled path.
-  // The camera sits at 20 m = 1000 PL, above the terrain at about 10 m.
+  // The camera sits at 20 m = 200 PL, above the terrain at about 10 m (102 PL).
   const wetWater = {
-    occupied: (x, y, z) => y >= 300 && y < 310,
+    occupied: (x, y, z) => y >= 150 && y < 160,
     amount: () => .75
   };
   function referenceWater(ndcX, ndcY) {

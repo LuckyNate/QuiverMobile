@@ -80,36 +80,37 @@ test('RegionStreamer builds nearest-first, respects budget and keeps old tiles u
   const source = fakeSource();
   const streamer = new RegionStreamer({source, reach: 50, budget: 1});
 
+  const WANTED = 112; // 8 x 14 tiles of 16 x 8 Plancks cover reach 50
   streamer.update(0, 0);
-  assert.equal(streamer.wanted.size, 32, 'reach 50 touches 4 x 8 tiles');
+  assert.equal(streamer.wanted.size, WANTED, 'reach 50 touches 8 x 14 tiles');
   assert.equal(source.built.length, 1);
-  assert.equal(streamer.pendingCount, 31);
+  assert.equal(streamer.pendingCount, WANTED - 1);
   for (let n = 1; n < streamer.pending.length; n++)
     assert.ok(streamer.pending[n - 1].distance <= streamer.pending[n].distance, 'pending is nearest-first');
   assert.equal(source.installed.length, 1);
 
-  for (let n = 0; n < 31; n++) streamer.update(0, 0);
-  assert.equal(source.built.length, 32);
-  assert.equal(source.installed.length, 32);
+  for (let n = 0; n < WANTED - 1; n++) streamer.update(0, 0);
+  assert.equal(source.built.length, WANTED);
+  assert.equal(source.installed.length, WANTED);
   assert.equal(streamer.pendingCount, 0);
-  assert.equal(streamer.tiles.size, 32);
+  assert.equal(streamer.tiles.size, WANTED);
   assert.equal(source.removed.length, 0);
 
   // Jump to the far side of the periodic world. Old tiles stay until the new
   // ring is complete, then every old tile retires.
   const farX = Math.floor(PERIOD / WIDTH / 2) * WIDTH, farZ = PERIOD / 2;
   assert.equal(streamer.update(farX, farZ), true);
-  assert.equal(source.built.length, 33);
+  assert.equal(source.built.length, WANTED + 1);
   assert.equal(source.removed.length, 0, 'old support is kept while new tiles are missing');
-  assert.equal(streamer.tiles.size, 33);
-  assert.equal(streamer.pendingCount, 31);
+  assert.equal(streamer.tiles.size, WANTED + 1);
+  assert.equal(streamer.pendingCount, WANTED - 1);
 
   let guard = 0;
-  while (streamer.pendingCount && guard++ < 40) streamer.update(farX, farZ);
+  while (streamer.pendingCount && guard++ < 140) streamer.update(farX, farZ);
   assert.equal(streamer.pendingCount, 0);
-  assert.equal(streamer.tiles.size, 32);
-  assert.equal(source.removed.length, 32, 'all old tiles retired after coverage');
-  assert.equal(source.built.length, 64);
+  assert.equal(streamer.tiles.size, WANTED);
+  assert.equal(source.removed.length, WANTED, 'all old tiles retired after coverage');
+  assert.equal(source.built.length, 2 * WANTED);
   assert.equal(streamer.changes.some(c => c.type === 'remove'), true);
   for (const [id, tile] of streamer.tiles) {
     assert.equal(streamer.wanted.has(id), true);

@@ -8,7 +8,7 @@
  * Mixel is one box and its neighbouring Mixels hide the faces between them by
  * depth, not by cutting geometry.
  *
- * Full-resolution terrain chunks (100 PL = 5 m) are batched one InstancedMesh
+ * Full-resolution terrain chunks (100 PL = 10 m) are batched one InstancedMesh
  * per chunk (`chunk.key`, a chunkId), positioned at the nearest periodic copy
  * of the chunk for the current camera position. `install`, `remove` and
  * `apply` follow the TerrainStreamer changes; the legacy tile shape
@@ -39,7 +39,7 @@
  * Grass grain
  * -----------
  * Top faces get a hash tint per cell. The cell is `GRASS_TINT_PLANCKS`
- * Plancks wide (one Planck = 5 cm), so the pattern is proportional to the
+ * Plancks wide (one Planck = 10 cm), so the pattern is proportional to the
  * Planck size: `GRASS_TINT_FREQUENCY = PER_METER / GRASS_TINT_PLANCKS` cells
  * per metre.
  *
@@ -62,7 +62,7 @@
  * choice: no world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
- * from OverlayView; grid lines mark the 5 m chunk boundaries (`chunk.edge`
+ * from OverlayView; grid lines mark the 10 m chunk boundaries (`chunk.edge`
  * Plancks) and the orange mark shows the periodic world seam.
  */
 import * as T from 'three';

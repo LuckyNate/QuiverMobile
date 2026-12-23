@@ -1,29 +1,29 @@
 /**
  * Planck — the atomic volume of the world, and the addressing system.
  *
- * A Planck (PL) is the smallest space cell: 5 cm cubes. Matter moving through
+ * A Planck (PL) is the smallest space cell: 10 cm cubes. Matter moving through
  * the world changes which Plancks are occupied. It never moves the address
  * grid and never moves the partition that holds it.
  *
  * Units and world box
  * -------------------
- *   PER_METER  = 20 PL       one Planck edge is 5 cm (0.05 m)
- *   CHUNK      = 100 PL      one streamed terrain chunk edge is 100 PL (5 m)
- *   ROOT       = 16 PL       one fixed octree root cube: 16^3 cells (0.8 m)
- *   DEPTH      = 4           16 -> 8 -> 4 -> 2 -> 1 cell per root
+ *   PER_METER  = 10 PL       one Planck edge is 10 cm (0.10 m)
+ *   CHUNK      = 100 PL      one streamed terrain chunk edge is 100 PL (10 m)
+ *   ROOT       = 8 PL        one fixed octree root cube: 8^3 cells (0.8 m)
+ *   DEPTH      = 3           8 -> 4 -> 2 -> 1 cell per root
  *   SIDE       = 1250        octree roots along X and Z in the periodic world
- *   CHUNK_SIDE = 200         streamed 5 m chunks along X and Z
- *   PERIOD     = 20000 PL    = 1000 m period along X and Z
- *   LIMIT      = 1200 PL     vertical half-extent; Y in [-60 m, 60 m)
+ *   CHUNK_SIDE = 100         streamed 10 m chunks along X and Z
+ *   PERIOD     = 10000 PL    = 1000 m period along X and Z
+ *   LIMIT      = 600 PL      vertical half-extent; Y in [-60 m, 60 m)
  *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.6 m)
  *
- * Terrain is streamed and drawn in 5 m chunks of 100 x 100 full-resolution
- * 5 cm columns. A terrain chunk record holds the column heights and its full
+ * Terrain is streamed and drawn in 10 m chunks of 100 x 100 full-resolution
+ * 10 cm columns. A terrain chunk record holds the column heights and its full
  * Mixel records. Those Mixels live in the same fixed octree partition as
- * every other Mixel: the partition fills the fixed 16 PL octree roots that a
+ * every other Mixel: the partition fills the fixed 8 PL octree roots that a
  * Mixel overlaps, so rendering, solidity and material collision still read
- * one shared tree. A circle of 5 m chunks loads around the player out to a
- * 10 m radius, with a smaller 7 m clear circle; the view mists across the band
+ * one shared tree. A circle of 10 m chunks loads around the player out to a
+ * 10 m radius, with a smaller 5 m clear circle; the view mists across the band
  * between the two circles to the smooth heightfield.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
@@ -57,13 +57,13 @@
  * reports empty.
  */
 
-/** Plancks per metre. One Planck edge is 5 cm. */
-export const PER_METER = 20;
-/** Cells per edge in one fixed octree root (16 cells, 4 binary splits). */
-export const ROOT = 16;
+/** Plancks per metre. One Planck edge is 10 cm. */
+export const PER_METER = 10;
+/** Cells per edge in one fixed octree root (8 cells, 3 binary splits). */
+export const ROOT = 8;
 /** Number of equal binary octree splits from root to one Planck leaf. */
-export const DEPTH = 4;
-/** Streamed terrain chunk edge in Plancks: 100 PL = 5 m. */
+export const DEPTH = 3;
+/** Streamed terrain chunk edge in Plancks: 100 PL = 10 m. */
 export const CHUNK = 100;
 /** Octree roots along X and Z in the periodic world. */
 export const SIDE = 1250;
@@ -72,7 +72,7 @@ export const PERIOD = SIDE * ROOT;
 /** Streamed terrain chunks along X and Z in the periodic world. */
 export const CHUNK_SIDE = PERIOD / CHUNK;
 /** Vertical half-extent in Plancks (60 m): Y is in [-LIMIT, LIMIT). */
-export const LIMIT = 1200;
+export const LIMIT = 600;
 /** Tile width used by the legacy streamer: two X-adjacent octree roots. */
 export const WIDTH = 2 * ROOT;
 
@@ -88,7 +88,7 @@ export const localCoord = u => u - ROOT * Math.floor(u / ROOT);
 /** Streamed terrain chunk coordinate containing a single axis address. */
 export const terrainChunkCoord = u => Math.floor(u / CHUNK);
 
-/** Canonical streaming id for one 5 m terrain chunk column. */
+/** Canonical streaming id for one 10 m terrain chunk column. */
 export const chunkId = (cx, cz) => {
   if (!Number.isInteger(cx) || !Number.isInteger(cz))
     throw new TypeError('Chunk coordinates must be integers');

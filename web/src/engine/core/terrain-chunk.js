@@ -1,8 +1,8 @@
 /**
- * Terrain chunk — one full-resolution 5 m chunk of the shared World.
+ * Terrain chunk — one full-resolution 10 m chunk of the shared World.
  *
- * A terrain chunk is a fixed square column of 100 x 100 Plancks (5 m x 5 m,
- * CHUNK = 100 PL) at full 5 cm Planck resolution. Its record holds the column
+ * A terrain chunk is a fixed square column of 100 x 100 Plancks (10 m x 10 m,
+ * CHUNK = 100 PL) at full 10 cm Planck resolution. Its record holds the column
  * heights and the greedy Mixel records of one full-support vertical stack and
  * the layers the surface crosses. Mixels are stored in the one shared octree
  * partition through World.addMixels; the terrain chunk record is only the
@@ -10,11 +10,11 @@
  *
  * Everything numeric comes from `terrain-spec.js`:
  *
- *   CHUNK_PLANCKS   100 PL per chunk edge (5 m at 20 PL/m)
+ *   CHUNK_PLANCKS   100 PL per chunk edge (10 m at 10 PL/m)
  *   CLEAR_RADIUS    5 m   inner clear circle (no mist inside it)
  *   LOAD_RADIUS     10 m  outer full-mist circle
  *   LOAD_MARGIN     0.75 m extra loaded reach past the load circle
- *   PREFETCH_RADIUS 15 m  outer edge of the prefetch ring
+ *   PREFETCH_RADIUS 20 m  outer edge of the prefetch ring
  *
  * Classes and helpers in this file:
  *
@@ -27,12 +27,12 @@
  * function wrappers around the shared `chunkRing` planner, kept for callers
  * and tests that import functions.
  *
- * The load circle: `chunkCells` returns every 5 m chunk whose square is within
- * `LOAD_REACH_PLANCKS` of the player, nearest first. Every point of the clear
- * circle and of the mist band between the two circles sits on loaded terrain.
- * The view draws the inner circle solid and mists to the smooth heightfield
- * (OverlayView) across the band; the load circle keeps built terrain one
- * chunk outside the mist so the mist never opens onto a missing chunk.
+ * The load circle: `chunkCells` returns every 10 m chunk whose square is
+ * within `LOAD_REACH_PLANCKS` of the player, nearest first. Every point of the
+ * clear circle and of the mist band between the two circles sits on loaded
+ * terrain. The view draws the inner circle solid and mists to the smooth
+ * heightfield (OverlayView) across the band; the load circle keeps built
+ * terrain past the mist so the mist never opens onto a missing chunk.
  *
  * The prefetch ring: `ringCells` returns the chunks between the load circle
  * and the prefetch circle, sorted by distance to a bias point (the streamer
@@ -54,11 +54,11 @@ import {
 } from './terrain-spec.js';
 export {CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN, PREFETCH_RADIUS};
 
-/** Columns along one chunk edge (100 full-resolution 5 cm columns). */
+/** Columns along one chunk edge (100 full-resolution 10 cm columns). */
 export const CELLS = CHUNK_COLUMNS;
 
 /**
- * One 5 m chunk square in the load circle or the prefetch ring.
+ * One 10 m chunk square in the load circle or the prefetch ring.
  * `x` and `z` are the chunk's minimum Planck corner; `distance` is the
  * shortest periodic distance in Plancks from the sort point to the square.
  */
@@ -80,7 +80,7 @@ export class ChunkCell {
 }
 
 /**
- * ChunkRing — chooses the 5 m chunks of the load circle and the prefetch ring.
+ * ChunkRing — chooses the 10 m chunks of the load circle and the prefetch ring.
  * Distances wrap on the fixed periodic world (PERIOD Plancks on X and Z).
  */
 export class ChunkRing {
@@ -121,7 +121,7 @@ export class ChunkRing {
   }
 
   /**
-   * Every 5 m chunk that touches the load circle, nearest first.
+   * Every 10 m chunk that touches the load circle, nearest first.
    * @param {number} px horizontal Planck position
    * @param {number} pz horizontal Planck position
    * @returns {ChunkCell[]}
@@ -171,7 +171,7 @@ export class ChunkRing {
 export const chunkRing = new ChunkRing();
 
 /**
- * The circle of 5 m terrain chunks around a horizontal Planck position that
+ * The circle of 10 m terrain chunks around a horizontal Planck position that
  * touch the load circle, nearest first. The union of these chunks covers the
  * clear circle and the whole mist band.
  * @param {number} px horizontal Planck position
@@ -183,7 +183,7 @@ export function chunkCells(px, pz) {
 }
 
 /**
- * The prefetch ring of 5 m terrain chunks just outside the load circle,
+ * The prefetch ring of 10 m terrain chunks just outside the load circle,
  * nearest to the bias point first.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
@@ -225,7 +225,7 @@ export function createChunkRecord({wcx, wcz, heights, low, high, layers, mixels}
 export class TerrainChunkBuilder {
   /**
    * CPU chunk builder. Samples the shared `ElevationField` for all 10,000
-   * 5 cm columns and packs each 100-PL vertical layer with greedy vertical
+   * 10 cm columns and packs each 100-PL vertical layer with greedy vertical
    * slabs (`packHeightSlabs`). The GPU builder returns the same record.
    *
    * @param {object} [options]
@@ -282,7 +282,7 @@ export class TerrainChunkBuilder {
   }
 
   /**
-   * Build one 5 m terrain chunk column at full 5 cm resolution.
+   * Build one 10 m terrain chunk column at full 10 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @returns {object} chunk record

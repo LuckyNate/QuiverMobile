@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PER_METER, CHUNK, LIMIT} from '../../src/engine/core/planck.js';
 import {
-  PLANCK_EDGE, CHUNK_PLANCKS, CHUNK_METRES, CHUNK_COLUMN_COUNT, FIRST_LAYER, LAST_LAYER,
+  PLANCK_EDGE, PLANCK_CENTIMETRES, CHUNK_PLANCKS, CHUNK_METRES, CHUNK_COLUMN_COUNT, FIRST_LAYER, LAST_LAYER,
   CHUNK_LAYER_COUNT, CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN, PREFETCH_RADIUS,
   LOAD_REACH_PLANCKS, PREFETCH_REACH_PLANCKS, PREFETCH_AHEAD_PLANCKS,
   MIST_NOISE_REACH, MIST_INNER, MIST_OUTER, MIST_WISP_AMPLITUDE,
@@ -10,11 +10,12 @@ import {
   GRASS_TINT_PLANCKS, GRASS_TINT_FREQUENCY, TerrainSpec
 } from '../../src/engine/core/terrain-spec.js';
 
-test('terrain spec constants keep the 5 cm / 5 m layout, wider mist band and GPU layout', () => {
-  assert.equal(PER_METER, 20);
-  assert.equal(PLANCK_EDGE, .05);
+test('terrain spec constants keep the 10 cm / 10 m layout, wider mist band and GPU layout', () => {
+  assert.equal(PER_METER, 10);
+  assert.equal(PLANCK_EDGE, .1);
+  assert.equal(PLANCK_CENTIMETRES, 10);
   assert.equal(CHUNK_PLANCKS, 100);
-  assert.equal(CHUNK_METRES, 5);
+  assert.equal(CHUNK_METRES, 10);
   assert.equal(CHUNK_COLUMN_COUNT, 10000);
   assert.equal(FIRST_LAYER, -LIMIT / CHUNK);
   assert.equal(LAST_LAYER, LIMIT / CHUNK - 1);
@@ -39,6 +40,7 @@ test('terrain spec constants keep the 5 cm / 5 m layout, wider mist band and GPU
   assert.equal(SLOT_CAPACITY, SLOT_TEXTURE_WIDTH * SLOT_TEXTURE_HEIGHT);
   // Grass grain: one hash cell per Planck, so it scales with PER_METER.
   assert.equal(GRASS_TINT_PLANCKS, 1);
+  assert.equal(GRASS_TINT_FREQUENCY, 10);
   assert.equal(GRASS_TINT_FREQUENCY, PER_METER / GRASS_TINT_PLANCKS);
   assert.equal(Object.isFrozen(TerrainSpec), true);
 });

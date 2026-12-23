@@ -7,15 +7,15 @@ import {Player, EYE, SIZE, CEILING, RADIUS, HEAD} from '../../src/engine/play/pl
 import {Controls} from '../../src/engine/play/controls.js';
 import {PER_METER, LIMIT} from '../../src/engine/core/planck.js';
 
-// Parity gate for the Player and Controls on the 1 cm Planck. The new Player
+// Parity gate for the Player and Controls on the 10 cm Planck. The new Player
 // reads ground solidity from the shared World (installed from full-resolution
-// 4 m terrain chunks around the origin); the reference floor samples the same
-// elevation field over the footprint circle at 5-Planck stride. Movement constants,
+// 10 m terrain chunks around the origin); the reference floor samples the same
+// elevation field over the footprint circle at the same 10 cm stride. Movement constants,
 // wrapping, jumping, flying, falling and the Planck-unit water body keep the
 // working sandbox values.
 
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
-const STRIDE = 5;
+const STRIDE = Math.max(1, Math.round(PER_METER / 10));
 const field = new ElevationField();
 
 function referenceFloor(x, z, world = null) {
@@ -61,13 +61,13 @@ function streamedWorld() {
 test('Player floor follows the terrain elevation field over the swept footprint', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Stay inside the first full-resolution 5 m chunk: the 0.25 m footprint
-  // stays inside the loaded 1 cm region.
+  // Stay inside the first full-resolution 10 m chunk: the 0.25 m footprint
+  // stays inside the loaded 10 cm region.
   let samples = 0;
   for (const x of [.32, .38, .44, .50, .56]) for (const z of [.32, .38, .44, .50, .56]) {
     const floor = player.floor(x, z);
     const exact = exactFloor(x, z);
-    assert.equal(floor, referenceFloor(x, z), `floor matches the 5-PL footprint at (${x}, ${z})`);
+    assert.equal(floor, referenceFloor(x, z), `floor matches the footprint sample at (${x}, ${z})`);
     assert.ok(floor <= exact + 1e-12, 'stride floor never exceeds the exact footprint floor');
     assert.ok(exact - floor <= .06, 'stride floor stays within a few centimetres of the exact floor');
     samples++;

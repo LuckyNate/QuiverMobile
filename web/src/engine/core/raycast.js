@@ -9,8 +9,8 @@
  *   brick   8 PL          (ROOT/8)^3 bricks (one bit each)
  *   Planck  1 PL          ROOT^3 Planck occupancy
  *
- * With ROOT = 16 this is 16 / 8 / 8 PL layers and a 16^3 Planck bit layer
- * (4096 bits = 128 words).
+ * With ROOT = 8 this is 8 / 4 / 8 PL layers and an 8^3 Planck bit layer
+ * (512 bits = 16 words).
  *
  * The layers are a cache derived from the chunk octree root. The octree stays
  * the one source of truth for occupancy, solidity and collision; a change to

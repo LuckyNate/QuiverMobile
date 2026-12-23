@@ -94,8 +94,9 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
     ],
     mixels: [new Mixel(0, 0, 0, ROOT, ROOT, ROOT, earth)]
   });
-  const down = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {reach: 100});
-  assert.deepEqual([down.x, down.y, down.z], [10, ROOT - 1, 11]);
+  const px = ROOT / 2 - 1, pz = ROOT / 2 + 1;
+  const down = world.raycast({x: px + .5, y: 100.5, z: pz + .5}, {x: 0, y: -1, z: 0}, {reach: 100});
+  assert.deepEqual([down.x, down.y, down.z], [px, ROOT - 1, pz]);
   assert.ok(Math.abs(down.distance - (100.5 - ROOT)) < 1e-4);
   assert.equal(down.material, earth);
 
@@ -107,15 +108,16 @@ test('ray traversal handles uniform full/empty chunks, Y bounds, start and reach
 
   // Start inside the full chunk hits at once; reach stops before the entry.
   const entryDistance = 100.5 - ROOT;
-  const started = world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: entryDistance + 10, reach: 100});
-  assert.deepEqual([started.x, started.y, started.z], [10, ROOT - 10, 11]);
-  assert.ok(Math.abs(started.distance - (entryDistance + 10)) < 1e-4);
-  assert.equal(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance - 1}), null);
-  assert.ok(world.raycast({x: 10.5, y: 100.5, z: 11.5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance + 1}));
+  const startShift = 1.5;
+  const started = world.raycast({x: px + .5, y: 100.5, z: pz + .5}, {x: 0, y: -1, z: 0}, {start: entryDistance + startShift, reach: 100});
+  assert.deepEqual([started.x, started.y, started.z], [px, ROOT - 2, pz]);
+  assert.ok(Math.abs(started.distance - (entryDistance + startShift)) < 1e-4);
+  assert.equal(world.raycast({x: px + .5, y: 100.5, z: pz + .5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance - 1}), null);
+  assert.ok(world.raycast({x: px + .5, y: 100.5, z: pz + .5}, {x: 0, y: -1, z: 0}, {start: 0, reach: entryDistance + 1}));
 
   // Outside the bounded Y slab is empty.
-  assert.equal(world.raycast({x: 10.5, y: LIMIT + 5, z: 11.5}, {x: 0, y: 1, z: 0}, {reach: 50}), null);
-  assert.equal(world.raycast({x: 10.5, y: -LIMIT - 5, z: 11.5}, {x: 0, y: -1, z: 0}, {reach: 50}), null);
+  assert.equal(world.raycast({x: px + .5, y: LIMIT + 5, z: pz + .5}, {x: 0, y: 1, z: 0}, {reach: 50}), null);
+  assert.equal(world.raycast({x: px + .5, y: -LIMIT - 5, z: pz + .5}, {x: 0, y: -1, z: 0}, {reach: 50}), null);
 
   assert.throws(() => world.raycast(null, {x: 1, y: 0, z: 0}), TypeError);
   assert.throws(() => world.raycast({x: 0, y: 0, z: 0}, {x: 0, y: 0, z: 0}), RangeError);

@@ -1,5 +1,5 @@
 /**
- * TerrainStreamer — keeps the load circle of full-resolution 5 m terrain
+ * TerrainStreamer — keeps the load circle of full-resolution 10 m terrain
  * chunks loaded in the one shared World, and prefetches the ring around it.
  *
  * All distances come from `terrain-spec.js` through the shared `ChunkRing`

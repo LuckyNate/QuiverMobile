@@ -4,8 +4,8 @@
  *
  * A terrain tile is the fixed horizontal tile of the sandbox streamer:
  *
- *   X: [tileI * WIDTH, (tileI + 1) * WIDTH)   WIDTH = 32 PL (two X chunks)
- *   Z: [tileK * ROOT, (tileK + 1) * ROOT)   ROOT = 16 PL (one Z chunk)
+ *   X: [tileI * WIDTH, (tileI + 1) * WIDTH)   WIDTH = 16 PL (two X roots)
+ *   Z: [tileK * ROOT, (tileK + 1) * ROOT)   ROOT = 8 PL (one Z root)
  *
  * The tile is built vertically as fixed layers of ROOT height. Each layer is
  * one Y chunk: it holds the octree roots for the two fixed chunks

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Mixel} from '../../src/engine/core/mixel.js';
-import {Planck} from '../../src/engine/core/planck.js';
+import {Planck, PER_METER} from '../../src/engine/core/planck.js';
 
 test('Mixel validates integer address and positive integer extents', () => {
   const m = new Mixel(1, 2, 3, 4, 5, 6);
@@ -19,7 +19,7 @@ test('Mixel bounds are half-open with an exclusive maximum corner', () => {
   const m = new Mixel(1, 2, 3, 4, 5, 6);
   assert.deepEqual([m.maxX, m.maxY, m.maxZ], [5, 7, 9]);
   assert.equal(m.volume, 120);
-  assert.deepEqual(m.meters, {x: 0.2, y: 0.25, z: 0.3}, 'one Planck is 5 cm');
+  assert.deepEqual(m.meters, {x: 4 / PER_METER, y: 5 / PER_METER, z: 6 / PER_METER}, 'one Planck is 10 cm');
   for (const pl of [new Planck(1, 2, 3), new Planck(4, 6, 8), {x: 4, y: 6, z: 8}])
     assert.equal(m.contains(pl), true);
   for (const pl of [new Planck(5, 2, 3), new Planck(1, 7, 3), new Planck(1, 2, 9), new Planck(0, 2, 3), null])

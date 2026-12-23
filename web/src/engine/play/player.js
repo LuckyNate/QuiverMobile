@@ -85,12 +85,13 @@ export class Player {
   /**
    * Ground surface height in metres under the swept footprint: the highest
    * surface over a Planck grid of the footprint circle wins. Columns are
-   * sampled every `STRIDE` Plancks (10 cm at the 2 cm Planck), which keeps
-   * the per-frame ground check cheap over the 0.25 m footprint.
+   * sampled every 10 cm (`STEP = PER_METER / 10`, one Planck at the 10 cm
+   * Planck), which keeps the per-frame ground check cheap over the 0.25 m
+   * footprint.
    */
   floor(x, z) {
     let top = -LIMIT;
-    const STEP = 5;
+    const STEP = Math.max(1, Math.round(PER_METER / 10));
     const i0 = Math.floor((x - RADIUS) * PER_METER), i1 = Math.floor((x + RADIUS) * PER_METER);
     const j0 = Math.floor((z - RADIUS) * PER_METER), j1 = Math.floor((z + RADIUS) * PER_METER);
     const sample = (i, j) => {

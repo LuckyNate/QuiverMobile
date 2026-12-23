@@ -24,7 +24,7 @@ const LOW_PX = Math.floor(LOW_X * PER_METER), LOW_PZ = Math.floor(LOW_Z * PER_ME
 
 function lowChunk(builder) {
   const chunk = builder.buildChunk(Math.floor(LOW_PX / CHUNK), Math.floor(LOW_PZ / CHUNK));
-  assert.ok(chunk.high < -200, 'test chunk bed is below sea level');
+  assert.ok(chunk.high < -10 * PER_METER, 'test chunk bed is below sea level');
   assert.ok(chunk.low > -LIMIT, 'test chunk has a deep ocean bed');
   return chunk;
 }
@@ -47,7 +47,7 @@ test('WaterVolume matches the legacy passive ocean on every sampled column of a 
     const bed = chunk.heights[lx + CHUNK * lz];
     assert.equal(volume.floor(x, z), bed, 'World solid floor equals the terrain height');
     assert.equal(volume.surface(x, z), 0);
-    // Legacy water works on 10 cm Plancks: one legacy Planck is 2 new Plancks.
+    // Legacy water also works on 10 cm Plancks: one legacy Planck is one new Planck.
     const LEGACY_SCALE = PER_METER / 10;
     const lxLegacy = Math.floor(x / LEGACY_SCALE), lzLegacy = Math.floor(z / LEGACY_SCALE);
     assert.equal(legacy.baseline(lxLegacy, -1, lzLegacy), 1);
@@ -164,7 +164,7 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.ok(maxY <= 1e-5, 'water top is at sea level 0 m');
   assert.ok(topFaces > 0, 'top faces are drawn');
   assert.equal(batch.surface.geometry.index.count % 3, 0);
-  // Only top faces: a full 5 cm chunk of ocean below sea level has no side walls.
+  // Only top faces: a full 10 cm chunk of ocean below sea level has no side walls.
   assert.equal(topFaces, position.count, 'no inner faces or walls at the streaming edge');
   assert.equal(normal.count, position.count);
 
@@ -173,9 +173,9 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.equal(batch.mesh.children.length, 0);
 });
 
-test('chunkCells returns the 5 m chunks that cover the clear circle', () => {
+test('chunkCells returns the 10 m chunks that cover the clear circle', () => {
   const cells = chunkCells(LOW_PX, LOW_PZ);
-  assert.ok(cells.length > 9, 'the load circle holds more chunks than the old 3 x 3 court');
+  assert.ok(cells.length >= 4, 'the load circle holds the player chunk and its neighbours');
   assert.equal(new Set(cells.map(c => c.id)).size, cells.length);
   assert.ok(cells.every(c => c.edge === CHUNK));
   const own = cells.find(c => c.cx === Math.floor(LOW_PX / CHUNK) && c.cz === Math.floor(LOW_PZ / CHUNK));

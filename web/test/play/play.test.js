@@ -53,7 +53,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   const world = new World();
   const earth = world.materials.get('earth');
-  // One Planck is 5 cm: a 5 m x 0.5 m x 5 m slab fills x/z [0, 100) PL.
+  // One Planck is 10 cm: a 10 m x 1 m x 10 m slab fills x/z [0, 100) PL.
   world.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
   const player = new Player({world});
 
@@ -67,14 +67,14 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   player.x = 1; player.z = 1;
   player.y = player.floor(1, 1) + EYE;
-  assert.equal(player.floor(1, 1), .5, 'Mixel top at 10 PL = 0.5 m');
-  assert.equal(player.y, .5 + EYE);
+  assert.equal(player.floor(1, 1), 1, 'Mixel top at 10 PL = 1 m');
+  assert.equal(player.y, 1 + EYE);
   assert.equal(player.column(5, 5), 10);
   assert.equal(player.column(800, 800), -LIMIT, 'empty column');
 
   // Matter added through the shared World under the 0.25 m footprint changes
   // support immediately.
-  world.addMixel(new Mixel(15, 10, 15, 30, 5, 30, earth));
+  world.addMixel(new Mixel(10, 10, 10, 30, 5, 30, earth));
   assert.equal(player.column(35, 35), 15);
   assert.equal(player.floor(1, 1), 15 / PER_METER, 'footprint samples the raised column');
 
@@ -111,16 +111,16 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   player.step(.1, {});
   assert.ok(player.vy < 0);
 
-  // A tall wall column blocks horizontal movement on the new World: a 5 m
+  // A tall wall column blocks horizontal movement on the new World: a 10 m
   // slab with a wall at x = 1.5 m.
   const wallWorld = new World();
   wallWorld.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
-  wallWorld.addMixel(new Mixel(30, 10, 0, 5, 40, CHUNK, earth));
+  wallWorld.addMixel(new Mixel(15, 10, 0, 5, 40, CHUNK, earth));
   const walker = new Player({world: wallWorld});
   walker.x = 1; walker.z = 1; walker.yaw = 0; walker.pitch = 0;
   walker.flying = false; walker.grounded = true;
   walker.y = walker.floor(walker.x, walker.z) + EYE;
-  assert.equal(walker.floor(1, 1), .5);
+  assert.equal(walker.floor(1, 1), 1);
   walker.step(.1, {strafe: 1});
   assert.ok(walker.x > 1 && walker.x < 1.4, `wall stops the walker at x=${walker.x}`);
 
@@ -307,10 +307,10 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Stats plate keeps the working format with the fixed core chunk size.
   hud.update({x: 3.14159, y: 10.06, z: 1021.04, count: 1234, fps: 60});
   assert.equal(hud.pos.textContent, 'XYZ 3.1 10.1 1021.0');
-  assert.equal(hud.chunks.textContent, 'Chunk 0 · 14 · 204', 'chunk edge is 500 Plancks = 5 m');
+  assert.equal(hud.chunks.textContent, 'Chunk 0 · 7 · 102', 'chunk edge is 100 Plancks = 10 m');
   assert.equal(hud.stats.textContent, Number(1234).toLocaleString() + ' MIXELs · 60 fps');
   hud.update({x: 6.4, y: 0, z: 12.8, count: 1, fps: 1});
-  assert.equal(hud.chunks.textContent, 'Chunk 1 · 12 · 2');
+  assert.equal(hud.chunks.textContent, 'Chunk 0 · 6 · 1');
 
   // Walk/fly button state mirrors the working sandbox.
   hud.setFlight(true);
@@ -327,11 +327,11 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Display mode buttons show their hint when switched on.
   hud.setMode('grid', true, 1000);
   assert.equal(hud.grid.active, true);
-  assert.equal(hud.hint.textContent, '5 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '10 m chunks · Orange marks the wrap');
   assert.equal(hud.hint.hidden, false);
   hud.setMode('grid', false, 1000);
   assert.equal(hud.grid.active, false);
-  assert.equal(hud.hint.textContent, '5 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '10 m chunks · Orange marks the wrap');
   hud.setMode('volume', true, 2000);
   assert.equal(hud.volume.active, true);
   assert.equal(hud.hint.textContent, 'MIXEL volume · Small blue to large orange');

@@ -1,7 +1,7 @@
 /**
  * LiveSession — headless state for the passive live sandbox.
  *
- * Owns the one shared World, the streamer of full-resolution 5 m terrain
+ * Owns the one shared World, the streamer of full-resolution 10 m terrain
  * chunks in a load circle around the player (with a smaller clear circle in
  * the view, so chunks load in the mist before the ground goes clear), the
  * passive water volume and wet-chunk
@@ -85,7 +85,7 @@ export class LiveSession {
    * Stream terrain and passive water around a horizontal position in metres.
    * Terrain installs and removes happen in the shared World through the
    * streamer; the publisher then adds or removes the same chunks' wet
-   * Plancks at full 5 cm resolution.
+   * Plancks at full 10 cm resolution.
    * @param {number} x horizontal position in metres
    * @param {number} z horizontal position in metres
    * @returns {Array<{type:'add'|'remove',id:number,chunk:object}>} this update's changes

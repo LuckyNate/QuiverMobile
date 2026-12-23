@@ -35,7 +35,7 @@ test('World queries delegate to the shared partition and resolve registry materi
   assert.equal(world.materialAt(70, 17, 30), earth, 'canonical registry record');
   assert.equal(world.planck(70, 17, 30).occupied, true);
   assert.equal(world.planck(70, 17, 30).occupant(), earth);
-  assert.equal(world.chunk(4, 1, 1).mixels.has(m), true);
+  assert.equal(world.chunk(Math.floor(69 / 8), Math.floor(16 / 8), Math.floor(27 / 8)).mixels.has(m), true);
 
   assert.equal(world.occupiedAt(72, 17, 30), false);
   assert.equal(world.materialAt(72, 17, 30), null);

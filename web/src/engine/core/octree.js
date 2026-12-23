@@ -34,11 +34,11 @@
  * ============================================================================
  *
  * One octree root is fixed to one ROOT x ROOT x ROOT Planck chunk
- * (ROOT = 16 PL = 0.8 m). The root address is the chunk coordinate
+ * (ROOT = 8 PL = 0.8 m). The root address is the chunk coordinate
  * (cx, cy, cz) = (floor(x / ROOT), floor(y / ROOT), floor(z / ROOT)).
  * The tree follows the self-similar fractal split in planck.js:
  *
- *   size 16 -> 8 -> 4 -> 2 -> 1 PL
+ *   size 8 -> 4 -> 2 -> 1 PL
  *
  * The leaf is one Planck. Node representation:
  *   - boolean true                 uniformly full node

@@ -299,7 +299,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   const session = lowSession(solver);
   const px = Math.floor(lowCenter.x * PER_METER), pz = Math.floor(lowCenter.z * PER_METER);
   const chunk = session.streamer.chunkAt(px, pz);
-  assert.equal(chunk.edge, CHUNK, 'the chunk under the player is a full-resolution 5 m chunk');
+  assert.equal(chunk.edge, CHUNK, 'the chunk under the player is a full-resolution 10 m chunk');
   const id = chunk.key;
   const record = session.publisher.published.get(id);
   const mixels = record.mixels;
@@ -335,7 +335,7 @@ test('LiveSession stepWater publishes quantized wave Mixels and restores sea lev
   assert.equal(session.world.materialAt(px, session.volume.floor(px, pz) - 1, pz), earth);
   assert.equal(session.world.mixelCount, terrainMixels + session.publisher.mixelCount);
 
-  // Sampled columns across the 1 cm chunk match the volume's integer tops.
+  // Sampled columns across the 10 m chunk match the volume's integer tops.
   for (let lz = 1; lz < CHUNK; lz += 97) for (let lx = 2; lx < CHUNK; lx += 89) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const top = session.volume.surface(x, z);

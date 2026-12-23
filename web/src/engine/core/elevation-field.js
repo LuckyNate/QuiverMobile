@@ -12,7 +12,7 @@
  * lattice hash and the smooth interpolation are duplicated in the GLSL shader
  * because GLSL cannot import JavaScript; the parity tests check both paths.
  *
- * X and Z repeat with the world period PERIOD = 20000 PL. The field is purely
+ * X and Z repeat with the world period PERIOD = 10000 PL (1000 m). The field is purely
  * horizontal: it has no mesh, no triangles and no stored copy of the world.
  * TerrainTileBuilder and TerrainChunkBuilder sample it into chunk records;
  * simulation and view queries can call `height()` at any time.

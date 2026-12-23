@@ -1,18 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LiveSession} from '../../src/game/live-session.js';
-import {chunkCells, CLEAR_RADIUS, TerrainChunkBuilder} from '../../src/engine/core/terrain-chunk.js';
+import {chunkCells, CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN, TerrainChunkBuilder} from '../../src/engine/core/terrain-chunk.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, CHUNK_SIDE, wrap} from '../../src/engine/core/planck.js';
 import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
-// Parity gate for the live passive path on the 5 cm Planck and full-resolution
-// 5 m chunks. LiveSession streams the load circle of 100 PL chunks around the
-// player into the shared World, publishes passive water Mixels at full 5 cm
+// Parity gate for the live passive path on the 10 cm Planck and full-resolution
+// 10 m chunks. LiveSession streams the load circle of 100 PL chunks around the
+// player into the shared World, publishes passive water Mixels at full 10 cm
 // resolution, and grounds the Player on solid World columns. The ocean
 // baseline is compared with the working legacy elevation/water baseline.
 
-// Legacy elevation works on 10 cm Plancks: one legacy Planck is 2 new Plancks.
+// Legacy elevation also works on 10 cm Plancks: one legacy Planck is one new Planck.
 const LEGACY_SCALE = PER_METER / 10;
 const legacyWet = (x, y, z) => y < 0 &&
   legacyElevation(Math.floor(x / LEGACY_SCALE), Math.floor(z / LEGACY_SCALE)) * LEGACY_SCALE <= y;
@@ -30,10 +30,10 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   const homePx = Math.floor((SIZE - 3) * PER_METER);
   const homeChunk = session.streamer.chunkAt(homePx, homePx);
   assert.ok(homeChunk, 'chunk under home is loaded');
-  assert.equal(homeChunk.edge, CHUNK, 'chunks are 100 Plancks = 5 m');
+  assert.equal(homeChunk.edge, CHUNK, 'chunks are 100 Plancks = 10 m');
   const homeCells = chunkCells(homePx, homePx);
   assert.equal(session.streamer.chunks.size, homeCells.length, 'the load circle is loaded');
-  assert.ok(homeCells.length > 9, 'the load circle holds more chunks than the old 3 x 3 court');
+  assert.ok(homeCells.length >= 4, 'the load circle holds the player chunk and its neighbours');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
   assert.equal(session.publisher.published.size, session.streamer.chunks.size);
   assert.equal(session.publisher.published.size, homeCells.length);
@@ -66,14 +66,16 @@ test('LiveSession loads a circle of chunks around the player with a clear inner 
   assert.deepEqual(new Set(session.streamer.chunks.keys()), new Set(cells.map(c => c.id)), 'loaded chunks match the load circle');
   const qx = Math.floor(px / CHUNK), qz = Math.floor(pz / CHUNK);
   const id = (dx, dz) => wrap(qx + dx, CHUNK_SIDE) + CHUNK_SIDE * wrap(qz + dz, CHUNK_SIDE);
+  const reach = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
   assert.equal(session.streamer.chunks.has(id(0, 0)), true, 'player chunk is loaded');
-  assert.equal(session.streamer.chunks.has(id(2, 2)), true, 'diagonal chunk inside the circle is loaded');
-  assert.equal(session.streamer.chunks.has(id(3, 3)), false, 'chunk beyond the load circle stays out');
-  assert.equal(session.streamer.chunks.has(id(3, 0)), false, 'chunk past the load circle along an axis stays out');
-  // The circle is centred on the player: a chunk and its opposite load together.
-  for (const [dx, dz] of [[2, 0], [0, 2], [2, 2], [2, 1], [1, 2], [-2, 1]])
-    assert.equal(session.streamer.chunks.has(id(dx, dz)), session.streamer.chunks.has(id(-dx, -dz)),
-      `circle is symmetric at ${dx},${dz}`);
+  // A chunk loads exactly when its square touches the load circle.
+  for (let dz = -3; dz <= 3; dz++) for (let dx = -3; dx <= 3; dx++) {
+    const x = (qx + dx) * CHUNK, z = (qz + dz) * CHUNK;
+    const ddx = Math.max(x - px, 0, px - (x + CHUNK));
+    const ddz = Math.max(z - pz, 0, pz - (z + CHUNK));
+    assert.equal(session.streamer.chunks.has(id(dx, dz)), Math.hypot(ddx, ddz) <= reach,
+      `chunk ${dx},${dz} follows the load circle`);
+  }
   // Every point of the clear circle sits in a loaded chunk.
   for (let a = 0; a < 16; a++) {
     const r = CLEAR_RADIUS * PER_METER;
@@ -95,14 +97,14 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   assert.equal(chunk.edge, CHUNK);
   assert.equal(session.streamer.chunks.size, chunkCells(lowPx, lowPz).length);
   const record = session.publisher.published.get(chunk.key);
-  assert.ok(record, 'the 5 m chunk publishes its water');
+  assert.ok(record, 'the 10 m chunk publishes its water');
   assert.ok(record.mixels.length > 0, 'deep ocean publishes water Mixels');
   const earth = session.world.materials.get('earth');
   const water = session.world.materials.get('water');
   let wet = 0, dry = 0;
 
-  // Every sampled 5 cm column matches the legacy ocean baseline in the same
-  // world (legacy samples one column per 10 cm).
+  // Every sampled 10 cm column matches the legacy ocean baseline in the same
+  // world (both use the 10 cm Planck).
   for (let lz = 3; lz < CHUNK; lz += 7) for (let lx = 4; lx < CHUNK; lx += 9) {
     const x = chunk.x + lx, z = chunk.z + lz;
     const bed = chunk.heights[lx + CHUNK * lz];
@@ -111,7 +113,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
     assert.equal(session.volume.surface(x, z), 0);
     assert.equal(session.world.topSolidAt(x, z), bed - 1, 'ground is the bed under water');
     assert.equal(session.world.topOccupiedAt(x, z), -1, 'water top is one Planck below sea level');
-    for (const y of [bed - 2, bed - 1, -200, -1, 0, 5]) {
+    for (const y of [bed - 2, bed - 1, -50, -1, 0, 5]) {
       const wetLegacy = legacyWet(x, y, z);
       assert.equal(session.volume.occupied(x, y, z), y >= bed && y < 0, `volume at ${x},${y},${z}`);
       if (y < bed) {
@@ -135,7 +137,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
     session.player.floor(lowCenter.x, lowCenter.z) >= session.player.column(lowPx, lowPz) / PER_METER - 1e-9,
     'player stands on the ocean bed, not the water');
 
-  // Every water Mixel in every loaded chunk is a full-resolution 5 cm prism
+  // Every water Mixel in every loaded chunk is a full-resolution 10 cm prism
   // of water, disjoint from the terrain Mixels.
   const terrainKeys = new Set();
   for (const loaded of session.streamer.chunks.values())
@@ -177,7 +179,7 @@ test('LiveSession farWater matches the legacy ocean baseline over loaded and unl
   for (let i = 0; i < PERIOD; i += 449)
     for (let k = 0; k < PERIOD; k += 557) {
       const x = i + 37, z = k + 29;
-      for (const y of [-2000, -1200, -150, 0, 50, 1500]) {
+      for (const y of [-2000, -1200, -600, -120, -100, -80, -50, -20, 0, 50, 150, 1500]) {
         const actual = session.farWater.occupied(x, y, z);
         assert.equal(actual, y < 0 && session.field.height(x, z) <= y, `farWater ${x},${y},${z}`);
         if (Math.abs(session.field.height(x, z) - y) > 24) {

@@ -179,7 +179,7 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
   const earth = world.materials.get('earth');
   const water = world.materials.get('water');
   // Publish water Mixels into the shared World for the column under (5, 5)
-  // Plancks (0.29 m, 0.29 m at the 5 cm Planck).
+  // Plancks (0.55 m, 0.55 m at the 10 cm Planck).
   world.addMixel(new Mixel(5, -10, 5, 4, 10, 4, water));
   const volume = new WaterVolume({world, settings: new WaterSettings({seaLevel: 0})});
   let columnCalls = 0;
@@ -187,8 +187,8 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
   volume.column = (x, z) => { columnCalls++; return column(x, z); };
 
   const camera = new T.PerspectiveCamera(68, 1, .035, 660);
-  // 0.29 m = 5.8 PL, inside the wet column at Planck (5, 5).
-  const origin = {x: 0.29, y: 20, z: 0.29};
+  // 0.55 m = 5.5 PL, inside the wet column at Planck (5, 5).
+  const origin = {x: 0.55, y: 20, z: 0.55};
   camera.position.set(origin.x, origin.y, origin.z);
   camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
   camera.updateMatrixWorld();
@@ -211,8 +211,8 @@ test('Inspector uses the column water ray walk, reports water first, and keeps s
 
   // A solid Mixel above the sea is hit before any water below it.
   plainWorld.addMixel(new Mixel(12, 5, 12, 4, 2, 4, earth));
-  // 0.64 m = 12.8 PL, inside the solid Mixel at x/z 12..15.
-  const solidOrigin = {x: 0.64, y: 20, z: 0.64};
+  // 1.25 m = 12.5 PL, inside the solid Mixel at x/z 12..15.
+  const solidOrigin = {x: 1.25, y: 20, z: 1.25};
   camera.position.set(solidOrigin.x, solidOrigin.y, solidOrigin.z);
   camera.updateMatrixWorld();
   const solidHit = plainInspector.pick(0, 0, solidOrigin);

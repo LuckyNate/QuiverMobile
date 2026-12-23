@@ -5,7 +5,7 @@
  *
  *   materials   one MaterialRegistry shared by view, solidity and collision
  *   partition   one fixed-location octree Partition of full Mixel records
- *   terrain     the loaded full-resolution 4 m terrain chunks (column heights
+ *   terrain     the loaded full-resolution 10 m terrain chunks (column heights
  *               and their greedy Mixel records) that live in the same World
  *
  * Rendering, physical solidity and material collision all query this same
@@ -82,7 +82,7 @@ export class World {
   /** Number of fixed octree roots currently present in the partition hash. */
   get chunkCount() { return this.partition.chunkCount; }
 
-  /** Number of loaded 4 m terrain chunks. */
+  /** Number of loaded 10 m terrain chunks. */
   get terrainChunkCount() { return this.terrain.size; }
 
   /** Number of stored full Mixel records, including hidden ones. */

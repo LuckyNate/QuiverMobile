@@ -1,5 +1,5 @@
 /**
- * TerrainChunkGpu — builds one full-resolution 5 cm terrain chunk on the GPU.
+ * TerrainChunkGpu — builds one full-resolution 10 cm terrain chunk on the GPU.
  *
  * The chunk builder runs on the Android (and desktop) GPU through a WebGL2
  * fragment-shader pipeline in an offscreen canvas. It produces the exact same
@@ -21,13 +21,13 @@
  *   RecordPass        one fragment per Mixel slot measures its Mixel
  *   TerrainChunkGpu   owns the resources, runs the passes, checks and falls back
  *
- * Pipeline for one 5 m chunk (100 x 100 Plancks at 5 cm)
+ * Pipeline for one 10 m chunk (100 x 100 Plancks at 10 cm)
  * ------------------------------------------------------
- *   1. HeightFieldPass: one fragment per 5 cm column evaluates the shared
+ *   1. HeightFieldPass: one fragment per 10 cm column evaluates the shared
  *      ElevationField formula in GLSL (integer lattice hash, smooth noise,
  *      periodic waves, Planck rounding) and writes `height + HEIGHT_BIAS` to a
  *      100 x 100 R32UI texture. GPU float math can round a height one Planck
- *      (5 cm) away from the CPU double field on rare columns.
+ *      (10 cm) away from the CPU double field on rare columns.
  *   2. HeightStatsPass (GPU reduction): one fragment per row folds the 100
  *      columns of that row into (min, max, solid volume); one fragment folds
  *      the 100 row results into the chunk totals. The CPU reads 3 words
@@ -93,7 +93,7 @@ const HEIGHT_OCTAVES = HEIGHT_FIELD.octaves
   .map(o => `${glf(o.amplitude)}*vnoise(x,z,${o.cells},period)`)
   .join('+');
 
-// One 5 cm column of the shared ElevationField: same lattice hash, noise
+// One 10 cm column of the shared ElevationField: same lattice hash, noise
 // octaves, periodic waves and Planck rounding as elevation-field.js.
 const HEIGHT_FRAGMENT = `#version 300 es
 precision highp float;
@@ -484,7 +484,7 @@ class GpuPass {
 // Fragment passes
 // ---------------------------------------------------------------------------
 
-/** Height pass: one fragment per 5 cm column writes height + HEIGHT_BIAS. */
+/** Height pass: one fragment per 10 cm column writes height + HEIGHT_BIAS. */
 class HeightFieldPass extends GpuPass {
   constructor(gl, vertex) {
     super(gl, vertex, HEIGHT_FRAGMENT, 'HeightFieldPass');
@@ -803,7 +803,7 @@ export class TerrainChunkGpu {
   }
 
   /**
-   * Build one 5 m terrain chunk (100 x 100 Plancks at 5 cm) on the GPU.
+   * Build one 10 m terrain chunk (100 x 100 Plancks at 10 cm) on the GPU.
    * Returns the same record shape as `TerrainChunkBuilder.buildChunk`, with
    * the CPU builder taking over if the GPU path fails on this chunk.
    *

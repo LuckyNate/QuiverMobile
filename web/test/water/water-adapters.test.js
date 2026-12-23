@@ -13,12 +13,13 @@ import {WetPlanckPublisher} from '../../src/engine/water/wet-plancks.js';
 const TILE = Object.freeze({i: 0, k: 0, x: 0, z: 0});
 
 // Ground above sea level (floor 10), a shelf at floor -10, a deep basin at
-// floor -20 and a shallow basin at floor -15. All inside tile (0, 0).
+// floor -20 and a shallow basin at floor -15. The ground and the shelf start
+// of tile (0, 0); the basins sit nearby for the world queries.
 function basinWorld() {
   const world = new World();
   const earth = world.materials.get('earth');
-  world.addMixel(new Mixel(0, 0, 0, 8, 10, 8, earth));
-  world.addMixel(new Mixel(10, -20, 10, 8, 10, 8, earth));
+  world.addMixel(new Mixel(0, 0, 0, 4, 10, ROOT, earth));
+  world.addMixel(new Mixel(8, -20, 0, 8, 10, 2 * ROOT, earth));
   world.addMixel(new Mixel(20, -30, 10, 4, 10, 4, earth));
   world.addMixel(new Mixel(24, -25, 10, 4, 10, 4, earth));
   return world;
@@ -129,10 +130,10 @@ test('WaterVolume answers the passive water interface and tracks core tile dirty
   volume.invalidate(10, -5);
   const lowTile = tileHash(0, -1);
   assert.deepEqual([...volume.dirty], [lowTile]);
-  volume.invalidate(20, -10);
+  volume.invalidate(12, -3);
   volume.invalidate(10, -5);
   assert.equal(volume.dirty.size, 1, 'dirty set holds one hash per core tile');
-  volume.invalidate(WIDTH + 10, 10);
+  volume.invalidate(WIDTH + 10, 5);
   assert.equal(volume.dirty.has(tileHash(1, 0)), true);
   volume.invalidate(10, ROOT + 5);
   assert.equal(volume.dirty.has(tileHash(0, 1)), true);
@@ -173,8 +174,8 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
   assert.ok(mixels.length > 0);
   assert.equal(publisher.mixelCount, mixels.length);
   assert.equal(world.mixelCount, terrainMixels + mixels.length);
-  // 48 shelf columns (8 x 6) x 10 + 16 deep columns x 20 + 16 shallow columns x 15.
-  assert.equal(sumVolume(mixels), 480 + 320 + 240);
+  // 64 shelf columns (8 x 8) in tile (0, 0), each 10 Plancks deep.
+  assert.equal(sumVolume(mixels), 64 * 10);
   for (const m of mixels) {
     assert.equal(m.occupant, water, 'water Mixels use the shared water material');
     assert.equal(m.occupant.solid, false);
@@ -210,12 +211,12 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
   }
 
   // Water shares the tree but is not ground: physical solidity skips it.
-  assert.equal(world.topOccupiedAt(10, 10), -1);
-  assert.equal(world.topSolidAt(10, 10), -11);
+  assert.equal(world.topOccupiedAt(10, 5), -1);
+  assert.equal(world.topSolidAt(10, 5), -11);
   assert.equal(world.topSolidAt(20, 10), -21);
   assert.equal(world.topSolidAt(0, 0), 9);
   const player = new Player({world});
-  assert.equal(player.column(10, 10), -10, 'player stands on the bed under water');
+  assert.equal(player.column(10, 5), -10, 'player stands on the bed under water');
   assert.equal(player.column(0, 0), 10);
 
   // Publishing the same tile again is idempotent and does not duplicate Mixels.
@@ -234,15 +235,15 @@ test('WetPlanckPublisher packs wet Plancks into full water Mixels in the shared 
   assert.equal(volume.dirty.has(tileHash(0, 0)), true);
   for (const [di, dk] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
     assert.equal(volume.dirty.has(tileHash(di, dk)), true, `removed neighbour ${di},${dk} dirty`);
-  assert.equal(world.materialAt(10, -5, 10), null);
-  assert.equal(world.materialAt(10, -11, 10), earth);
-  assert.equal(world.topSolidAt(10, 10), -11);
+  assert.equal(world.materialAt(10, -5, 5), null);
+  assert.equal(world.materialAt(10, -11, 5), earth);
+  assert.equal(world.topSolidAt(10, 5), -11);
 
   // Remove by tile hash.
   publisher.publish(TILE);
   volume.dirty.clear();
   assert.equal(publisher.remove(tileHash(0, 0)), true);
-  assert.equal(world.materialAt(10, -5, 10), null);
+  assert.equal(world.materialAt(10, -5, 5), null);
   assert.equal(volume.dirty.has(tileHash(0, 0)), true);
 });
 
@@ -255,7 +256,7 @@ test('WetPlanckPublisher emits one full Mixel for a tile-wide uniform wet layer'
   const mixels = publisher.publish(TILE);
   assert.ok(mixels.length >= 2);
   const full = mixels.find(m => m.y === -ROOT && m.maxY === 0);
-  assert.ok(full, 'layer -64..-1 is one full Mixel');
+  assert.ok(full, 'layer -8..-1 is one full Mixel');
   assert.equal(full.w, WIDTH);
   assert.equal(full.h, ROOT);
   assert.equal(full.l, ROOT);

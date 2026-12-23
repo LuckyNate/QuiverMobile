@@ -53,7 +53,7 @@ test('a full chunk-sized domain is one Mixel without enumerating smaller prisms'
   const result = packMixels({w: ROOT, h: ROOT, l: ROOT, solid: new Uint8Array(ROOT ** 3).fill(1)});
   assert.equal(result.length, 1);
   assert.equal(result[0].volume, ROOT ** 3);
-  assert.deepEqual(result[0].meters, {x: 0.8, y: 0.8, z: 0.8}, '16 Plancks at 5 cm');
+  assert.deepEqual(result[0].meters, {x: 0.8, y: 0.8, z: 0.8}, '8 Plancks at 10 cm');
 });
 
 test('greedy packing chooses the largest volume first', () => {

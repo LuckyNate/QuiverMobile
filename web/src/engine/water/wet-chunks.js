@@ -1,8 +1,8 @@
 /**
- * WetChunkPublisher — publishes one full-resolution 5 m terrain chunk's wet
+ * WetChunkPublisher — publishes one full-resolution 10 m terrain chunk's wet
  * Plancks into the shared World as full Mixels.
  *
- * Water columns are the chunk's 100 x 100 5 cm columns, aligned with its
+ * Water columns are the chunk's 100 x 100 10 cm columns, aligned with its
  * terrain columns. Each column has the terrain floor (from the chunk's cached
  * heights) and the water surface from the shared `WaterVolume` (flat sea
  * level plus quantized column waves). A column is wet over `[floor, surface)`.
@@ -63,7 +63,7 @@ export class WetChunkPublisher {
   }
 
   /**
-   * Pack one 4 m vertical chunk layer of water from cached column floors and
+   * Pack one 10 m vertical chunk layer of water from cached column floors and
    * tops. Returns one Mixel for a uniform full layer, packed column Mixels
    * for a partial layer, or an empty array when the layer holds no water.
    */
@@ -99,7 +99,7 @@ export class WetChunkPublisher {
 
   /**
    * Build the full record for one terrain chunk column: cached floors and
-   * water surfaces for every 5 cm column, the packed water Mixels of each
+   * water surfaces for every 10 cm column, the packed water Mixels of each
    * non-empty vertical chunk layer, and the flattened Mixel list.
    */
   buildRecord(chunk) {
