@@ -4,7 +4,9 @@
  * Wires the new classes into the live page: one shared World, fixed terrain
  * streaming, the 1-Planck column water volume with columnar waves and
  * wet-Planck publication, the new view classes and the new Player, Controls
- * and Hud.
+ * and Hud. Terrain chunks are built on the GPU (WebGL2 fragment shaders)
+ * when the platform has a WebGL2 offscreen canvas, with the CPU builder as
+ * the fallback.
  * There is no SPH worker, particle state or GPU water pass in this path.
  *
  * The legacy sandbox (game/sandbox.js plus engine/space/ and
@@ -24,7 +26,7 @@ import {LiveSession} from './live-session.js';
 export function startPassiveSandbox(app) {
   const hud = new Hud(app);
   const rig = new SceneRig({canvas: hud.canvas});
-  const session = new LiveSession();
+  const session = new LiveSession({gpu: true});
   const player = session.player;
   const overlay = new OverlayView({scene: rig.scene, field: session.field});
   const terrain = new TerrainView({scene: rig.scene, world: session.world, overlay});

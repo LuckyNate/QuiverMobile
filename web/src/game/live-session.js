@@ -14,6 +14,7 @@
 import {World} from '../engine/core/world.js';
 import {ElevationField} from '../engine/core/elevation-field.js';
 import {TerrainStreamer} from '../engine/core/terrain-streamer.js';
+import {TerrainChunkGpu} from '../engine/core/terrain-chunk-gpu.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, wrap} from '../engine/core/planck.js';
 import {Player, SIZE} from '../engine/play/player.js';
 import {WaterSettings} from '../engine/water/settings.js';
@@ -31,18 +32,22 @@ export class LiveSession {
    * @param {WaterSettings} [options.settings] passive water settings
    * @param {number} [options.budget=1] chunks built per streamer update
    * @param {ColumnWaveSolver} [options.wave] columnar wave solver for the live water
+   * @param {boolean} [options.gpu=false] build terrain chunks on the GPU when WebGL2 is available
    */
   constructor({
     world = new World(),
     field = new ElevationField(),
     settings = new WaterSettings(),
     budget = 1,
-    wave = null
+    wave = null,
+    gpu = false
   } = {}) {
     this.world = world;
     this.field = field;
     this.settings = settings;
-    this.streamer = new TerrainStreamer({world, field, budget});
+    // Build chunks on the GPU when asked and available; otherwise the CPU builder.
+    const builder = gpu ? TerrainChunkGpu.create({field, material: world.materials?.get?.('earth')}) : null;
+    this.streamer = new TerrainStreamer({world, field, budget, builder});
     this.wave = wave ?? new ColumnWaveSolver({
       seaLevel: settings.seaLevel, radius: 80, follow: 24, speed: 40, wind: 8
     });

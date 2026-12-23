@@ -21,6 +21,8 @@
  * the player walks near them.
  *
  * No mesh, face list or triangle is built here: terrain is full Mixels.
+ * `TerrainChunkBuilder` is the CPU builder and the reference for the GPU
+ * builder in `terrain-chunk-gpu.js` (WebGL2 fragment shaders, same record).
  */
 import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, chunkId, wrap} from './planck.js';
 import {Mixel} from './mixel.js';

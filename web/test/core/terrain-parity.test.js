@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {World} from '../../src/engine/core/world.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
 import {TerrainChunkBuilder, chunkCells, ringCells, CELLS, CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN} from '../../src/engine/core/terrain-chunk.js';
+import {TerrainChunkGpu} from '../../src/engine/core/terrain-chunk-gpu.js';
+import {TerrainStreamer} from '../../src/engine/core/terrain-streamer.js';
 import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, wrap} from '../../src/engine/core/planck.js';
 import {EARTH as LEGACY_EARTH, PER_METER as LEGACY_PER_METER, CHUNK as LEGACY_CHUNK} from '../../src/engine/space/mixel.js';
 import {elevation as legacyElevation, SIDE as LEGACY_SIDE} from '../../src/engine/space/sandbox.js';
@@ -181,5 +183,29 @@ test('two adjacent 5 m chunks meet with no gap and no overlap in the shared Worl
     assert.equal(hit.material, world.materials.get('earth'));
     assert.deepEqual([hit.x, hit.y, hit.z], [x, h - 1, z]);
     assert.ok(hit.mixel.contains(hit));
+  }
+});
+
+test('the GPU chunk builder returns null without WebGL2 and the streamer accepts a builder', () => {
+  const field = new ElevationField();
+  const world = new World();
+  const earth = world.materials.get('earth');
+  assert.equal(TerrainChunkGpu.create({field, material: earth}), null, 'Node has no WebGL2 canvas');
+  assert.throws(() => TerrainChunkGpu.create({field, material: null}), TypeError);
+  assert.throws(() => new TerrainStreamer({world, field, builder: {}}), TypeError);
+
+  const cpu = new TerrainChunkBuilder({field, material: earth});
+  let calls = 0;
+  const builder = {buildChunk(cx, cz) { calls++; return cpu.buildChunk(cx, cz); }};
+  const streamer = new TerrainStreamer({world, field, budget: 4, builder});
+  for (let n = 0; n < 60 && (n === 0 || streamer.pendingCount); n++) streamer.update(51000, 51000);
+  assert.ok(calls > 0, 'the streamer builds chunks through the injected builder');
+  assert.equal(world.terrainChunkCount, streamer.chunks.size);
+  assert.ok(streamer.chunkAt(51000, 51000));
+  // Every injected chunk is a real full-resolution chunk from the shared field.
+  for (const chunk of streamer.chunks.values()) {
+    assert.equal(chunk.edge, CHUNK);
+    assert.equal(chunk.heights.length, CELLS * CELLS);
+    assert.ok(chunk.mixels.length > 0);
   }
 });

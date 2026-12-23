@@ -5,7 +5,8 @@
  * Each update asks `chunkCells` for the wanted chunks that touch the load
  * circle around the player. A wanted chunk that already sits in the prefetch
  * cache is installed at once; a missing wanted chunk is built nearest-first
- * through `TerrainChunkBuilder` first and installed into the shared World when
+ * through `TerrainChunkBuilder` (or an injected builder such as the GPU
+ * `TerrainChunkGpu`) first and installed into the shared World when
  * the build is complete. The view keeps the inner clear circle solid and mists
  * across the band to the load circle, so a chunk that is still being built
  * stays hidden in the mist. A chunk that is fully built fades in from close to
@@ -31,19 +32,22 @@ export class TerrainStreamer {
    * @param {ElevationField} [options.field] height field to sample
    * @param {string} [options.materialId='earth'] terrain material id
    * @param {number} [options.budget=1] maximum chunks built per update
+   * @param {object} [options.builder] chunk builder with `buildChunk(cx, cz)`; defaults to the CPU `TerrainChunkBuilder`
    */
-  constructor({world, field = new ElevationField(), materialId = 'earth', budget = 1} = {}) {
+  constructor({world, field = new ElevationField(), materialId = 'earth', budget = 1, builder = null} = {}) {
     if (!world || typeof world.installTerrain !== 'function' || typeof world.removeTerrain !== 'function')
       throw new TypeError('TerrainStreamer needs a World');
     if (!Number.isInteger(budget) || budget < 1)
       throw new RangeError('TerrainStreamer budget must be a positive integer');
+    if (builder != null && typeof builder.buildChunk !== 'function')
+      throw new TypeError('TerrainStreamer builder must build chunks');
     const material = world.materials?.get?.(materialId);
     if (!material) throw new Error(`Terrain material is not registered: ${materialId}`);
     this.world = world;
     this.field = field;
     this.material = material;
     this.budget = budget;
-    this.builder = new TerrainChunkBuilder({field, material});
+    this.builder = builder ?? new TerrainChunkBuilder({field, material});
     /** Loaded chunks in the load circle, keyed by chunkId. */
     this.chunks = new Map();
     /** Built chunks of the prefetch ring around the load circle, keyed by chunkId. */

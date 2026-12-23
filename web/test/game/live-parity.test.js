@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LiveSession} from '../../src/game/live-session.js';
-import {chunkCells, CLEAR_RADIUS} from '../../src/engine/core/terrain-chunk.js';
+import {chunkCells, CLEAR_RADIUS, TerrainChunkBuilder} from '../../src/engine/core/terrain-chunk.js';
 import {PER_METER, PERIOD, LIMIT, CHUNK, CHUNK_SIDE, wrap} from '../../src/engine/core/planck.js';
 import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
@@ -189,4 +189,20 @@ test('LiveSession farWater matches the legacy ocean baseline over loaded and unl
     }
   assert.ok(wet > 50 && dry > 1000, 'samples cover ocean and land columns');
   assert.equal(session.farWater.dirty, session.volume.dirty);
+});
+
+test('LiveSession asks for GPU chunks and falls back to the CPU builder without WebGL2', () => {
+  const session = new LiveSession({gpu: true});
+  assert.ok(session.streamer.builder instanceof TerrainChunkBuilder, 'Node has no WebGL2, so the CPU builder is used');
+  session.update(102.5, 102.5);
+  const px = Math.floor(102.5 * PER_METER), pz = px;
+  const chunk = session.streamer.chunkAt(px, pz);
+  assert.ok(chunk, 'the player chunk is loaded');
+  const ref = new TerrainChunkBuilder({field: session.field, material: session.world.materials.get('earth')})
+    .buildChunk(Math.floor(px / CHUNK), Math.floor(pz / CHUNK));
+  assert.equal(chunk.key, ref.key);
+  assert.deepEqual(chunk.heights, ref.heights);
+  assert.equal(chunk.low, ref.low);
+  assert.equal(chunk.high, ref.high);
+  assert.equal(chunk.mixels.length, ref.mixels.length);
 });
