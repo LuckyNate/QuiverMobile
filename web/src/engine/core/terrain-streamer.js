@@ -7,8 +7,8 @@
  * installed at once; a missing wanted chunk is built nearest-first through
  * `TerrainChunkBuilder` first and installed into the shared World when the
  * build is complete. Until then the area stays obscured by the dither and the
- * heightfield. Every add is marked `instant`, so the view reveals it at once
- * with no fade. Chunks that leave the court retire only after every wanted
+ * heightfield. The view fades every add in from close to far as soon as the
+ * chunk is fully built. Chunks that leave the court retire only after every wanted
  * chunk is loaded, so terrain under and ahead of the player streams in before
  * old chunks leave. Retired records stay in the cache while they are part of
  * the next ring.
@@ -17,7 +17,7 @@
  * ring around the court (`ringCells`), nearest to the direction of travel
  * first, so the chunk in front of the player is ready before the court
  * shifts. `changes` lists every add and remove for the view shell, which
- * shows `instant` adds at once and dithered-fades chunks in and out.
+ * dithered-fades chunks in from close to far and out.
  */
 import {wrap, PERIOD, CHUNK, chunkId} from './planck.js';
 import {ElevationField} from './elevation-field.js';
@@ -53,7 +53,7 @@ export class TerrainStreamer {
     this.ring = new Set();
     /** Missing wanted chunks, nearest first. */
     this.pending = [];
-    /** Adds and removes of the last update: {type, id, chunk, instant?}. */
+    /** Adds and removes of the last update: {type, id, chunk}. */
     this.changes = [];
     this.version = 0;
     this.position = null;
@@ -88,11 +88,11 @@ export class TerrainStreamer {
       if (this.chunks.has(leaf.id)) continue;
       const cached = this.cache.get(leaf.id);
       if (cached) {
-        // Prefetched chunk: install now and tell the view to show it at once.
+        // Prefetched chunk: install now; the view fades it in as soon as ready.
         this.cache.delete(leaf.id);
         this.world.installTerrain(cached);
         this.chunks.set(cached.key, cached);
-        this.changes.push({type: 'add', id: cached.key, chunk: cached, instant: true});
+        this.changes.push({type: 'add', id: cached.key, chunk: cached});
         continue;
       }
       pending.push(leaf);
@@ -105,10 +105,10 @@ export class TerrainStreamer {
       const job = pending.shift();
       if (this.chunks.has(job.id) || !wanted.has(job.id)) continue;
       const record = this.builder.buildChunk(job.cx, job.cz);
-      // Show the chunk only now that it is fully built, with no fade.
+      // Show the chunk only now that it is fully built; the view fades it in.
       this.world.installTerrain(record);
       this.chunks.set(record.key, record);
-      this.changes.push({type: 'add', id: record.key, chunk: record, instant: true});
+      this.changes.push({type: 'add', id: record.key, chunk: record});
       built++;
     }
     this.pending = pending;

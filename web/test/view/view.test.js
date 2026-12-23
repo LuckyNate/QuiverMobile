@@ -128,6 +128,26 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.batch(tileHash(1, 0)), null);
   assert.equal(terrain.apply([{type: 'remove', id: tileHash(1, 0)}]), false);
 
+  // Chunks outside the camera view are not drawn but stay loaded; turning
+  // back to them shows them at once.
+  const chunkC = {key: 6000, cx: 0, cy: 0, cz: 0, edge: CHUNK, x: 0, z: 0, low: 10, high: 20, mixels: [m1]};
+  assert.ok(terrain.install(chunkC));
+  const culled = terrain.batch(6000);
+  const camera = new T.PerspectiveCamera(68, 1, .035, 660);
+  camera.position.set(2, 2, 8);
+  camera.rotation.set(0, 0, 0, 'YXZ');
+  terrain.pose(new T.Vector3(2, 2, 8), camera);
+  assert.equal(culled.mesh.visible, true, 'chunk in front of the camera is drawn');
+  camera.rotation.set(0, Math.PI, 0, 'YXZ');
+  terrain.pose(new T.Vector3(2, 2, 8), camera);
+  assert.equal(culled.mesh.visible, false, 'chunk behind the camera is not drawn');
+  assert.equal(terrain.batch(6000), culled, 'chunk behind the camera stays loaded');
+  assert.equal(world.mixels.has(m1), true, 'its World Mixels stay stored');
+  camera.rotation.set(0, 0, 0, 'YXZ');
+  terrain.pose(new T.Vector3(2, 2, 8), camera);
+  assert.equal(culled.mesh.visible, true, 'chunk shows at once when the camera turns back');
+  terrain.remove(6000);
+
   // Dithered LOD replacement: a new chunk fades in while the replaced chunk
   // fades out; step() advances both and disposes the old chunk at fade 0.
   const chunkA = {key: 5000, cx: 0, cy: 0, cz: 0, lod: 1, cell: 2, edge: CHUNK * 2, x: 0, z: 0, mixels: [m1]};
@@ -166,7 +186,8 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.ok(shader.vertexShader.includes('aGrid'));
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
   assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
-  assert.ok(shader.fragmentShader.includes('dither>=vFade'));
+  assert.ok(shader.fragmentShader.includes('cameraPosition'));
+  assert.ok(shader.fragmentShader.includes('order>=vFade'));
 
   assert.throws(() => new TerrainView({}), TypeError);
   assert.throws(() => new TerrainView({scene, world: {}}), TypeError);

@@ -105,9 +105,10 @@ export function startPassiveSandbox(app) {
       session.stepWater(STEP, player.waterBody);
       sync(session.takeChanges());
       terrain.step(STEP);
-      terrain.pose(player);
+      rig.pose(player, player.yaw, player.pitch);
+      terrain.pose(player, rig.camera);
       water.tick(now);
-      rig.draw(player, player.yaw, player.pitch);
+      rig.render();
       frames++;
       hud.expire(now);
       if (now - tick > 250) {

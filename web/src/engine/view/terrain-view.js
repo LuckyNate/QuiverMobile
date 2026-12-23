@@ -20,11 +20,15 @@
  * the last 1.5 m at the court edge dithers, from solid at 4.5 m from the
  * court centre to gone at the court edge (6 m), into the smooth heightfield
  * that OverlayView draws behind it.
- * `apply(changes, {dither: true})` fades new chunks in from 0 while removed
- * chunks fade out to 0, and `step(dt)` advances those fades; a chunk is
- * disposed only after its fade reaches 0. An add marked `instant` (a fully
- * built chunk from the streamer, cached or not) is shown at once with no
- * fade; an unbuilt chunk is never drawn.
+ * `apply(changes, {dither: true})` fades every new chunk in from close to far
+ * as soon as it is ready while removed chunks fade out to 0, and `step(dt)`
+ * advances those fades; a chunk is disposed only after its fade reaches 0.
+ * A chunk is shown only once it is fully built; an unbuilt chunk is never
+ * drawn. The shader orders the fade-in by distance from the camera, so near
+ * fragments appear first and far fragments last.
+ * `pose(position, camera)` hides batches outside the camera view: chunks
+ * behind the player stay loaded in the World but are not drawn, and they show
+ * at once when the camera turns back to them.
  * `apply(changes)` without `dither` installs and removes immediately. Visibility stays a display choice: no
  * world record is ever edited or removed for display reasons.
  *
@@ -46,9 +50,12 @@ const DITHER_WIDTH = 1.5;
 const FADE_START = COURT_HALF - DITHER_WIDTH;
 const FADE_END = COURT_HALF;
 
-/** Seconds to dither-fade a replacement chunk in or an old chunk out. */
+/** Seconds to dither-fade a new chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;
 export const DITHER_OUT = 0.3;
+
+/** Metres over which a fade-in sweeps from close to far. */
+const SWEEP_SPAN = 12;
 
 /** Ground, soil and hill palette shader shared with the far overlay patches. */
 export const TERRAIN_PALETTE = `
@@ -62,6 +69,10 @@ vec3 ground(float h){
 
 /** Nearest periodic copy of a position in metres around a reference. */
 const nearest = (v, reference) => reference + wrap(v - reference + SIZE / 2, SIZE) - SIZE / 2;
+
+const frustum = new T.Frustum();
+const projView = new T.Matrix4();
+const box = new T.Box3();
 
 /**
  * Matrix that scales the unit box to a Mixel's extents in metres and moves it
@@ -123,7 +134,9 @@ export class TerrainView {
     float fade=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},edge);
     float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     float dither=fract(threshold+.3819);
-    if(threshold<fade||dither>=vFade)discard;
+    // Fade in from close to far: near fragments reveal first.
+    float order=mix(clamp(length(wp.xz-cameraPosition.xz)/${SWEEP_SPAN.toFixed(1)},0.,1.),dither,.3);
+    if(threshold<fade||(vFade<1.&&order>=vFade))discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
     vec2 tile=floor(mod(wp.xz,${SIZE}.)*2.);
     float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
@@ -172,9 +185,9 @@ export class TerrainView {
       live.removing = false;
       live.target = 1;
       live.rate = 1 / DITHER_IN;
-      live.fade = start;
+      live.fade = Math.max(live.fade, start);
       const attr = live.geometry.attributes.aFade;
-      attr.array.fill(start);
+      attr.array.fill(live.fade);
       attr.needsUpdate = true;
       return live;
     }
@@ -253,7 +266,7 @@ export class TerrainView {
     for (const change of changes) {
       if (change.type === 'add') {
         const chunk = change.chunk ?? change.tile;
-        const start = dither && this.batches.size && !change.instant ? 0 : 1;
+        const start = dither ? 0 : 1;
         if (this.install(chunk, {fade: start})) changed = true;
       } else if (change.type === 'remove') {
         if (this.remove(change.id, {dither})) changed = true;
@@ -288,22 +301,39 @@ export class TerrainView {
     return active;
   }
 
-  /** Place each chunk batch at its nearest periodic copy around the camera. */
-  pose(position) {
+  /**
+   * Place each chunk batch at its nearest periodic copy around the camera.
+   * When `camera` is given, batches outside its view are hidden: chunks
+   * behind the player stay loaded in the World and are not drawn until the
+   * camera turns back to them.
+   */
+  pose(position, camera = null) {
     // Court centre is the middle of the chunk that holds the player.
     const qx = Math.floor(position.x * PER_METER / CHUNK);
     const qz = Math.floor(position.z * PER_METER / CHUNK);
     this.court.value.set((qx + .5) * CHUNK / PER_METER, (qz + .5) * CHUNK / PER_METER);
-    for (const {chunk, mesh} of this.batches.values())
-      mesh.position.set(
-        nearest(chunk.x / PER_METER, position.x), 0,
-        nearest(chunk.z / PER_METER, position.z)
-      );
+    if (camera) {
+      camera.updateMatrixWorld();
+      projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(projView);
+    }
+    for (const {chunk, mesh} of this.batches.values()) {
+      const x = nearest(chunk.x / PER_METER, position.x);
+      const z = nearest(chunk.z / PER_METER, position.z);
+      mesh.position.set(x, 0, z);
+      if (!camera) { mesh.visible = true; continue; }
+      const edge = (chunk.edge ?? ROOT) / PER_METER;
+      const low = Number.isFinite(chunk.low) ? chunk.low : 0;
+      const high = Number.isFinite(chunk.high) ? chunk.high : low;
+      box.min.set(x, Math.min(low, high) / PER_METER - .1, z);
+      box.max.set(x + edge, Math.max(low, high) / PER_METER + .1, z + edge);
+      mesh.visible = frustum.intersectsBox(box);
+    }
   }
 
   /** Pose the batches and return the number of drawn Mixels. */
-  render(position) {
-    this.pose(position);
+  render(position, camera = null) {
+    this.pose(position, camera);
     return this.count;
   }
 
