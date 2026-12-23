@@ -6,15 +6,22 @@
  * address (px, pz) returns one integer height in Plancks: the terrain is solid
  * at every Planck with y < height and empty at y >= height.
  *
+ * The height formula terms (base, waves and noise octaves) live in
+ * `terrain-spec.js` as `HEIGHT_FIELD`, so the CPU field and the GPU height
+ * pass in `terrain-chunk-gpu.js` evaluate the same numbers. The integer
+ * lattice hash and the smooth interpolation are duplicated in the GLSL shader
+ * because GLSL cannot import JavaScript; the parity tests check both paths.
+ *
  * X and Z repeat with the world period PERIOD = 20000 PL. The field is purely
  * horizontal: it has no mesh, no triangles and no stored copy of the world.
- * TerrainTileBuilder samples it into tile records; simulation and view queries
- * can call `height()` at any time.
+ * TerrainTileBuilder and TerrainChunkBuilder sample it into chunk records;
+ * simulation and view queries can call `height()` at any time.
  *
  * Parity with the legacy elevation function is checked in
  * test/core/terrain-parity.test.js.
  */
 import {PERIOD, PER_METER, WIDTH, ROOT} from './planck.js';
+import {HEIGHT_FIELD} from './terrain-spec.js';
 
 /** Integer lattice value in [-1, 1) for one periodic noise grid point. */
 function lattice(x, z) {
@@ -46,7 +53,8 @@ export class ElevationField {
 
   /**
    * Terrain height at horizontal Planck column (px, pz), in Plancks.
-   * The column centre is sampled; X and Z wrap over the period.
+   * The column centre is sampled; X and Z wrap over the period. The terms
+   * are added in `HEIGHT_FIELD` order so the GPU shader gives the same float.
    * @returns {number} integer height in Plancks
    */
   height(px, pz) {
@@ -56,9 +64,13 @@ export class ElevationField {
     const x = px - p * Math.floor(px / p) + 0.5;
     const z = pz - p * Math.floor(pz / p) + 0.5;
     const a = x * 2 * Math.PI / p, b = z * 2 * Math.PI / p;
-    const h = 3 + 6 * Math.cos(a * 2 + b) + 4 * Math.sin(b * 3 - a) +
-      7 * this.noise(x, z, 5) + 2.7 * this.noise(x, z, 11) + 0.9 * this.noise(x, z, 23) +
-      0.21 * this.noise(x, z, 59) + 0.065 * this.noise(x, z, 131);
+    let h = HEIGHT_FIELD.base;
+    for (const wave of HEIGHT_FIELD.waves)
+      h += wave.amplitude * (wave.fn === 'cos'
+        ? Math.cos(a * wave.aScale + b * wave.bScale)
+        : Math.sin(a * wave.aScale + b * wave.bScale));
+    for (const octave of HEIGHT_FIELD.octaves)
+      h += octave.amplitude * this.noise(x, z, octave.cells);
     return Math.round(h * PER_METER);
   }
 

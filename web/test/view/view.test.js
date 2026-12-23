@@ -6,7 +6,10 @@ import {Mixel} from '../../src/engine/core/mixel.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
 import {WIDTH, ROOT, CHUNK, PERIOD, LIMIT, PER_METER, tileHash, wrap} from '../../src/engine/core/planck.js';
 import {SceneRig} from '../../src/engine/view/scene-rig.js';
-import {TerrainView, mixelMatrix} from '../../src/engine/view/terrain-view.js';
+import {TerrainView, mixelMatrix, BLOOM_BAND} from '../../src/engine/view/terrain-view.js';
+import {
+  MIST_INNER, MIST_OUTER, MIST_WISP_AMPLITUDE, MIST_DISSOLVE_START, GRASS_TINT_FREQUENCY
+} from '../../src/engine/core/terrain-spec.js';
 import {OverlayView} from '../../src/engine/view/overlay-view.js';
 import {WaterView} from '../../src/engine/view/water-view.js';
 import {Inspector} from '../../src/engine/view/inspector.js';
@@ -190,12 +193,16 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.material.transparent, false, 'the mist stays opaque so the ground never goes see-through');
   assert.ok(shader.uniforms.time, 'mist clock uniform');
   assert.ok(shader.fragmentShader.includes('length(wp.xz-cameraPosition.xz)'), 'mist is a circle around the player');
-  assert.ok(shader.fragmentShader.includes('smoothstep(7.00,10.00,radius+wisp*1.2)'), 'clear circle inside the load circle');
+  assert.ok(shader.fragmentShader.includes(`smoother(${MIST_INNER.toFixed(2)},${MIST_OUTER.toFixed(2)},radius+wisp*${MIST_WISP_AMPLITUDE.toFixed(2)})`), 'wide mist band between the clear and load circles');
   assert.ok(shader.uniforms.haze && shader.uniforms.hazeNear && shader.uniforms.hazeFar, 'mist haze uniforms');
   assert.ok(shader.fragmentShader.includes('cameraPosition'));
   assert.ok(shader.fragmentShader.includes('mist('));
   assert.ok(shader.fragmentShader.includes('gl_FragColor.rgb=mix(gl_FragColor.rgb,mistCol,mistAmt)'));
-  assert.ok(shader.fragmentShader.includes('mistAmt>=.995'));
+  assert.ok(shader.fragmentShader.includes(`dissolve=smoothstep(${MIST_DISSOLVE_START.toFixed(2)},1.,mistAmt)`));
+  assert.ok(shader.fragmentShader.includes('if(dissolve>ign(gl_FragCoord.xy+vec2(19.,7.)))discard'), 'the far handover dissolves with a screen-space dither');
+  assert.ok(shader.fragmentShader.includes(`floor(mod(wp.xz,${PERIOD / PER_METER}.)*${GRASS_TINT_FREQUENCY.toFixed(2)})`), 'the grass grain pattern scales with the Planck size');
+  assert.ok(shader.fragmentShader.includes(`/${BLOOM_BAND.toFixed(2)}`), 'the chunk bloom dither uses a wide band');
+  assert.ok(shader.fragmentShader.includes('if(bloom<=ign(gl_FragCoord.xy+vec2(37.,17.)))discard'), 'new chunks bloom through a soft dither');
   assert.ok(shader.fragmentShader.includes('vNear'));
   assert.ok(shader.vertexShader.includes('vNear'));
 

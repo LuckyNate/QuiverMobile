@@ -8,52 +8,167 @@
  * partition through World.addMixels; the terrain chunk record is only the
  * streaming and draw unit.
  *
- * `chunkCells(px, pz)` returns the circle of 5 m chunks that touch the load
- * circle around the player (`LOAD_RADIUS`), nearest first. Every point of the
- * clear circle (`CLEAR_RADIUS`) and of the mist band between the two circles
- * sits on loaded terrain. The view draws the inner circle solid and mists to
- * the smooth heightfield (OverlayView) across the band; the load circle keeps
- * one chunk of built terrain outside the mist so the mist never opens onto a
- * missing chunk.
+ * Everything numeric comes from `terrain-spec.js`:
  *
- * `ringCells(px, pz)` returns the prefetch ring just outside the load circle,
- * nearest to a bias point first, so the streamer builds those chunks before
- * the player walks near them.
+ *   CHUNK_PLANCKS   100 PL per chunk edge (5 m at 20 PL/m)
+ *   CLEAR_RADIUS    5 m   inner clear circle (no mist inside it)
+ *   LOAD_RADIUS     10 m  outer full-mist circle
+ *   LOAD_MARGIN     0.75 m extra loaded reach past the load circle
+ *   PREFETCH_RADIUS 15 m  outer edge of the prefetch ring
  *
- * No mesh, face list or triangle is built here: terrain is full Mixels.
- * `TerrainChunkBuilder` is the CPU builder and the reference for the GPU
- * builder in `terrain-chunk-gpu.js` (WebGL2 fragment shaders, same record).
+ * Classes and helpers in this file:
+ *
+ *   ChunkCell          one chunk square in the load or prefetch ring
+ *   ChunkRing          circle selection: load cells and prefetch cells
+ *   TerrainChunkBuilder CPU chunk builder and reference for the GPU builder
+ *   createChunkRecord  builds the plain chunk record both builders return
+ *
+ * `chunkCells(px, pz)` and `ringCells(px, pz, biasX, biasZ)` are thin
+ * function wrappers around the shared `chunkRing` planner, kept for callers
+ * and tests that import functions.
+ *
+ * The load circle: `chunkCells` returns every 5 m chunk whose square is within
+ * `LOAD_REACH_PLANCKS` of the player, nearest first. Every point of the clear
+ * circle and of the mist band between the two circles sits on loaded terrain.
+ * The view draws the inner circle solid and mists to the smooth heightfield
+ * (OverlayView) across the band; the load circle keeps built terrain one
+ * chunk outside the mist so the mist never opens onto a missing chunk.
+ *
+ * The prefetch ring: `ringCells` returns the chunks between the load circle
+ * and the prefetch circle, sorted by distance to a bias point (the streamer
+ * passes a point 2 m ahead in the walk direction).
+ *
+ * No mesh, face list or triangle is built here: terrain is full Mixels. The
+ * GPU builder in `terrain-chunk-gpu.js` returns the same record through the
+ * same `createChunkRecord` helper.
  */
-import {CHUNK, CHUNK_SIDE, LIMIT, PERIOD, PER_METER, chunkId, wrap} from './planck.js';
+import {CHUNK_SIDE, LIMIT, PERIOD, chunkId, wrap} from './planck.js';
 import {Mixel} from './mixel.js';
 import {packHeightSlabs} from './packer.js';
 import {ElevationField} from './elevation-field.js';
+import {
+  CHUNK_PLANCKS, CHUNK_COLUMNS, CHUNK_COLUMN_COUNT,
+  FIRST_LAYER, LAST_LAYER, FIRST_LAYER_PLANCK,
+  CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN, PREFETCH_RADIUS,
+  LOAD_REACH_PLANCKS, PREFETCH_REACH_PLANCKS
+} from './terrain-spec.js';
+export {CLEAR_RADIUS, LOAD_RADIUS, LOAD_MARGIN, PREFETCH_RADIUS};
 
 /** Columns along one chunk edge (100 full-resolution 5 cm columns). */
-export const CELLS = CHUNK;
-/** Clear circle around the player in metres: no mist inside it. */
-export const CLEAR_RADIUS = 7;
-/** Full-mist circle around the player in metres. */
-export const LOAD_RADIUS = 10;
-/** Extra load reach in metres so drifting mist at the full-mist circle stays on loaded terrain. */
-export const LOAD_MARGIN = .75;
-/** Prefetch circle around the player in metres: the ring lies between the load and prefetch circles. */
-export const PREFETCH_RADIUS = LOAD_RADIUS + CHUNK / PER_METER;
+export const CELLS = CHUNK_COLUMNS;
 
-const LOAD_REACH = (LOAD_RADIUS + LOAD_MARGIN) * PER_METER;
-const RING_REACH = (PREFETCH_RADIUS + LOAD_MARGIN) * PER_METER;
-
-/** Shortest signed periodic distance from a point to one chunk interval. */
-function intervalDistance(p, a, b) {
-  const m = Math.round(((a + b) / 2 - p) / PERIOD);
-  const q = p + m * PERIOD;
-  return q < a ? a - q : q >= b ? q - b : 0;
+/**
+ * One 5 m chunk square in the load circle or the prefetch ring.
+ * `x` and `z` are the chunk's minimum Planck corner; `distance` is the
+ * shortest periodic distance in Plancks from the sort point to the square.
+ */
+export class ChunkCell {
+  /**
+   * @param {number} cx wrapped chunk coordinate on X
+   * @param {number} cz wrapped chunk coordinate on Z
+   * @param {number} distance sort distance in Plancks
+   */
+  constructor(cx, cz, distance) {
+    this.cx = cx;
+    this.cz = cz;
+    this.id = chunkId(cx, cz);
+    this.x = cx * CHUNK_PLANCKS;
+    this.z = cz * CHUNK_PLANCKS;
+    this.edge = CHUNK_PLANCKS;
+    this.distance = distance;
+  }
 }
 
-/** Shortest periodic distance in Plancks from a point to one chunk square. */
-function chunkDistance(px, pz, x, z) {
-  return Math.hypot(intervalDistance(px, x, x + CHUNK), intervalDistance(pz, z, z + CHUNK));
+/**
+ * ChunkRing — chooses the 5 m chunks of the load circle and the prefetch ring.
+ * Distances wrap on the fixed periodic world (PERIOD Plancks on X and Z).
+ */
+export class ChunkRing {
+  /**
+   * @param {object} [options]
+   * @param {number} [options.loadReach=LOAD_REACH_PLANCKS] load radius in Plancks
+   * @param {number} [options.prefetchReach=PREFETCH_REACH_PLANCKS] prefetch radius in Plancks
+   */
+  constructor({
+    loadReach = LOAD_REACH_PLANCKS,
+    prefetchReach = PREFETCH_REACH_PLANCKS
+  } = {}) {
+    this.loadReach = loadReach;
+    this.prefetchReach = prefetchReach;
+  }
+
+  /** Shortest signed periodic distance from a point to one chunk interval. */
+  intervalDistance(p, a, b) {
+    const turns = Math.round(((a + b) / 2 - p) / PERIOD);
+    const q = p + turns * PERIOD;
+    return q < a ? a - q : q >= b ? q - b : 0;
+  }
+
+  /** Shortest periodic distance in Plancks from a point to one chunk square. */
+  squareDistance(px, pz, x, z) {
+    return Math.hypot(
+      this.intervalDistance(px, x, x + CHUNK_PLANCKS),
+      this.intervalDistance(pz, z, z + CHUNK_PLANCKS)
+    );
+  }
+
+  /** Candidate chunk coordinates overlapping the square around (px, pz). */
+  bounds(px, pz, reach) {
+    return {
+      x0: Math.floor((px - reach) / CHUNK_PLANCKS), x1: Math.floor((px + reach) / CHUNK_PLANCKS),
+      z0: Math.floor((pz - reach) / CHUNK_PLANCKS), z1: Math.floor((pz + reach) / CHUNK_PLANCKS)
+    };
+  }
+
+  /**
+   * Every 5 m chunk that touches the load circle, nearest first.
+   * @param {number} px horizontal Planck position
+   * @param {number} pz horizontal Planck position
+   * @returns {ChunkCell[]}
+   */
+  loadCells(px, pz) {
+    if (!Number.isFinite(px) || !Number.isFinite(pz))
+      throw new TypeError('chunkCells position must be finite numbers');
+    const {x0, x1, z0, z1} = this.bounds(px, pz, this.loadReach);
+    const out = [];
+    for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
+      const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
+      const distance = this.squareDistance(px, pz, cx * CHUNK_PLANCKS, cz * CHUNK_PLANCKS);
+      if (distance > this.loadReach) continue;
+      out.push(new ChunkCell(cx, cz, distance));
+    }
+    out.sort((a, b) => a.distance - b.distance || a.id - b.id);
+    return out;
+  }
+
+  /**
+   * Chunks between the load circle and the prefetch circle, nearest to the
+   * bias point first.
+   * @param {number} px horizontal Planck position
+   * @param {number} pz horizontal Planck position
+   * @param {number} [biasX=px] horizontal Planck point to sort the ring around
+   * @param {number} [biasZ=pz] horizontal Planck point to sort the ring around
+   * @returns {ChunkCell[]}
+   */
+  prefetchCells(px, pz, biasX = px, biasZ = pz) {
+    if (!Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(biasX) || !Number.isFinite(biasZ))
+      throw new TypeError('ringCells position must be finite numbers');
+    const {x0, x1, z0, z1} = this.bounds(px, pz, this.prefetchReach);
+    const out = [];
+    for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
+      const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
+      const x = cx * CHUNK_PLANCKS, z = cz * CHUNK_PLANCKS;
+      const load = this.squareDistance(px, pz, x, z);
+      if (load <= this.loadReach || load > this.prefetchReach) continue;
+      out.push(new ChunkCell(cx, cz, this.squareDistance(biasX, biasZ, x, z)));
+    }
+    out.sort((a, b) => a.distance - b.distance || a.id - b.id);
+    return out;
+  }
 }
+
+/** Shared ring planner used by the streamer and the wrapper functions. */
+export const chunkRing = new ChunkRing();
 
 /**
  * The circle of 5 m terrain chunks around a horizontal Planck position that
@@ -61,56 +176,58 @@ function chunkDistance(px, pz, x, z) {
  * clear circle and the whole mist band.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
- * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
+ * @returns {ChunkCell[]}
  */
 export function chunkCells(px, pz) {
-  if (!Number.isFinite(px) || !Number.isFinite(pz))
-    throw new TypeError('chunkCells position must be finite numbers');
-  const x0 = Math.floor((px - LOAD_REACH) / CHUNK), x1 = Math.floor((px + LOAD_REACH) / CHUNK);
-  const z0 = Math.floor((pz - LOAD_REACH) / CHUNK), z1 = Math.floor((pz + LOAD_REACH) / CHUNK);
-  const out = [];
-  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
-    const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
-    const x = cx * CHUNK, z = cz * CHUNK;
-    const distance = chunkDistance(px, pz, x, z);
-    if (distance > LOAD_REACH) continue;
-    out.push({cx, cz, id: chunkId(cx, cz), x, z, edge: CHUNK, distance});
-  }
-  out.sort((a, b) => a.distance - b.distance || a.id - b.id);
-  return out;
+  return chunkRing.loadCells(px, pz);
 }
 
 /**
- * The prefetch ring of 5 m terrain chunks just outside the load circle: the
- * chunks that touch the prefetch circle but not the load circle, nearest to
- * the bias point first. The streamer builds this ring ahead of time so a
- * chunk is ready before the player walks near it.
+ * The prefetch ring of 5 m terrain chunks just outside the load circle,
+ * nearest to the bias point first.
  * @param {number} px horizontal Planck position
  * @param {number} pz horizontal Planck position
  * @param {number} [biasX=px] horizontal Planck point to sort the ring around
  * @param {number} [biasZ=pz] horizontal Planck point to sort the ring around
- * @returns {Array<{cx:number,cz:number,id:number,x:number,z:number,edge:number,distance:number}>}
+ * @returns {ChunkCell[]}
  */
 export function ringCells(px, pz, biasX = px, biasZ = pz) {
-  if (!Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(biasX) || !Number.isFinite(biasZ))
-    throw new TypeError('ringCells position must be finite numbers');
-  const x0 = Math.floor((px - RING_REACH) / CHUNK), x1 = Math.floor((px + RING_REACH) / CHUNK);
-  const z0 = Math.floor((pz - RING_REACH) / CHUNK), z1 = Math.floor((pz + RING_REACH) / CHUNK);
-  const out = [];
-  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
-    const cx = wrap(ix, CHUNK_SIDE), cz = wrap(iz, CHUNK_SIDE);
-    const x = cx * CHUNK, z = cz * CHUNK;
-    const load = chunkDistance(px, pz, x, z);
-    if (load <= LOAD_REACH || load > RING_REACH) continue;
-    const distance = chunkDistance(biasX, biasZ, x, z);
-    out.push({cx, cz, id: chunkId(cx, cz), x, z, edge: CHUNK, distance});
-  }
-  out.sort((a, b) => a.distance - b.distance || a.id - b.id);
-  return out;
+  return chunkRing.prefetchCells(px, pz, biasX, biasZ);
+}
+
+/**
+ * Build the plain chunk record shared by the CPU and GPU builders:
+ *
+ *   key     canonical chunkId (cx + CHUNK_SIDE * cz, both wrapped)
+ *   cx, cz  wrapped chunk coordinates
+ *   edge    chunk edge in Plancks (CHUNK_PLANCKS = 100)
+ *   x, z    minimum Planck corner of the chunk column
+ *   heights Int32Array(CHUNK_COLUMN_COUNT), indexed ix + CHUNK_COLUMNS * iz
+ *   low     lowest column height in Plancks
+ *   high    highest column height in Plancks
+ *   base    Y of the world bottom (-LIMIT PL); layer `cy` starts at cy * CHUNK_PLANCKS
+ *   layers  [{cy, base, full, mixels}] bottom to top
+ *   mixels  flat list of every Mixel in the chunk, in layer order
+ *
+ * @param {object} parts
+ * @returns {object} chunk record
+ */
+export function createChunkRecord({wcx, wcz, heights, low, high, layers, mixels}) {
+  const x = wcx * CHUNK_PLANCKS, z = wcz * CHUNK_PLANCKS;
+  return {
+    key: chunkId(wcx, wcz), cx: wcx, cz: wcz, edge: CHUNK_PLANCKS, x, z, heights,
+    low, high,
+    base: FIRST_LAYER_PLANCK,
+    layers, mixels
+  };
 }
 
 export class TerrainChunkBuilder {
   /**
+   * CPU chunk builder. Samples the shared `ElevationField` for all 10,000
+   * 5 cm columns and packs each 100-PL vertical layer with greedy vertical
+   * slabs (`packHeightSlabs`). The GPU builder returns the same record.
+   *
    * @param {object} [options]
    * @param {ElevationField} [options.field] height field to sample
    * @param {*} [options.material='earth'] occupant stored on built Mixels
@@ -125,6 +242,46 @@ export class TerrainChunkBuilder {
   }
 
   /**
+   * Sample every column height of the chunk whose minimum corner is (x, z).
+   * @returns {{heights: Int32Array, low: number, high: number}}
+   */
+  sampleColumns(x, z) {
+    const heights = new Int32Array(CHUNK_COLUMN_COUNT);
+    let low = Infinity, high = -Infinity;
+    for (let iz = 0; iz < CHUNK_COLUMNS; iz++) for (let ix = 0; ix < CHUNK_COLUMNS; ix++) {
+      const h = this.field.height(x + ix, z + iz);
+      heights[ix + CHUNK_COLUMNS * iz] = h;
+      if (h < low) low = h;
+      if (h > high) high = h;
+    }
+    return {heights, low, high};
+  }
+
+  /**
+   * Pack one layer that the surface crosses: local column heights are clamped
+   * to the layer, then greedy slabs cover the layer's solid Plancks exactly.
+   * Returns an empty array for an empty layer.
+   */
+  packSurfaceLayer(base, x, z, heights) {
+    const count = CHUNK_COLUMN_COUNT;
+    const local = new Int32Array(count);
+    let any = 0;
+    for (let col = 0; col < count; col++) {
+      const n = Math.max(0, Math.min(CHUNK_PLANCKS, heights[col] - base));
+      local[col] = n;
+      if (n) any++;
+    }
+    if (!any) return [];
+    const slabs = packHeightSlabs({
+      x: 0, y: 0, z: 0, w: CHUNK_PLANCKS, h: CHUNK_PLANCKS, l: CHUNK_PLANCKS,
+      heights: local, occupant: this.material
+    });
+    return slabs.map(m => new Mixel(
+      x + m.x, base + m.y, z + m.z, m.w, m.h, m.l, this.material
+    ));
+  }
+
+  /**
    * Build one 5 m terrain chunk column at full 5 cm resolution.
    * @param {number} cx horizontal chunk coordinate (wraps on CHUNK_SIDE)
    * @param {number} cz horizontal chunk coordinate (wraps on CHUNK_SIDE)
@@ -134,52 +291,27 @@ export class TerrainChunkBuilder {
     if (!Number.isInteger(cx) || !Number.isInteger(cz))
       throw new TypeError('Chunk coordinates must be integers');
     const wcx = wrap(cx, CHUNK_SIDE), wcz = wrap(cz, CHUNK_SIDE);
-    const x = wcx * CHUNK, z = wcz * CHUNK;
-    const count = CHUNK * CHUNK;
-    const heights = new Int32Array(count);
-    let low = Infinity, high = -Infinity;
-    for (let iz = 0; iz < CHUNK; iz++) for (let ix = 0; ix < CHUNK; ix++) {
-      const h = this.field.height(x + ix, z + iz);
-      const col = ix + CHUNK * iz;
-      heights[col] = h;
-      if (h < low) low = h;
-      if (h > high) high = h;
-    }
+    const x = wcx * CHUNK_PLANCKS, z = wcz * CHUNK_PLANCKS;
+    const {heights, low, high} = this.sampleColumns(x, z);
 
-    const cyLow = -Math.floor(LIMIT / CHUNK);
-    const cyHigh = Math.min(Math.floor(LIMIT / CHUNK) - 1, Math.floor((high - 1) / CHUNK));
+    // Layers from the world bottom up to the last layer that holds a solid Planck.
+    const lastLayer = Math.min(LAST_LAYER, Math.floor((high - 1) / CHUNK_PLANCKS));
     const layers = [], mixels = [];
-    const local = new Int32Array(count);
-    for (let cy = cyLow; cy <= cyHigh; cy++) {
-      const base = cy * CHUNK;
-      if (base + CHUNK <= low) {
-        const mixel = new Mixel(x, base, z, CHUNK, CHUNK, CHUNK, this.material);
+    for (let cy = FIRST_LAYER; cy <= lastLayer; cy++) {
+      const base = cy * CHUNK_PLANCKS;
+      if (base + CHUNK_PLANCKS <= low) {
+        // Every column is solid through the whole layer: one full-chunk prism.
+        const mixel = new Mixel(x, base, z, CHUNK_PLANCKS, CHUNK_PLANCKS, CHUNK_PLANCKS, this.material);
         layers.push({cy, base, full: true, mixels: [mixel]});
         mixels.push(mixel);
         continue;
       }
-      let any = 0;
-      for (let col = 0; col < count; col++) {
-        const n = Math.max(0, Math.min(CHUNK, heights[col] - base));
-        local[col] = n;
-        if (n) any++;
-      }
-      if (!any) continue;
-      const slabs = packHeightSlabs({
-        x: 0, y: 0, z: 0, w: CHUNK, h: CHUNK, l: CHUNK, heights: local, occupant: this.material
-      });
-      const layerMixels = slabs.map(m => new Mixel(
-        x + m.x, base + m.y, z + m.z, m.w, m.h, m.l, this.material
-      ));
+      const layerMixels = this.packSurfaceLayer(base, x, z, heights);
+      if (!layerMixels.length) continue;
       layers.push({cy, base, full: false, mixels: layerMixels});
       for (const mixel of layerMixels) mixels.push(mixel);
     }
 
-    return {
-      key: chunkId(wcx, wcz), cx: wcx, cz: wcz, edge: CHUNK, x, z, heights,
-      low, high,
-      base: cyLow * CHUNK,
-      layers, mixels
-    };
+    return createChunkRecord({wcx, wcz, heights, low, high, layers, mixels});
   }
 }

@@ -2,28 +2,34 @@
  * TerrainStreamer — keeps the load circle of full-resolution 5 m terrain
  * chunks loaded in the one shared World, and prefetches the ring around it.
  *
- * Each update asks `chunkCells` for the wanted chunks that touch the load
- * circle around the player. A wanted chunk that already sits in the prefetch
- * cache is installed at once; a missing wanted chunk is built nearest-first
- * through `TerrainChunkBuilder` (or an injected builder such as the GPU
- * `TerrainChunkGpu`) first and installed into the shared World when
- * the build is complete. The view keeps the inner clear circle solid and mists
- * across the band to the load circle, so a chunk that is still being built
- * stays hidden in the mist. A chunk that is fully built fades in from close to
- * far. Chunks that leave the load circle retire only after every wanted chunk
- * is loaded, so terrain under and ahead of the player streams in before old
- * chunks leave. Retired records stay in the cache while they are part of the
- * next ring.
+ * All distances come from `terrain-spec.js` through the shared `ChunkRing`
+ * planner (`chunkCells` for the load circle, `ringCells` for the prefetch
+ * ring). Each update works in three steps:
  *
- * Any build budget left after the load circle is loaded prefetches the ring
- * just outside it (`ringCells`), nearest to the direction of travel first, so
- * the next chunks are ready before the player walks near them. `changes` lists
- * every add and remove for the view shell, which dithered-fades chunks in from
- * close to far and out.
+ *   1. Load circle. Ask the planner for the chunks that touch the load
+ *      circle around the player, nearest first. A wanted chunk that already
+ *      sits in the prefetch cache is installed at once; a missing wanted
+ *      chunk is built nearest-first through the chunk builder (the CPU
+ *      `TerrainChunkBuilder` or the GPU `TerrainChunkGpu`) up to the
+ *      per-update budget, and installed only when its build is complete. The
+ *      view keeps the inner clear circle solid and mists across the band to
+ *      the load circle, so a chunk that is still being built stays hidden in
+ *      the mist; a finished chunk fades in from close to far.
+ *   2. Retire. Chunks that leave the load circle retire only after every
+ *      wanted chunk is loaded, so terrain under and ahead of the player
+ *      streams in before old chunks leave. A retired record moves to the
+ *      prefetch cache while its chunk is part of the next ring.
+ *   3. Prefetch. Any budget left after the load circle is loaded builds the
+ *      ring just outside the load circle (`ringCells`), sorted around a point
+ *      `PREFETCH_AHEAD_PLANCKS` (2 m) ahead in the direction of travel.
+ *
+ * `changes` lists every add and remove of the last update for the view shell.
+ * `version` increments whenever `changes` is non-empty.
  */
-import {wrap, PERIOD, CHUNK, chunkId} from './planck.js';
+import {PERIOD, chunkId, wrap} from './planck.js';
 import {ElevationField} from './elevation-field.js';
-import {TerrainChunkBuilder, chunkCells, ringCells} from './terrain-chunk.js';
+import {TerrainChunkBuilder, ChunkRing} from './terrain-chunk.js';
+import {PREFETCH_AHEAD_PLANCKS, CHUNK_PLANCKS} from './terrain-spec.js';
 
 export class TerrainStreamer {
   /**
@@ -48,6 +54,8 @@ export class TerrainStreamer {
     this.material = material;
     this.budget = budget;
     this.builder = builder ?? new TerrainChunkBuilder({field, material});
+    /** Circle and prefetch ring planner. */
+    this.ringPlanner = new ChunkRing();
     /** Loaded chunks in the load circle, keyed by chunkId. */
     this.chunks = new Map();
     /** Built chunks of the prefetch ring around the load circle, keyed by chunkId. */
@@ -71,7 +79,32 @@ export class TerrainStreamer {
   /** Loaded chunk record covering a horizontal Planck address, or null. */
   chunkAt(x, z) {
     const wx = wrap(x, PERIOD), wz = wrap(z, PERIOD);
-    return this.chunks.get(chunkId(Math.floor(wx / CHUNK), Math.floor(wz / CHUNK))) ?? null;
+    return this.chunks.get(chunkId(Math.floor(wx / CHUNK_PLANCKS), Math.floor(wz / CHUNK_PLANCKS))) ?? null;
+  }
+
+  /**
+   * Sort point for the prefetch ring: the player position moved
+   * `PREFETCH_AHEAD_PLANCKS` along the shortest periodic step since the last
+   * update, so chunks ahead of the walk come first. Standing still keeps the
+   * current position.
+   * @returns {{x: number, z: number}}
+   */
+  prefetchBias(x, z) {
+    if (!this.last) return {x, z};
+    let dx = x - this.last.x, dz = z - this.last.z;
+    if (dx > PERIOD / 2) dx -= PERIOD; else if (dx < -PERIOD / 2) dx += PERIOD;
+    if (dz > PERIOD / 2) dz -= PERIOD; else if (dz < -PERIOD / 2) dz += PERIOD;
+    const length = Math.hypot(dx, dz);
+    if (length === 0) return {x, z};
+    const scale = PREFETCH_AHEAD_PLANCKS / length;
+    return {x: x + dx * scale, z: z + dz * scale};
+  }
+
+  /** Install one built chunk record and report the change. */
+  installChunk(record) {
+    this.world.installTerrain(record);
+    this.chunks.set(record.key, record);
+    this.changes.push({type: 'add', id: record.key, chunk: record});
   }
 
   /**
@@ -87,7 +120,8 @@ export class TerrainStreamer {
     this.position = {x, z};
     this.changes = [];
 
-    const leaves = chunkCells(x, z);
+    // 1. Load circle: collect wanted chunks, install cached ones at once.
+    const leaves = this.ringPlanner.loadCells(x, z);
     const wanted = new Set();
     const pending = [];
     for (const leaf of leaves) {
@@ -95,11 +129,8 @@ export class TerrainStreamer {
       if (this.chunks.has(leaf.id)) continue;
       const cached = this.cache.get(leaf.id);
       if (cached) {
-        // Prefetched chunk: install now; the view fades it in as soon as ready.
         this.cache.delete(leaf.id);
-        this.world.installTerrain(cached);
-        this.chunks.set(cached.key, cached);
-        this.changes.push({type: 'add', id: cached.key, chunk: cached});
+        this.installChunk(cached);
         continue;
       }
       pending.push(leaf);
@@ -107,21 +138,18 @@ export class TerrainStreamer {
     pending.sort((a, b) => a.distance - b.distance || a.id - b.id);
     this.wanted = wanted;
 
+    // Build missing wanted chunks nearest-first up to the budget.
     let built = 0;
     while (built < this.budget && pending.length) {
       const job = pending.shift();
       if (this.chunks.has(job.id) || !wanted.has(job.id)) continue;
-      const record = this.builder.buildChunk(job.cx, job.cz);
-      // Show the chunk only now that it is fully built; the view fades it in.
-      this.world.installTerrain(record);
-      this.chunks.set(record.key, record);
-      this.changes.push({type: 'add', id: record.key, chunk: record});
+      this.installChunk(this.builder.buildChunk(job.cx, job.cz));
       built++;
     }
     this.pending = pending;
 
-    // Retire chunks outside the load circle only when every wanted chunk is loaded.
-    // Their records move to the cache so the next ring can reuse them.
+    // 2. Retire chunks outside the load circle only when every wanted chunk
+    // is loaded. Their records move to the cache so the next ring can reuse them.
     if (pending.length === 0) {
       for (const [id, record] of [...this.chunks]) {
         if (wanted.has(id)) continue;
@@ -132,20 +160,11 @@ export class TerrainStreamer {
       }
     }
 
-    // Prefetch the ring around the load circle, nearest to the direction of
-    // travel first. Builds that the load circle did not need this update fill
-    // the cache.
-    let biasX = x, biasZ = z;
-    if (this.last) {
-      let dx = x - this.last.x, dz = z - this.last.z;
-      if (dx > PERIOD / 2) dx -= PERIOD; else if (dx < -PERIOD / 2) dx += PERIOD;
-      if (dz > PERIOD / 2) dz -= PERIOD; else if (dz < -PERIOD / 2) dz += PERIOD;
-      const len = Math.hypot(dx, dz);
-      // Sort around a point 2 m ahead so the chunks in the walk direction come first.
-      if (len > 0) { biasX += dx / len * 200; biasZ += dz / len * 200; }
-    }
+    // 3. Prefetch the ring around the load circle, nearest to the direction
+    // of travel first. Builds the load circle did not need fill the cache.
+    const bias = this.prefetchBias(x, z);
     this.last = {x, z};
-    const ring = ringCells(x, z, biasX, biasZ);
+    const ring = this.ringPlanner.prefetchCells(x, z, bias.x, bias.z);
     this.ring = new Set(ring.map(cell => cell.id));
     for (const id of [...this.cache.keys()]) if (!this.ring.has(id)) this.cache.delete(id);
     for (const job of ring) {
