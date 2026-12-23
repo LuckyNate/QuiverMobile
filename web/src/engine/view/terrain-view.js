@@ -14,21 +14,22 @@
  * follow the TerrainStreamer changes; the legacy tile shape
  * `{i, k, x, z, mixels}` is still accepted for the old tile path and tests.
  *
- * The court edge is a smooth mist border: terrain is alpha-blended into the
- * smooth heightfield that OverlayView draws behind it. All 9 squares of the
- * 3 x 3 court draw solid terrain; only the last 1.5 m at the court edge fades
- * out, from solid at 4.5 m from the court centre to gone at the court edge
- * (6 m), with drifting world-space noise breaking the border into soft wisps.
- * The front border clears as the player walks up to it, so the mist blows
- * away on approach. The shell passes the streamer's court shift to `pose`:
- * the court centre follows the shifted loaded square, which holds an extra
- * row out front and no row behind.
+ * The court edge is a smooth mist border: terrain stays opaque and blends its
+ * colour into the smooth heightfield colour through drifting world-space
+ * noise; fully misted pixels are then discarded so the far heightfield patches
+ * that OverlayView draws behind it show through with no hole. All 9 squares
+ * of the 3 x 3 court draw solid terrain; only the last 1.5 m at the court edge
+ * mists out, from solid at 4.5 m from the court centre to gone at the court
+ * edge (6 m). The front border clears as the player walks up to it, so the
+ * mist blows away on approach. The shell passes the streamer's court shift to
+ * `pose`: the court centre follows the shifted loaded square, which holds an
+ * extra row out front and no row behind.
  * `apply(changes, {dither: true})` fades every new chunk in as soon as it is
  * ready while removed chunks fade out to 0, and `step(dt)` advances those
  * fades; a chunk is disposed only after its fade reaches 0. A chunk is shown
  * only once it is fully built; an unbuilt chunk is never drawn. A new chunk
- * blooms in from its near edge and fades to its far edge; each batch also
- * carries a per-instance `aFade` attribute (0..1) for that fade.
+ * blooms in from its near edge to its far edge through the per-instance
+ * `aFade` attribute (0..1) and the same drifting mist noise.
  * `pose(position, camera)` hides batches outside the camera view: chunks
  * behind the player stay loaded in the World but are not drawn, and they show
  * at once when the camera turns back to them.
@@ -116,11 +117,15 @@ export class TerrainView {
     this.look = {value: new T.Vector2()};
     /** Mist shader clock in seconds. */
     this.time = {value: 0};
-    // The court border is alpha-blended into the far heightfield, so the
-    // material draws in the transparent pass after the far patches.
+    // The terrain stays opaque: misted pixels blend to the far heightfield
+    // colour and are discarded, so the far patches behind show through.
     this.material = new T.MeshLambertMaterial({
-      fog: false, transparent: true, stencilWrite: true, stencilRef: 1, stencilZPass: T.ReplaceStencilOp
+      fog: false, stencilWrite: true, stencilRef: 1, stencilZPass: T.ReplaceStencilOp
     });
+    const fog = scene.fog;
+    const haze = {value: fog?.color ?? new T.Color(0xc4e2ed)};
+    const hazeNear = {value: fog?.near ?? 160};
+    const hazeFar = {value: fog?.far ?? 256};
     const grid = this.grid, volume = this.volume, court = this.court, look = this.look, time = this.time;
     this.material.onBeforeCompile = p => {
       p.uniforms.showGrid = grid;
@@ -128,6 +133,9 @@ export class TerrainView {
       p.uniforms.court = court;
       p.uniforms.look = look;
       p.uniforms.time = time;
+      p.uniforms.haze = haze;
+      p.uniforms.hazeNear = hazeNear;
+      p.uniforms.hazeFar = hazeFar;
       p.vertexShader = 'attribute float aFade; attribute float aGrid; varying vec3 wp; varying float face; varying float volume; varying float vFade; varying float vGrid; varying float vNear;\n' +
         p.vertexShader.replace('#include <begin_vertex>', `
     #include <begin_vertex>
@@ -139,12 +147,12 @@ export class TerrainView {
     vec2 dv=max(abs(cameraPosition.xz-modelMatrix[3].xz-vec2(aGrid*.5))-vec2(aGrid*.5),0.);
     vNear=length(dv);
    `);
-      p.fragmentShader = TERRAIN_PALETTE + MIST_NOISE +
-        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;varying float vNear;uniform float showGrid;uniform float showVolume;uniform vec2 court;uniform vec2 look;uniform float time;\n' +
+      p.fragmentShader = (TERRAIN_PALETTE + MIST_NOISE +
+        'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;varying float vNear;uniform float showGrid;uniform float showVolume;uniform vec2 court;uniform vec2 look;uniform float time;uniform vec3 haze;uniform float hazeNear;uniform float hazeFar;\n' +
         p.fragmentShader.replace('#include <color_fragment>', `
     #include <color_fragment>
     // Smooth mist border at the loaded court edge: drifting world-space noise
-    // breaks the border into soft wisps that blend into the far heightfield.
+    // breaks the border into soft wisps.
     vec2 rel=mod(wp.xz-court+${(SIZE / 2).toFixed(1)},${SIZE}.0)-${(SIZE / 2).toFixed(1)};
     float edge=max(abs(rel.x),abs(rel.y));
     float wisp=mist(wp.xz*1.15+vec2(.55,.34)*time)-.5;
@@ -154,13 +162,10 @@ export class TerrainView {
     float axis=step(.5,dot(look,look));
     float frontMask=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},dot(rel,look))*axis;
     float approach=mix(1.,smoothstep(8.5,12.,6.-dot(cameraPosition.xz-court,look)),axis);
-    float alpha=1.-fade*mix(1.,approach,frontMask);
+    float mistAmt=fade*mix(1.,approach,frontMask);
     // A new chunk blooms in from its near edge and fades to its far edge.
-    float dither=fract(fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))))+.3819);
-    float order=.72*mix(clamp((length(wp.xz-cameraPosition.xz)-vNear)/max(vGrid,.001),0.,1.),dither,.25);
-    alpha*=clamp((vFade-order)/.28,0.,1.);
-    if(alpha<.01)discard;
-    diffuseColor.a=alpha;
+    float order=.72*clamp((length(wp.xz-cameraPosition.xz)-vNear)/max(vGrid,.001)+wisp*.3,0.,1.);
+    if(vFade<1.&&order>=vFade)discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
     vec2 tile=floor(mod(wp.xz,${SIZE}.)*2.);
     float tint=.92+.16*fract(52.982*fract(dot(tile,vec2(.06711,.00584))));
@@ -172,7 +177,15 @@ export class TerrainView {
       vec2 seam=abs(fract(wp.xz/${SIZE}.+.5)-.5)*${SIZE}.;
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.80,1.,.94),g*.84);
       if(min(seam.x,seam.y)<.075)diffuseColor.rgb=vec3(1.,.4,.02);
-    }`);
+    }`)).replace('#include <opaque_fragment>', `
+    #include <opaque_fragment>
+    // Blend misted pixels to the smooth heightfield colour, then drop the
+    // fully misted ones so the far heightfield patches show through.
+    vec3 mistNormal=normalize(cross(dFdx(wp),dFdy(wp)));
+    float mistLight=.55+.59*max(0.,dot(mistNormal,normalize(vec3(-7.,11.,3.))));
+    vec3 mistCol=mix(ground(wp.y)*mistLight,haze,smoothstep(hazeNear,hazeFar,length(wp.xz-cameraPosition.xz)));
+    gl_FragColor.rgb=mix(gl_FragColor.rgb,mistCol,mistAmt);
+    if(mistAmt>=.995)discard;`);
     };
     /** Drawn batches keyed by chunkId (or legacy canonical tile hash). */
     this.batches = new Map();

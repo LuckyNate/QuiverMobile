@@ -67,9 +67,6 @@ export class OverlayView {
     this.patches = new Map();
     this.farMaterial = new T.ShaderMaterial({
       // The stencil reserves samples already covered by detailed terrain.
-      // Far patches draw before the alpha-blended terrain mist, so they do not
-      // write depth and the mist blends over them instead of being hidden.
-      depthWrite: false,
       stencilWrite: true, stencilFunc: T.EqualStencilFunc, stencilRef: 0,
       uniforms: {haze: {value: scene.fog?.color ?? new T.Color(0xc4e2ed)}},
       vertexShader: `varying vec3 w;

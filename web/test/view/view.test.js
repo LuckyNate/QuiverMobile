@@ -176,11 +176,11 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(terrain.step(1), 0);
 
   // Shader compiler sees the shared overlay uniforms, the LOD grid attribute
-  // and the per-chunk dither fade.
+  // and the smooth mist border.
   const shader = {
     uniforms: {},
     vertexShader: '#include <begin_vertex>',
-    fragmentShader: '#include <color_fragment>'
+    fragmentShader: '#include <color_fragment>\n#include <opaque_fragment>'
   };
   terrain.material.onBeforeCompile(shader);
   assert.equal(shader.uniforms.showGrid, overlay.grid);
@@ -190,11 +190,13 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.ok(shader.vertexShader.includes('aGrid'));
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
   assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
-  assert.equal(terrain.material.transparent, true, 'the mist edge blends with the far heightfield');
+  assert.equal(terrain.material.transparent, false, 'the mist stays opaque so the ground never goes see-through');
   assert.ok(shader.uniforms.look && shader.uniforms.time, 'mist look and clock uniforms');
+  assert.ok(shader.uniforms.haze && shader.uniforms.hazeNear && shader.uniforms.hazeFar, 'mist haze uniforms');
   assert.ok(shader.fragmentShader.includes('cameraPosition'));
   assert.ok(shader.fragmentShader.includes('mist('));
-  assert.ok(shader.fragmentShader.includes('diffuseColor.a=alpha'));
+  assert.ok(shader.fragmentShader.includes('gl_FragColor.rgb=mix(gl_FragColor.rgb,mistCol,mistAmt)'));
+  assert.ok(shader.fragmentShader.includes('mistAmt>=.995'));
   assert.ok(shader.fragmentShader.includes('vNear'));
   assert.ok(shader.vertexShader.includes('vNear'));
 
