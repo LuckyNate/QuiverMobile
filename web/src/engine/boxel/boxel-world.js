@@ -1,0 +1,119 @@
+/**
+ * BoxelWorld — the CPU mirror of the cubic-pixel world: base TerrainField plus
+ * spare BoxelEdits. It answers material, solidity, column tops, boxel edits
+ * and a fine voxel DDA raycast for digging and placing one cubic pixel.
+ */
+
+import {
+  PLANCK_METRES, AIR, SOIL, GRASS, STONE
+} from './boxel-spec.js';
+import {TerrainField} from './terrain-field.js';
+import {BoxelEdits} from './boxel-edits.js';
+
+/** Canonical positive remainder in [0, n). */
+const mod = (a, n) => ((a % n) + n) % n;
+
+export class BoxelWorld {
+  constructor({field, edits, planck = PLANCK_METRES} = {}) {
+    this.planck = planck;
+    this.field = field ?? new TerrainField(planck);
+    this.edits = edits ?? new BoxelEdits();
+    /** Highest world Y a place edit may reach, in boxels (30 m). */
+    this.maxBoxelY = Math.round(30 / planck);
+  }
+
+  /** Number of stored boxel edits. */
+  get editCount() {
+    return this.edits.count;
+  }
+
+  /** Material at a world boxel: edit override, else the base field. */
+  materialAt(wx, wy, wz) {
+    const e = this.edits.materialAt?.(wx, wy, wz);
+    if (e !== undefined) return e;
+    return this.field.materialAt(wx, wy, wz);
+  }
+
+  /** True when the boxel holds solid matter. */
+  solidAt(wx, wy, wz) {
+    return this.materialAt(wx, wy, wz) !== AIR;
+  }
+
+  /** Highest solid boxel index of a column, or -1 when empty. */
+  columnTop(wx, wz) {
+    let top = this.field.columnTop(wx, wz);
+    const col = this.edits.column?.(wx, wz);
+    if (col) {
+      for (const [wy, m] of col) if (m !== AIR && wy > top) top = wy;
+      while (top >= 0 && this.materialAt(wx, top, wz) === AIR) top--;
+    }
+    return top;
+  }
+
+  /** Top surface height of a column in metres. */
+  columnTopMetres(wx, wz) {
+    return (this.columnTop(wx, wz) + 1) * this.planck;
+  }
+
+  /**
+   * Dig or place one cubic pixel. Stores the edit only when it differs from
+   * the base material.
+   * @returns {boolean} true when the edit was stored
+   */
+  setVoxel(wx, wy, wz, material) {
+    if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz))
+      throw new TypeError('Boxel coordinates must be integers');
+    if (!Number.isInteger(material) || material < 0 || material > STONE)
+      throw new RangeError('Boxel material must be 0..3');
+    if (wy < 0 || wy > this.maxBoxelY) return false;
+    const base = this.field.materialAt(wx, wy, wz);
+    return this.edits.set(wx, wy, wz, material, base);
+  }
+
+  /**
+   * First solid world boxel along a straight ray in metres. Walks the fine
+   * 1x1x1 boxel grid with a voxel DDA and reads the CPU mirror. Returns the
+   * hit boxel, its material, the face normal and the distance in metres.
+   */
+  raycast(origin, direction, maxDist = 10) {
+    const P = this.planck;
+    const len = Math.hypot(direction.x, direction.y, direction.z);
+    if (!(len > 0)) return null;
+    const dx = direction.x / len, dy = direction.y / len, dz = direction.z / len;
+    const ox = origin.x / P, oy = origin.y / P, oz = origin.z / P;
+    const tStart = 1e-6;
+    const tExit = maxDist / P;
+    const qx = ox + dx * tStart, qy = oy + dy * tStart, qz = oz + dz * tStart;
+    let cx = Math.floor(qx), cy = Math.floor(qy), cz = Math.floor(qz);
+    const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    const stepZ = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+    const deltaX = stepX ? 1 / Math.abs(dx) : Infinity;
+    const deltaY = stepY ? 1 / Math.abs(dy) : Infinity;
+    const deltaZ = stepZ ? 1 / Math.abs(dz) : Infinity;
+    let tMaxX = stepX > 0 ? (cx + 1 - qx) / dx : stepX < 0 ? (cx - qx) / dx : Infinity;
+    let tMaxY = stepY > 0 ? (cy + 1 - qy) / dy : stepY < 0 ? (cy - qy) / dy : Infinity;
+    let tMaxZ = stepZ > 0 ? (cz + 1 - qz) / dz : stepZ < 0 ? (cz - qz) / dz : Infinity;
+    let t = tStart;
+    let nx = 0, ny = 0, nz = 0;
+    while (t <= tExit) {
+      if (cy >= 0 && cy <= this.maxBoxelY) {
+        const m = this.materialAt(cx, cy, cz);
+        if (m !== AIR) return {wx: cx, wy: cy, wz: cz, material: m, nx, ny, nz, distance: t * P};
+      }
+      if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+        cx += stepX; t = tMaxX; tMaxX += deltaX;
+        nx = -stepX; ny = 0; nz = 0;
+      } else if (tMaxY <= tMaxZ) {
+        cy += stepY; t = tMaxY; tMaxY += deltaY;
+        nx = 0; ny = -stepY; nz = 0;
+      } else {
+        cz += stepZ; t = tMaxZ; tMaxZ += deltaZ;
+        nx = 0; ny = 0; nz = -stepZ;
+      }
+    }
+    return null;
+  }
+}
+
+export {mod, AIR, SOIL, GRASS, STONE};

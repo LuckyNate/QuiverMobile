@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SCREEN_PIXEL_SIZE, FOCUS_METRES, REFERENCE_VIEW_PIXELS, FOV_Y, PLANCK_METRES,
+  LOD_LEVELS, AIR, SOIL, GRASS, STONE, EDIT_BOX_CAPACITY
+} from '../../src/engine/boxel/boxel-spec.js';
+import {TerrainField, heightAt} from '../../src/engine/boxel/terrain-field.js';
+import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
+import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
+import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
+
+test('one cubic pixel is sized by the screen-space pixel constant', () => {
+  const expected = SCREEN_PIXEL_SIZE * 2 * FOCUS_METRES * Math.tan(FOV_Y / 2) / REFERENCE_VIEW_PIXELS;
+  assert.ok(Math.abs(PLANCK_METRES - expected) < 1e-12);
+  assert.ok(PLANCK_METRES > 0.001 && PLANCK_METRES < 0.01, 'default pixel is about 2.5 mm');
+  assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
+  assert.equal(SCREEN_PIXEL_SIZE, 1);
+});
+
+test('TerrainField populates every boxel of a column: grass top, soil, stone, air', () => {
+  const f = new TerrainField();
+  for (const [wx, wz] of [[0, 0], [-37, 112], [400, -250], [-900, -700]]) {
+    const h = f.heightBoxels(wx, wz);
+    assert.equal(h, Math.floor(heightAt((wx + 0.5) * PLANCK_METRES, (wz + 0.5) * PLANCK_METRES) / PLANCK_METRES + 0.5));
+    assert.ok(h > 5, 'column is several boxels tall');
+    assert.equal(f.materialAt(wx, h - 1, wz), GRASS);
+    assert.equal(f.materialAt(wx, h - 2, wz), SOIL);
+    assert.equal(f.materialAt(wx, h - 3, wz), SOIL);
+    assert.equal(f.materialAt(wx, h - 4, wz), STONE);
+    assert.equal(f.materialAt(wx, 0, wz), STONE);
+    assert.equal(f.materialAt(wx, h, wz), AIR);
+    assert.equal(f.materialAt(wx, h + 40, wz), AIR);
+    assert.equal(f.columnTop(wx, wz), h - 1);
+    assert.ok(Math.abs(f.columnTopMetres(wx, wz) - heightAt((wx + 0.5) * PLANCK_METRES, (wz + 0.5) * PLANCK_METRES)) <= PLANCK_METRES * 0.5);
+  }
+});
+
+test('BoxelWorld edits one cubic pixel and removes edits back at the base material', () => {
+  const w = new BoxelWorld();
+  const wx = 10, wz = 20;
+  const top = w.field.columnTop(wx, wz);
+  assert.equal(w.setVoxel(wx, top, wz, AIR), true);
+  assert.equal(w.materialAt(wx, top, wz), AIR);
+  assert.equal(w.columnTop(wx, wz), top - 1);
+  assert.equal(w.editCount, 1);
+  // Digging again to the base of the next boxel, then restoring both.
+  assert.equal(w.setVoxel(wx, top - 1, wz, STONE), true);
+  assert.equal(w.materialAt(wx, top - 1, wz), STONE);
+  assert.equal(w.editCount, 2);
+  assert.equal(w.setVoxel(wx, top, wz, GRASS), true); // base material -> edit removed
+  assert.equal(w.materialAt(wx, top, wz), GRASS);
+  assert.equal(w.editCount, 1);
+  // Placing a stone pixel above the ground.
+  assert.equal(w.setVoxel(wx, top + 1, wz, STONE), true);
+  assert.equal(w.columnTop(wx, wz), top + 1);
+  assert.equal(w.columnTopMetres(wx, wz), (top + 2) * PLANCK_METRES);
+  assert.equal(w.setVoxel(wx, top + 1, wz, STONE), false, 'same edit is not stored twice');
+});
+
+test('BoxelEdits greedily merges edited boxels into Mixel boxes', () => {
+  const e = new BoxelEdits();
+  // Three placed boxels in a row merge into one 3x1x1 Mixel.
+  for (let x = 0; x < 3; x++) e.set(x, 50, 0, STONE, AIR);
+  // A 2x2 dug slab at another height merges into one 2x1x2 Mixel.
+  for (let x = 10; x < 12; x++) for (let z = 4; z < 6; z++) e.set(x, 40, z, AIR, GRASS);
+  // A 1x2x1 stack of soil at one column merges vertically.
+  e.set(20, 41, 9, SOIL, AIR);
+  e.set(20, 42, 9, SOIL, AIR);
+  const boxes = e.mixels();
+  assert.equal(boxes.length, 3);
+  assert.ok(boxes.every(b => b instanceof Mixel));
+  const row = boxes.find(b => b.material === STONE);
+  assert.deepEqual([row.x, row.y, row.z, row.w, row.h, row.l], [0, 50, 0, 3, 1, 1]);
+  const slab = boxes.find(b => b.material === AIR);
+  assert.deepEqual([slab.x, slab.y, slab.z, slab.w, slab.h, slab.l], [10, 40, 4, 2, 1, 2]);
+  const stack = boxes.find(b => b.material === SOIL);
+  assert.deepEqual([stack.x, stack.y, stack.z, stack.w, stack.h, stack.l], [20, 41, 9, 1, 2, 1]);
+  const packed = e.pack();
+  assert.equal(packed.count, 3);
+  assert.equal(packed.data.length, EDIT_BOX_CAPACITY * 2 * 4);
+  assert.deepEqual(packed.min, [0, 40, 0]);
+  assert.deepEqual(packed.max, [21, 51, 10]);
+  // The packed rows hold (x, y, z, material) and (w, h, l, 0), Mixels sorted by y.
+  assert.deepEqual([...packed.data.slice(0, 4)], [10, 40, 4, AIR]);
+  assert.deepEqual([...packed.data.slice(EDIT_BOX_CAPACITY * 4, EDIT_BOX_CAPACITY * 4 + 3)], [2, 1, 2]);
+  assert.deepEqual([...packed.data.slice(8, 12)], [0, 50, 0, STONE]);
+  assert.deepEqual([...packed.data.slice(EDIT_BOX_CAPACITY * 4 + 8, EDIT_BOX_CAPACITY * 4 + 11)], [3, 1, 1]);
+  // No box overlaps another and every edited boxel is covered exactly once.
+  let volume = 0;
+  for (const b of boxes) volume += b.w * b.h * b.l;
+  assert.equal(volume, e.count);
+});
+
+test('BoxelWorld raycast hits the top cubic pixel and respects edits', () => {
+  const w = new BoxelWorld();
+  const px = 4, pz = -6;
+  const origin = {x: (px + 0.5) * PLANCK_METRES, y: 3, z: (pz + 0.5) * PLANCK_METRES};
+  const hit = w.raycast(origin, {x: 0, y: -1, z: 0}, 6);
+  assert.ok(hit, 'ray hits the ground');
+  const top = w.field.columnTop(px, pz);
+  assert.equal(hit.wy, top);
+  assert.equal(hit.material, GRASS);
+  assert.deepEqual([hit.nx, hit.ny, hit.nz], [0, 1, 0]);
+  assert.ok(Math.abs(hit.distance - (3 - (top + 1) * PLANCK_METRES)) < PLANCK_METRES * 2);
+  // Dig that pixel: the same ray now hits one boxel lower.
+  w.setVoxel(hit.wx, hit.wy, hit.wz, AIR);
+  const hit2 = w.raycast(origin, {x: 0, y: -1, z: 0}, 6);
+  assert.equal(hit2.wy, top - 1);
+});
+
+test('BoxelPlayer stands on the cubic-pixel column top and walks and jumps', () => {
+  const w = new BoxelWorld();
+  const p = new BoxelPlayer({world: w});
+  const wx = Math.floor(p.x / PLANCK_METRES), wz = Math.floor(p.z / PLANCK_METRES);
+  assert.ok(p.feet > 0.4 && p.feet < 1.2);
+  assert.ok(Math.abs(p.feet - w.columnTopMetres(wx, wz)) < 0.1);
+  assert.ok(p.grounded);
+  // Walk forward with W (advance = -1).
+  const input = {moveX: 0, moveZ: 0, strafe: 0, advance: -1, turn: 0, tilt: 0, rise: 0};
+  const x0 = p.x, z0 = p.z;
+  for (let i = 0; i < 30; i++) p.advance(1 / 60, input);
+  const moved = Math.hypot(p.x - x0, p.z - z0);
+  assert.ok(moved > 1 && moved < 4, 'walks about 3 m in half a second, moved ' + moved);
+  // Settle on the ground, then jump: it rises and lands again.
+  for (let i = 0; i < 10; i++) p.advance(1 / 60, {});
+  assert.ok(p.grounded, 'lands after walking downhill');
+  const from = p.feet;
+  p.jump();
+  let peak = p.feet;
+  for (let i = 0; i < 90; i++) {
+    p.advance(1 / 60, {});
+    peak = Math.max(peak, p.feet);
+  }
+  assert.ok(peak > from + 0.8, 'jump lifts the feet, peak ' + peak + ' from ' + from);
+  assert.ok(p.grounded);
+});
