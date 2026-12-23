@@ -6,7 +6,7 @@ import {Mixel} from '../../src/engine/core/mixel.js';
 import {ElevationField} from '../../src/engine/core/elevation-field.js';
 import {WIDTH, ROOT, CHUNK, PERIOD, LIMIT, PER_METER, tileHash, wrap} from '../../src/engine/core/planck.js';
 import {SceneRig} from '../../src/engine/view/scene-rig.js';
-import {TerrainView, mixelMatrix, BLOOM_BAND} from '../../src/engine/view/terrain-view.js';
+import {TerrainView, mixelMatrix} from '../../src/engine/view/terrain-view.js';
 import {
   MIST_INNER, MIST_OUTER, MIST_WISP_AMPLITUDE, MIST_DISSOLVE_START, GRASS_TINT_FREQUENCY
 } from '../../src/engine/core/terrain-spec.js';
@@ -98,9 +98,7 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.deepEqual(m.elements, [
     .2, 0, 0, 0, 0, .3, 0, 0, 0, 0, .4, 0, .1, .15, .2, 1
   ]);
-  const fadeAttr = batch.geometry.attributes.aFade;
-  assert.equal(fadeAttr.count, 1);
-  assert.equal(fadeAttr.array[0], 1, 'chunks installed without dither start fully visible');
+  assert.equal(batch.geometry.attributes.aFade, undefined, 'chunks have no fade attribute');
   assert.ok(Math.abs(batch.geometry.attributes.aGrid.array[0] - .8) < 1e-6, 'grid attribute is the 80 cm octree root edge');
 
   // Chunk placement wraps to the nearest periodic copy around the camera.
@@ -152,28 +150,16 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(culled.mesh.visible, true, 'chunk shows at once when the camera turns back');
   terrain.remove(6000);
 
-  // Dithered LOD replacement: a new chunk fades in while the replaced chunk
-  // fades out; step() advances both and disposes the old chunk at fade 0.
-  const chunkA = {key: 5000, cx: 0, cy: 0, cz: 0, lod: 1, cell: 2, edge: CHUNK * 2, x: 0, z: 0, mixels: [m1]};
-  const chunkB = {key: 5001, cx: 1, cy: 0, cz: 0, lod: 2, cell: 4, edge: CHUNK * 4, x: 0, z: 0, mixels: [m1]};
-  assert.equal(terrain.apply([{type: 'add', id: 5000, chunk: chunkA}], {dither: true}), true);
-  const fadedIn = terrain.batch(5000);
-  assert.equal(fadedIn.fade, 0, 'replacement chunks start dithered out');
-  assert.equal(fadedIn.geometry.attributes.aFade.array[0], 0);
-  assert.equal(terrain.step(.1), 1, 'one batch is fading');
-  assert.ok(fadedIn.fade > 0 && fadedIn.fade < 1);
-  terrain.step(1);
-  assert.equal(fadedIn.fade, 1);
-  assert.equal(fadedIn.geometry.attributes.aFade.array[0], 1);
-  assert.equal(terrain.step(1), 0);
-
-  assert.equal(terrain.apply([{type: 'remove', id: 5000}], {dither: true}), true);
-  assert.ok(terrain.batch(5000), 'fading chunk stays drawn while it fades out');
-  assert.equal(terrain.step(.1), 1);
-  assert.ok(fadedIn.fade > 0 && fadedIn.fade < 1);
-  terrain.step(1);
-  assert.equal(terrain.batch(5000), null, 'faded-out chunk is disposed');
-  assert.equal(terrain.step(1), 0);
+  // A new chunk is drawn solid at once from the Mixels the World stores; a
+  // retired chunk is removed at once. There is no fade-in or fade-out stage.
+  const chunkA = {key: 5000, cx: 0, cy: 0, cz: 0, edge: CHUNK, x: 0, z: 0, mixels: [m1]};
+  assert.equal(terrain.apply([{type: 'add', id: 5000, chunk: chunkA}]), true);
+  const solid = terrain.batch(5000);
+  assert.ok(solid, 'a finished chunk is drawn at once');
+  assert.equal(solid.geometry.attributes.aFade, undefined);
+  assert.equal(terrain.apply([{type: 'remove', id: 5000}]), true);
+  assert.equal(terrain.batch(5000), null, 'a retired chunk is removed at once');
+  assert.equal(terrain.apply([{type: 'remove', id: 5000}]), false);
 
   // Shader compiler sees the shared overlay uniforms, the LOD grid attribute
   // and the smooth mist border.
@@ -186,7 +172,7 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.equal(shader.uniforms.showGrid, overlay.grid);
   assert.equal(shader.uniforms.showVolume, overlay.volume);
   assert.ok(shader.vertexShader.includes('instanceMatrix'));
-  assert.ok(shader.vertexShader.includes('aFade'));
+  assert.equal(shader.vertexShader.includes('aFade'), false, 'chunks have no fade attribute');
   assert.ok(shader.vertexShader.includes('aGrid'));
   assert.ok(shader.fragmentShader.includes('ground(wp.y)'));
   assert.ok(shader.fragmentShader.includes('wp.xz/vGrid'));
@@ -201,10 +187,9 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
   assert.ok(shader.fragmentShader.includes(`dissolve=smoothstep(${MIST_DISSOLVE_START.toFixed(2)},1.,mistAmt)`));
   assert.ok(shader.fragmentShader.includes('if(dissolve>ign(gl_FragCoord.xy+vec2(19.,7.)))discard'), 'the far handover dissolves with a screen-space dither');
   assert.ok(shader.fragmentShader.includes(`floor(mod(wp.xz,${PERIOD / PER_METER}.)*${GRASS_TINT_FREQUENCY.toFixed(2)})`), 'the grass grain pattern scales with the Planck size');
-  assert.ok(shader.fragmentShader.includes(`/${BLOOM_BAND.toFixed(2)}`), 'the chunk bloom dither uses a wide band');
-  assert.ok(shader.fragmentShader.includes('if(bloom<=ign(gl_FragCoord.xy+vec2(37.,17.)))discard'), 'new chunks bloom through a soft dither');
-  assert.ok(shader.fragmentShader.includes('vNear'));
-  assert.ok(shader.vertexShader.includes('vNear'));
+  assert.equal(shader.fragmentShader.includes('bloom'), false, 'new chunks do not fade or dither in');
+  assert.equal(shader.fragmentShader.includes('vFade'), false);
+  assert.equal(shader.fragmentShader.includes('vNear'), false);
 
   assert.throws(() => new TerrainView({}), TypeError);
   assert.throws(() => new TerrainView({scene, world: {}}), TypeError);

@@ -14,11 +14,14 @@
  *      per-update budget, and installed only when its build is complete. The
  *      view keeps the inner clear circle solid and mists across the band to
  *      the load circle, so a chunk that is still being built stays hidden in
- *      the mist; a finished chunk fades in from close to far.
+ *      the mist; a finished chunk is drawn solid at once.
  *   2. Retire. Chunks that leave the load circle retire only after every
  *      wanted chunk is loaded, so terrain under and ahead of the player
- *      streams in before old chunks leave. A retired record moves to the
- *      prefetch cache while its chunk is part of the next ring.
+ *      streams in before old chunks leave. A retired record moves into the
+ *      reuse cache, so a chunk loaded once is installed again without a new
+ *      build when the player comes back. The cache holds at most
+ *      `CHUNK_CACHE_SIZE` records; when it is full the oldest record is
+ *      dropped first.
  *   3. Prefetch. Any budget left after the load circle is loaded builds the
  *      ring just outside the load circle (`ringCells`), sorted around a point
  *      `PREFETCH_AHEAD_PLANCKS` (2 m) ahead in the direction of travel.
@@ -29,7 +32,7 @@
 import {PERIOD, chunkId, wrap} from './planck.js';
 import {ElevationField} from './elevation-field.js';
 import {TerrainChunkBuilder, ChunkRing} from './terrain-chunk.js';
-import {PREFETCH_AHEAD_PLANCKS, CHUNK_PLANCKS} from './terrain-spec.js';
+import {PREFETCH_AHEAD_PLANCKS, CHUNK_PLANCKS, CHUNK_CACHE_SIZE} from './terrain-spec.js';
 
 export class TerrainStreamer {
   /**
@@ -39,12 +42,15 @@ export class TerrainStreamer {
    * @param {string} [options.materialId='earth'] terrain material id
    * @param {number} [options.budget=1] maximum chunks built per update
    * @param {object} [options.builder] chunk builder with `buildChunk(cx, cz)`; defaults to the CPU `TerrainChunkBuilder`
+   * @param {number} [options.cacheLimit=CHUNK_CACHE_SIZE] maximum built chunk records kept for reuse; oldest dropped first
    */
-  constructor({world, field = new ElevationField(), materialId = 'earth', budget = 1, builder = null} = {}) {
+  constructor({world, field = new ElevationField(), materialId = 'earth', budget = 1, builder = null, cacheLimit = CHUNK_CACHE_SIZE} = {}) {
     if (!world || typeof world.installTerrain !== 'function' || typeof world.removeTerrain !== 'function')
       throw new TypeError('TerrainStreamer needs a World');
     if (!Number.isInteger(budget) || budget < 1)
       throw new RangeError('TerrainStreamer budget must be a positive integer');
+    if (!Number.isInteger(cacheLimit) || cacheLimit < 0)
+      throw new RangeError('TerrainStreamer cacheLimit must be a non-negative integer');
     if (builder != null && typeof builder.buildChunk !== 'function')
       throw new TypeError('TerrainStreamer builder must build chunks');
     const material = world.materials?.get?.(materialId);
@@ -58,8 +64,10 @@ export class TerrainStreamer {
     this.ringPlanner = new ChunkRing();
     /** Loaded chunks in the load circle, keyed by chunkId. */
     this.chunks = new Map();
-    /** Built chunks of the prefetch ring around the load circle, keyed by chunkId. */
+    /** Built chunk records kept for reuse, keyed by chunkId; oldest entry first. */
     this.cache = new Map();
+    /** Maximum number of built chunk records kept in `cache`. */
+    this.cacheLimit = cacheLimit;
     /** Canonical chunk ids wanted around the last position. */
     this.wanted = new Set();
     /** Canonical chunk ids of the prefetch ring around the last position. */
@@ -105,6 +113,21 @@ export class TerrainStreamer {
     this.world.installTerrain(record);
     this.chunks.set(record.key, record);
     this.changes.push({type: 'add', id: record.key, chunk: record});
+  }
+
+  /**
+   * Put one built chunk record into the reuse cache. A record already in the
+   * cache moves to the newest position. When the cache is over its limit, the
+   * oldest records are dropped first.
+   */
+  cachePut(record) {
+    if (this.cacheLimit === 0) return;
+    this.cache.delete(record.key);
+    this.cache.set(record.key, record);
+    while (this.cache.size > this.cacheLimit) {
+      const oldest = this.cache.keys().next().value;
+      this.cache.delete(oldest);
+    }
   }
 
   /**
@@ -155,7 +178,7 @@ export class TerrainStreamer {
         if (wanted.has(id)) continue;
         this.world.removeTerrain(record);
         this.chunks.delete(id);
-        this.cache.set(id, record);
+        this.cachePut(record);
         this.changes.push({type: 'remove', id, chunk: record});
       }
     }
@@ -166,12 +189,11 @@ export class TerrainStreamer {
     this.last = {x, z};
     const ring = this.ringPlanner.prefetchCells(x, z, bias.x, bias.z);
     this.ring = new Set(ring.map(cell => cell.id));
-    for (const id of [...this.cache.keys()]) if (!this.ring.has(id)) this.cache.delete(id);
     for (const job of ring) {
       if (built >= this.budget) break;
       if (this.chunks.has(job.id) || this.cache.has(job.id)) continue;
       const record = this.builder.buildChunk(job.cx, job.cz);
-      this.cache.set(record.key, record);
+      this.cachePut(record);
       built++;
     }
 

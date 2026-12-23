@@ -210,3 +210,70 @@ test('the GPU chunk builder returns null without WebGL2 and the streamer accepts
     assert.ok(chunk.mixels.length > 0);
   }
 });
+
+test('TerrainStreamer reuses built chunks from its cache and drops the oldest first', () => {
+  const field = new ElevationField();
+  const world = new World();
+  const earth = world.materials.get('earth');
+  const cpu = new TerrainChunkBuilder({field, material: earth});
+  let calls = 0;
+  const builder = {
+    buildChunk(cx, cz) {
+      const record = cpu.buildChunk(cx, cz);
+      record.gen = ++calls;
+      return record;
+    }
+  };
+  // Both points sit at the same offset inside a chunk, so both load circles
+  // hold the same number of chunks.
+  const A = {x: 51050, z: 51050};
+  const B = {x: 50, z: 50};
+  const cellsA = chunkCells(A.x, A.z), cellsB = chunkCells(B.x, B.z);
+  assert.equal(cellsA.length, cellsB.length);
+  const CACHE = 4;
+  const streamer = new TerrainStreamer({
+    world, field, budget: cellsA.length, builder, cacheLimit: CACHE
+  });
+  assert.throws(() => new TerrainStreamer({world, field, cacheLimit: -1}), RangeError);
+
+  streamer.update(A.x, A.z);
+  assert.equal(streamer.pendingCount, 0);
+  assert.deepEqual(new Set(streamer.chunks.keys()), new Set(cellsA.map(c => c.id)));
+  assert.equal(streamer.cache.size, 0, 'loaded chunks are not in the reuse cache');
+  const beforeA = new Map(streamer.chunks);
+  const keysA = [...beforeA.keys()];
+  const builtAtA = calls;
+
+  // Move far away: A retires into the cache in order; the oldest records drop.
+  streamer.update(B.x, B.z);
+  assert.equal(streamer.pendingCount, 0);
+  assert.deepEqual(new Set(streamer.chunks.keys()), new Set(cellsB.map(c => c.id)));
+  assert.equal(calls, builtAtA + cellsB.length, 'only the new load circle is built');
+  assert.equal(streamer.cache.size, CACHE, 'cache holds its full limit');
+  assert.deepEqual([...streamer.cache.keys()], keysA.slice(-CACHE), 'oldest cached records are dropped first');
+  const kept = new Map([...streamer.cache]);
+
+  // Return to A: the cached chunks install again without a new build; the
+  // dropped ones are built again from the field.
+  streamer.update(A.x, A.z);
+  assert.equal(streamer.pendingCount, 0);
+  assert.deepEqual(new Set(streamer.chunks.keys()), new Set(cellsA.map(c => c.id)));
+  for (const [id, record] of kept) {
+    assert.equal(streamer.chunks.get(id), record, `cached chunk ${id} is reused`);
+    assert.equal(record.gen <= builtAtA, true);
+  }
+  for (const id of keysA) {
+    if (kept.has(id)) continue;
+    assert.notEqual(streamer.chunks.get(id), beforeA.get(id), `dropped chunk ${id} is built again`);
+  }
+  assert.ok(streamer.cache.size <= CACHE, 'cache stays within its limit');
+
+  // A record put in the cache again moves to the newest position.
+  const fifo = new TerrainStreamer({world: new World(), field, budget: 1, builder, cacheLimit: 3});
+  fifo.cachePut({key: 1});
+  fifo.cachePut({key: 2});
+  fifo.cachePut({key: 3});
+  fifo.cachePut({key: 2});
+  fifo.cachePut({key: 4});
+  assert.deepEqual([...fifo.cache.keys()], [3, 2, 4], 'oldest cached chunk is dropped first');
+});

@@ -17,7 +17,7 @@
  * Classes in this file:
  *
  *   TerrainShader   builds the material shader from the terrain constants
- *   ChunkBatch      one drawn chunk: mesh, fade state, step and dispose
+ *   ChunkBatch      one drawn chunk: mesh, geometry and attached water surface
  *   TerrainView     owns the material, the batches and the scene placement
  *
  * Circle mist and the far handover
@@ -43,22 +43,16 @@
  * Planck size: `GRASS_TINT_FREQUENCY = PER_METER / GRASS_TINT_PLANCKS` cells
  * per metre.
  *
- * Chunk bloom
- * -----------
- * `apply(changes, {dither: true})` adds new chunks at fade 0 and fades removed
- * chunks out to 0; `step(dt)` advances the fades (`DITHER_IN` seconds in,
- * `DITHER_OUT` seconds out) and disposes a removed batch at fade 0. A batch
- * that is still fading out comes back when its chunk returns. A new chunk
- * blooms in from its near edge to its far edge: the shader orders pixels by
- * distance from the near chunk edge (`vNear`, the distance to the chunk
- * square) plus a small wisp term, and dissolves them in through the same
- * stable screen-space dither over a wide band (`BLOOM_BAND`), so the chunk
- * never snaps on as a hard line.
+ * Chunk drawing
+ * -------------
+ * A chunk is drawn only when its solid matter is complete: `apply(changes)`
+ * draws a new chunk solid at once from the Mixels the World stores, with no
+ * fade-in or alpha step, and removes a retired chunk at once. A chunk that is
+ * still being built has no batch, so no partial chunk frame is ever drawn.
  *
  * `pose(position, camera)` hides batches outside the camera view: chunks
  * behind the player stay loaded in the World but are not drawn, and they show
- * at once when the camera turns back to them. `apply(changes)` without
- * `dither` installs and removes immediately. Visibility stays a display
+ * at once when the camera turns back to them. Visibility stays a display
  * choice: no world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
@@ -74,14 +68,6 @@ import {
 /** World period in metres: wraps the periodic tint cells. */
 const SIZE = PERIOD / PER_METER;
 
-/** Seconds a new chunk takes to bloom in. */
-export const DITHER_IN = 0.5;
-/** Seconds a removed chunk takes to fade out. */
-export const DITHER_OUT = 0.4;
-/** Width of the bloom dither band as a fraction of the chunk order (0..1). */
-export const BLOOM_BAND = 0.45;
-/** Extra order noise from the drifting wisp so the bloom edge stays soft. */
-export const BLOOM_NOISE = 0.35;
 /** Spatial frequency of the drifting mist noise field (cycles per metre). */
 export const MIST_NOISE_SCALE = 0.42;
 /** Drift speed of the mist noise field in metres per second (x, z). */
@@ -134,22 +120,19 @@ export function mixelMatrix(mixel, matrix = new T.Matrix4()) {
 }
 
 /** GLSL attribute/varying declarations for the terrain vertex shader. */
-const VERTEX_ATTRIBUTES = 'attribute float aFade; attribute float aGrid; varying vec3 wp; varying float face; varying float volume; varying float vFade; varying float vGrid; varying float vNear;\n';
+const VERTEX_ATTRIBUTES = 'attribute float aGrid; varying vec3 wp; varying float face; varying float volume; varying float vGrid;\n';
 
-/** Chunk-local instancing, world position and distance to the chunk square. */
+/** Chunk-local instancing, world position and top-face flag. */
 const VERTEX_BEGIN = `
     #include <begin_vertex>
     wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;
     face=normal.y;
     volume=instanceMatrix[0].x*instanceMatrix[1].y*instanceMatrix[2].z*1000.;
-    vFade=aFade;
     vGrid=aGrid;
-    vec2 dv=max(abs(cameraPosition.xz-modelMatrix[3].xz-vec2(aGrid*.5))-vec2(aGrid*.5),0.);
-    vNear=length(dv);
    `;
 
 /** GLSL varyings and uniforms shared by the terrain fragment shader. */
-const FRAGMENT_HEADER = 'varying vec3 wp;varying float face;varying float volume;varying float vFade;varying float vGrid;varying float vNear;uniform float showGrid;uniform float showVolume;uniform float time;uniform vec3 haze;uniform float hazeNear;uniform float hazeFar;\n';
+const FRAGMENT_HEADER = 'varying vec3 wp;varying float face;varying float volume;varying float vGrid;uniform float showGrid;uniform float showVolume;uniform float time;uniform vec3 haze;uniform float hazeNear;uniform float hazeFar;\n';
 
 /**
  * TerrainShader — builds the patched MeshLambertMaterial shader.
@@ -159,7 +142,6 @@ const FRAGMENT_HEADER = 'varying vec3 wp;varying float face;varying float volume
  *   mist band    smoother(MIST_INNER, MIST_OUTER, radius + wisp * MIST_WISP_AMPLITUDE)
  *   far handover dissolve smoothstep(MIST_DISSOLVE_START, 1, mistAmt) > ign(...)
  *   grass grain  floor(mod(wp.xz, SIZE) * GRASS_TINT_FREQUENCY) hash cells
- *   chunk bloom  order across the chunk + screen-space dither over BLOOM_BAND
  */
 class TerrainShader {
   /**
@@ -179,7 +161,6 @@ class TerrainShader {
 
     const driftX = MIST_DRIFT_X.toFixed(2), driftY = MIST_DRIFT_Y.toFixed(2);
     const wispAmp = MIST_WISP_AMPLITUDE.toFixed(2);
-    const band = BLOOM_BAND.toFixed(2);
     const tintFrequency = GRASS_TINT_FREQUENCY.toFixed(2);
 
     this.colorBlock = `
@@ -189,11 +170,6 @@ class TerrainShader {
     float radius=length(wp.xz-cameraPosition.xz);
     float wisp=mist(wp.xz*${MIST_NOISE_SCALE.toFixed(2)}+vec2(${driftX},${driftY})*time)-.5;
     float mistAmt=smoother(${MIST_INNER.toFixed(2)},${MIST_OUTER.toFixed(2)},radius+wisp*${wispAmp});
-    // A new chunk blooms in from its near edge to its far edge; a stable
-    // screen-space dither dissolves pixels over a wide band so it never snaps.
-    float order=clamp((radius-vNear)/max(vGrid,.001)+wisp*${BLOOM_NOISE.toFixed(2)},0.,1.);
-    float bloom=vFade>=1.?1.:(vFade<=0.?0.:clamp((vFade-order*${(1 - BLOOM_BAND).toFixed(2)})/${band},0.,1.));
-    if(bloom<=ign(gl_FragCoord.xy+vec2(37.,17.)))discard;
     vec3 soil=mix(vec3(.18,.105,.069),vec3(.46,.31,.18),smoothstep(-4.,12.,wp.y));
     // Grass grain: one hash tint cell per Planck (GRASS_TINT_PLANCKS), evenly
     // spaced over the periodic world, so the pattern scales with the Planck.
@@ -241,72 +217,25 @@ class TerrainShader {
 }
 
 /**
- * ChunkBatch — one drawn chunk's mesh and its dither fade state.
+ * ChunkBatch — one drawn chunk's mesh, geometry and attached water surface.
  *
- * aFade runs 0..1: 0 shows nothing of the chunk, 1 shows all of it. A new
- * chunk fades in (`target = 1`, DITHER_IN seconds) and a removed chunk fades
- * out (`target = 0`, DITHER_OUT seconds). The shader turns aFade into the
- * soft bloom dissolve across the chunk; the batch only advances the number.
+ * A batch exists only while its chunk is complete and loaded; it is drawn
+ * solid with no fade state.
  */
 class ChunkBatch {
   /**
    * @param {object} options
    * @param {object} options.chunk chunk record or legacy tile
    * @param {T.InstancedMesh} options.mesh drawn instanced mesh
-   * @param {T.BufferGeometry} options.geometry mesh geometry (owns aFade)
-   * @param {number} options.fade starting aFade value (0..1)
+   * @param {T.BufferGeometry} options.geometry mesh geometry
    */
-  constructor({chunk, mesh, geometry, fade}) {
+  constructor({chunk, mesh, geometry}) {
     this.chunk = chunk;
     this.tile = chunk;
     this.mesh = mesh;
     this.geometry = geometry;
-    this.fade = fade;
-    this.target = 1;
-    this.rate = 1 / DITHER_IN;
-    this.removing = false;
     /** Water surface attached by WaterView, or null. */
     this.surface = null;
-  }
-
-  /** Write the current fade to every instance's aFade attribute. */
-  writeFade() {
-    const attr = this.geometry.attributes.aFade;
-    attr.array.fill(this.fade);
-    attr.needsUpdate = true;
-  }
-
-  /** Bring a fading-out batch back at once when its chunk returns. */
-  revive(fade) {
-    this.removing = false;
-    this.target = 1;
-    this.rate = 1 / DITHER_IN;
-    this.fade = Math.max(this.fade, fade);
-    this.writeFade();
-  }
-
-  /** Start fading out; returns false when it was already fading out. */
-  fadeOut() {
-    if (this.removing) return false;
-    this.removing = true;
-    this.target = 0;
-    this.rate = 1 / DITHER_OUT;
-    return true;
-  }
-
-  /**
-   * Advance the fade by dt seconds.
-   * @returns {'idle'|'active'|'done'} done means a removed batch reached 0
-   */
-  step(dt) {
-    if (this.fade === this.target) return 'idle';
-    const delta = this.rate * dt;
-    this.fade = this.target > this.fade
-      ? Math.min(this.target, this.fade + delta)
-      : Math.max(this.target, this.fade - delta);
-    if (this.removing && this.fade <= 0) return 'done';
-    this.writeFade();
-    return 'active';
   }
 }
 
@@ -351,10 +280,8 @@ export class TerrainView {
   batch(id) { return this.batches.get(id) ?? null; }
 
   /** Build the instanced mesh of one chunk from its stored Mixels. */
-  buildBatch(chunk, mixels, start) {
+  buildBatch(chunk, mixels) {
     const geometry = new T.BoxGeometry();
-    const attr = new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(start), 1);
-    geometry.setAttribute('aFade', attr);
     const edge = (chunk.edge ?? ROOT) / PER_METER;
     geometry.setAttribute('aGrid', new T.InstancedBufferAttribute(new Float32Array(mixels.length).fill(edge), 1));
     const mesh = new T.InstancedMesh(geometry, this.material, mixels.length);
@@ -371,35 +298,24 @@ export class TerrainView {
     }
     mesh.instanceMatrix.needsUpdate = true;
     this.scene.add(mesh);
-    return {mesh, geometry, attr};
+    return {mesh, geometry};
   }
 
   /**
    * Build one instanced batch from the Mixels of a built chunk (or legacy
-   * tile) that the World actually stores. Returns the batch, or null when
-   * nothing is stored or the chunk is already drawn.
-   *
-   * `fade` is the starting `aFade` value: 1 shows the chunk at once, 0 lets
-   * the bloom dissolve fade it in through `step`.
+   * tile) that the World actually stores. The batch is drawn solid at once.
+   * Returns the batch, or null when nothing is stored or the chunk is already
+   * drawn.
    */
-  install(chunk, {fade = 1} = {}) {
+  install(chunk) {
     if (!chunk || !Array.isArray(chunk.mixels))
       throw new TypeError('TerrainView.install expects a built terrain chunk');
-    if (!Number.isFinite(fade)) throw new TypeError('TerrainView fade must be a number');
     const id = chunk.key ?? tileHash(chunk.i, chunk.k);
-    const start = Math.max(0, Math.min(1, fade));
-    const live = this.batches.get(id);
-    if (live) {
-      // A batch that is still fading out comes back when its chunk returns.
-      if (!live.removing) return null;
-      live.revive(start);
-      return live;
-    }
+    if (this.batches.has(id)) return null;
     const mixels = chunk.mixels.filter(m => this.world.mixels.has(m));
     if (!mixels.length) return null;
-    const {mesh, geometry, attr} = this.buildBatch(chunk, mixels, start);
-    if (start < 1) attr.needsUpdate = true;
-    const batch = new ChunkBatch({chunk, mesh, geometry, fade: start});
+    const {mesh, geometry} = this.buildBatch(chunk, mixels);
+    const batch = new ChunkBatch({chunk, mesh, geometry});
     this.batches.set(id, batch);
     return batch;
   }
@@ -416,61 +332,30 @@ export class TerrainView {
     batch.geometry.dispose();
   }
 
-  /**
-   * Remove one drawn chunk batch by id. With `dither: true` the batch fades
-   * out and is disposed by `step`; otherwise it is removed at once.
-   */
-  remove(id, {dither = false} = {}) {
+  /** Remove one drawn chunk batch by id at once. */
+  remove(id) {
     const batch = this.batches.get(id);
     if (!batch) return false;
-    if (dither) {
-      if (batch.fadeOut() && batch.fade <= 0) {
-        this.disposeBatch(batch);
-        this.batches.delete(id);
-      }
-      return true;
-    }
     this.disposeBatch(batch);
     this.batches.delete(id);
     return true;
   }
 
   /**
-   * Follow the adds and removes of one streamer update. With `dither: true`
-   * new chunks bloom in and replaced chunks fade out; otherwise the change is
-   * applied at once.
+   * Follow the adds and removes of one streamer update. A new chunk is drawn
+   * solid at once and a retired chunk is removed at once.
    */
-  apply(changes, {dither = false} = {}) {
+  apply(changes) {
     let changed = false;
     for (const change of changes) {
       if (change.type === 'add') {
         const chunk = change.chunk ?? change.tile;
-        const start = dither ? 0 : 1;
-        if (this.install(chunk, {fade: start})) changed = true;
+        if (this.install(chunk)) changed = true;
       } else if (change.type === 'remove') {
-        if (this.remove(change.id, {dither})) changed = true;
+        if (this.remove(change.id)) changed = true;
       }
     }
     return changed;
-  }
-
-  /**
-   * Advance dither fades by `dt` seconds. Returns the number of batches still
-   * fading. A removed batch is disposed when its fade reaches 0.
-   */
-  step(dt) {
-    if (!Number.isFinite(dt) || dt < 0) throw new RangeError('TerrainView step dt must be non-negative');
-    let active = 0;
-    for (const [id, batch] of [...this.batches]) {
-      const state = batch.step(dt);
-      if (state === 'done') {
-        this.disposeBatch(batch);
-        this.batches.delete(id);
-      } else if (state === 'active') {
-        active++;
-      }
-    }
-    return active;
   }
 
   /**
