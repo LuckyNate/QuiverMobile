@@ -2,9 +2,9 @@
  * BoxelRenderer — draws the cubic-pixel world with one ray per screen pixel.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
- * boxel the shader evaluates the shared terrain formula (one height per
- * column, material by depth) and never reads a 3D array. Rays march the
- * smooth height field with clearance-sized steps, then snap the hit to the
+ * boxel the shader evaluates the field curve (any TerrainCurve supplies the
+ * GLSL `terrainHeight` and its slope bound) and never reads a 3D array. Rays
+ * march the smooth curve with clearance-sized steps, then snap the hit to the
  * exact boxel of its level of detail:
  *
  *   level k cell edge = PLANCK_METRES * 2^k
@@ -24,7 +24,6 @@ import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
   AIR, SOIL, GRASS, STONE, SOIL_DEPTH, EDIT_BOX_CAPACITY
 } from '../engine/boxel/boxel-spec.js';
-import {TerrainField, SLOPE_BOUND} from '../engine/boxel/terrain-field.js';
 
 const MAX_PIXELS = 700000;
 
@@ -34,7 +33,7 @@ void main(){
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
-const fragmentSource = () => `#version 300 es
+const fragmentSource = field => `#version 300 es
 precision highp float;
 precision highp int;
 
@@ -54,14 +53,14 @@ const float P = ${PLANCK_METRES.toPrecision(12)};
 const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
-const float SLOPE = ${SLOPE_BOUND.toFixed(3)};
+const float SLOPE = ${field.slopeBound.toFixed(4)};
 const int AIR = ${AIR};
 const int SOIL = ${SOIL};
 const int GRASS = ${GRASS};
 const int STONE = ${STONE};
 const vec3 SUN = normalize(vec3(-0.45, 0.82, 0.36));
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
-${TerrainField.glsl()}
+${field.glsl()}
 
 struct Hit {
   bool got;
@@ -83,9 +82,12 @@ vec3 matColour(int m) {
   return vec3(0.44, 0.45, 0.47);
 }
 
-int depthMaterial(int depth) {
+// Boxel-averaged material at depth cells below the coarse column top: top
+// cell grass, SOIL_DEPTH / 2^level cells soil (the soil band averages away at
+// coarse levels), stone deeper.
+int depthMaterial(int depth, int level) {
   if (depth <= 0) return GRASS;
-  if (depth <= ${SOIL_DEPTH}) return SOIL;
+  if (depth <= ${SOIL_DEPTH} / (1 << level)) return SOIL;
   return STONE;
 }
 
@@ -149,7 +151,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
       vec3 e = ro + rd * tHit;
       int ly = clamp(int(floor(e.y / c)), 0, hc - 1);
       h.got = true; h.t = tHit; h.n = nHit;
-      h.mat = depthMaterial(hc - 1 - ly);
+      h.mat = depthMaterial(hc - 1 - ly, k);
       h.cell = ivec3(col.x, ly, col.y); h.level = k;
       return h;
     }
@@ -380,7 +382,7 @@ export class BoxelRenderer {
    */
   constructor({canvas, world}) {
     if (!canvas) throw new TypeError('BoxelRenderer needs a canvas');
-    if (!world || !world.edits) throw new TypeError('BoxelRenderer needs a BoxelWorld');
+    if (!world || !world.edits || !world.field) throw new TypeError('BoxelRenderer needs a BoxelWorld');
     const gl = canvas.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, stencil: false,
       premultipliedAlpha: false, preserveDrawingBuffer: false,
@@ -392,7 +394,7 @@ export class BoxelRenderer {
     this.gl = gl;
 
     const vs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'vertex');
-    const fs = compile(gl, gl.FRAGMENT_SHADER, fragmentSource(), 'fragment');
+    const fs = compile(gl, gl.FRAGMENT_SHADER, fragmentSource(world.field), 'fragment');
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);

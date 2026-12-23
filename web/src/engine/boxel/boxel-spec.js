@@ -48,6 +48,19 @@ export const SOIL_DEPTH = 2;
 /** Maximum number of greedy-merged edit boxes the renderer holds. */
 export const EDIT_BOX_CAPACITY = 2048;
 
+/** Seed for the default seeded terrain curve. */
+export const TERRAIN_SEED = 'QuiverGL';
+/** Streamed boxel tile edge in cells (64 columns = 0.16 m at 2.5 mm). */
+export const TILE_CELLS = 64;
+/** Streamed tile window edge in tiles (8 x 8 tiles = 1.28 m square). */
+export const STREAM_WINDOW = 8;
+/** Maximum streamed tiles built per update. */
+export const STREAM_BUDGET = 8;
+/** Maximum built tiles kept for reuse outside the window. */
+export const STREAM_CACHE = 512;
+/** Prefetch ring depth around the window in tiles. */
+export const STREAM_PREFETCH = 4;
+
 /** Player numbers, same as the simple sandbox. */
 export const EYE = 1.65;
 export const FOOT_RADIUS = 0.25;

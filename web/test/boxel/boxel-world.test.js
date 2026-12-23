@@ -112,7 +112,7 @@ test('BoxelPlayer stands on the cubic-pixel column top and walks and jumps', () 
   const w = new BoxelWorld();
   const p = new BoxelPlayer({world: w});
   const wx = Math.floor(p.x / PLANCK_METRES), wz = Math.floor(p.z / PLANCK_METRES);
-  assert.ok(p.feet > 0.4 && p.feet < 1.2);
+  assert.ok(p.feet > 0.1 && p.feet < 1.0);
   assert.ok(Math.abs(p.feet - w.columnTopMetres(wx, wz)) < 0.1);
   assert.ok(p.grounded);
   // Walk forward with W (advance = -1).

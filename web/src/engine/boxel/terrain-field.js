@@ -1,43 +1,57 @@
 /**
  * TerrainField — the cubic-pixel height field that populates every 1x1x1 boxel.
  *
- * The base world is a height field. Column (wx, wz) covers the square
- * [wx, wx+1) x [wz, wz+1) of cubic pixels (Plancks) and holds
- * `heightBoxels(wx, wz)` solid boxels stacked from y = 0:
+ * The base world is a curve: any TerrainCurve gives a height in metres for
+ * each column (wx, wz), and whatever lies below the curve is solid. Column
+ * (wx, wz) covers the square [wx, wx+1) x [wz, wz+1) of cubic pixels
+ * (Plancks) and holds `heightBoxels(wx, wz)` solid boxels stacked from y = 0:
  *
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
  *   material: grass on the top boxel, soil on the next SOIL_DEPTH boxels,
  *             stone below that, air above the top.
  *
- * That rule populates every 1x1x1 boxel in O(1) from one height sample, so
- * no 3D array is ever filled: the GPU evaluates the same formula inside the
+ * That rule populates every 1x1x1 boxel in O(1) from one curve sample, so no
+ * 3D array is ever filled: the GPU evaluates the curve's GLSL twin inside the
  * ray shader for any boxel it needs, and the CPU mirror answers collision,
- * raycasts and edits with the same numbers.
+ * raycasts, streamed tiles and edits with the same numbers.
  */
 
 import {
   PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE
 } from './boxel-spec.js';
+import {DEFAULT_CURVE} from './terrain-curve.js';
 
-/** Terrain height in metres at world metres (x, z); shared with the shader. */
+/** Terrain height in metres at world metres (x, z) for the default curve. */
 export function heightAt(x, z) {
-  return 0.50 + 0.22 * Math.sin(0.55 * x) + 0.15 * Math.cos(0.47 * z + 0.7)
-    + 0.10 * Math.sin(0.31 * (x + z) + 1.3);
+  return DEFAULT_CURVE.heightMetres(x, z);
 }
 
-/** Largest possible slope of `heightAt` on the open ground (metres per metre). */
-export const SLOPE_BOUND = 0.2;
+/** Largest possible slope of the default curve (metres per metre). */
+export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
 
 export class TerrainField {
-  /** @param {number} [planck] edge of one cubic pixel in metres */
-  constructor(planck = PLANCK_METRES) {
+  /**
+   * @param {number} [planck] edge of one cubic pixel in metres
+   * @param {import('./terrain-curve.js').TerrainCurve|{curve?: object}} [curve]
+   *   any curve that defines solidity; default is the seeded curve
+   */
+  constructor(planck = PLANCK_METRES, curve = DEFAULT_CURVE) {
     if (!(planck > 0)) throw new RangeError('TerrainField needs a positive Planck size');
+    const chosen = curve && typeof curve.heightMetres === 'function' ? curve : curve?.curve;
+    if (!chosen || typeof chosen.heightMetres !== 'function' || typeof chosen.glsl !== 'function' ||
+        !Number.isFinite(chosen.slopeBound) || chosen.slopeBound < 0)
+      throw new TypeError('TerrainField needs a TerrainCurve with heightMetres(), glsl() and a finite slopeBound');
     this.planck = planck;
+    /** The curve that defines solidity. */
+    this.curve = chosen;
   }
+
+  /** Upper bound of the curve slope in metres per metre. */
+  get slopeBound() { return this.curve.slopeBound; }
 
   /** Terrain height in metres at column centre (wx, wz). */
   heightMetres(wx, wz) {
-    return heightAt((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
+    return this.curve.heightMetres((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
   }
 
   /** Number of solid boxels in a column: the top surface is at height * planck. */
@@ -70,15 +84,12 @@ export class TerrainField {
   }
 
   /**
-   * GLSL for the base field: height sample and the boxel material rule.
-   * `P` and the material ids must already be defined in the shader.
+   * GLSL for this field: the curve's `float terrainHeight(vec2 p)` and the
+   * fine boxel material rule `int baseMaterial(ivec3 c)`. `P`, the material
+   * ids and SOIL_DEPTH's literal must already be defined in the shader.
    */
-  static glsl() {
-    return `
-float terrainHeight(vec2 p) {
-  return 0.50 + 0.22 * sin(0.55 * p.x) + 0.15 * cos(0.47 * p.y + 0.7)
-    + 0.10 * sin(0.31 * (p.x + p.y) + 1.3);
-}
+  glsl() {
+    return `${this.curve.glsl()}
 
 // Material of a fine boxel (y = 0 is the world floor of the terrain).
 int baseMaterial(ivec3 c) {
@@ -91,5 +102,10 @@ int baseMaterial(ivec3 c) {
   if (depth <= ${SOIL_DEPTH}) return SOIL;
   return STONE;
 }`;
+  }
+
+  /** GLSL of the default curve with the fine boxel material rule. */
+  static glsl() {
+    return new TerrainField(PLANCK_METRES, DEFAULT_CURVE).glsl();
   }
 }

@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE, TERRAIN_SEED
+} from '../../src/engine/boxel/boxel-spec.js';
+import {TerrainField, heightAt, SLOPE_BOUND} from '../../src/engine/boxel/terrain-field.js';
+import {TerrainCurve, SeededCurve, DEFAULT_CURVE} from '../../src/engine/boxel/terrain-curve.js';
+import {BoxelTile} from '../../src/engine/boxel/boxel-tile.js';
+import {BoxelStreamer} from '../../src/engine/boxel/boxel-streamer.js';
+import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
+
+test('SeededCurve gives seeded random hills with a matching GLSL twin and slope bound', () => {
+  const a = new SeededCurve({seed: TERRAIN_SEED});
+  const b = new SeededCurve({seed: TERRAIN_SEED});
+  const c = new SeededCurve({seed: 'another seed'});
+  let differs = false, min = Infinity, max = -Infinity;
+  for (let i = 0; i < 200; i++) {
+    const x = i * 0.37 - 30, z = i * 0.21 - 15;
+    const h = a.heightMetres(x, z);
+    assert.equal(h, b.heightMetres(x, z), 'same seed gives the same height');
+    if (Math.abs(h - c.heightMetres(x, z)) > 1e-6) differs = true;
+    min = Math.min(min, h); max = Math.max(max, h);
+    const e = 1e-3;
+    const gx = (a.heightMetres(x + e, z) - a.heightMetres(x - e, z)) / (2 * e);
+    const gz = (a.heightMetres(x, z + e) - a.heightMetres(x, z - e)) / (2 * e);
+    assert.ok(Math.hypot(gx, gz) <= a.slopeBound, 'gradient stays inside the slope bound');
+  }
+  assert.ok(differs, 'a different seed gives different terrain');
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < 60; i++) for (let j = 0; j < 60; j++) {
+    const h = a.heightMetres(i * 1.0 - 30, j * 1.0 - 30);
+    lo = Math.min(lo, h); hi = Math.max(hi, h);
+  }
+  assert.ok(lo < 0.4 && hi > 0.7, `a 60 m square has real hills and dips (${lo}..${hi})`);
+  assert.ok(min < max && min > 0.1 && max < 0.9, 'heights stay inside the curve range');
+  assert.ok(Math.abs(SLOPE_BOUND - DEFAULT_CURVE.slopeBound) < 1e-12);
+  assert.ok(Math.abs(heightAt(1.5, -2.5) - DEFAULT_CURVE.heightMetres(1.5, -2.5)) < 1e-12);
+  const glsl = a.glsl();
+  assert.match(glsl, /float terrainHeight\(vec2 p\)/);
+  assert.ok(glsl.includes(`${a.hash}u`), 'GLSL carries the 32-bit seed hash');
+  for (const o of a.octaves) assert.ok(glsl.includes(String(o.frequency)), 'octave frequency in GLSL');
+  assert.equal(a.lattice(3, -7), b.lattice(3, -7));
+  assert.ok(a.lattice(3, -7) >= -1 && a.lattice(3, -7) < 1);
+});
+
+test('TerrainField takes any curve as solidity: whatever is below the curve is solid', () => {
+  class Ramp extends TerrainCurve {
+    get slopeBound() { return 0.1; }
+    heightMetres(x, z) { return 0.4 + 0.1 * x + 0.02 * z; }
+    glsl() { return 'float terrainHeight(vec2 p){return 0.4 + 0.1 * p.x + 0.02 * p.y;}'; }
+  }
+  const curve = new Ramp();
+  const f = new TerrainField(PLANCK_METRES, curve);
+  assert.equal(f.curve, curve);
+  assert.equal(f.slopeBound, 0.1);
+  assert.ok(f.glsl().startsWith(curve.glsl()), 'field GLSL starts with the curve GLSL');
+  assert.match(f.glsl(), /int baseMaterial\(ivec3 c\)/);
+  for (const [wx, wz] of [[-20, 5], [0, 0], [37, -11]]) {
+    const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;
+    const h = Math.floor(curve.heightMetres(cx, cz) / PLANCK_METRES + 0.5);
+    assert.equal(f.heightBoxels(wx, wz), h);
+    assert.equal(f.materialAt(wx, h - 1, wz), GRASS);
+    assert.equal(f.materialAt(wx, h - 2, wz), SOIL);
+    assert.equal(f.materialAt(wx, h - 3, wz), SOIL);
+    assert.equal(f.materialAt(wx, h - 4, wz), STONE);
+    assert.equal(f.materialAt(wx, h, wz), AIR);
+    assert.equal(f.solidAt(wx, h - 1, wz), true);
+    assert.equal(f.solidAt(wx, h, wz), false);
+    assert.equal(f.columnTop(wx, wz), h - 1);
+  }
+  // The curve object can also be passed as {curve} and is used by tiles.
+  const wrapped = new TerrainField(PLANCK_METRES, {curve});
+  assert.equal(wrapped.curve, curve);
+  const tile = BoxelTile.build(wrapped, {tx: 0, tz: 0, cells: 4});
+  const h0 = wrapped.heightBoxels(0, 0);
+  assert.equal(tile.columnTop(0, 0), h0 - 1);
+  assert.throws(() => new TerrainField(PLANCK_METRES, {curve: {}}), TypeError);
+  assert.throws(() => new TerrainField(PLANCK_METRES, {curve: {heightMetres: () => 1, glsl: () => '', slopeBound: NaN}}), TypeError);
+});
+
+test('BoxelTile gives exact boxel columns and greedy Mixels for one tile', () => {
+  const field = new TerrainField();
+  const tile = BoxelTile.build(field, {level: 0, tx: -1, tz: 2, cells: 8});
+  assert.equal(tile.originX, -8);
+  assert.equal(tile.originZ, 16);
+  assert.equal(tile.sizeBoxels, 8);
+  assert.equal(tile.level, 0);
+  assert.equal(tile.cellBoxels, 1);
+  assert.ok(tile.solidBoxels > 0);
+  // Column heights and materials match the field for every column of the tile.
+  for (let lz = 0; lz < 8; lz++) for (let lx = 0; lx < 8; lx++) {
+    const wx = tile.originX + lx, wz = tile.originZ + lz;
+    const h = field.heightBoxels(wx, wz);
+    assert.equal(tile.columnTop(wx, wz), h - 1);
+    assert.equal(tile.columnTopMetres(wx, wz), h * PLANCK_METRES);
+    assert.equal(tile.materialAt(wx, h - 1, wz), GRASS);
+    assert.equal(tile.materialAt(wx, h, wz), AIR);
+    assert.equal(tile.materialAt(wx, h - 2, wz), SOIL);
+    assert.equal(tile.materialAt(wx, h - 1 - SOIL_DEPTH, wz), SOIL);
+    assert.equal(tile.materialAt(wx, h - 2 - SOIL_DEPTH, wz), STONE);
+    assert.equal(tile.materialAt(wx, -1, wz), STONE);
+  }
+  assert.equal(tile.contains(tile.originX, tile.originZ), true);
+  assert.equal(tile.contains(tile.originX + 7, tile.originZ + 7), true);
+  assert.equal(tile.contains(tile.originX - 1, tile.originZ), false);
+  // Greedy Mixels cover every solid boxel exactly once and nothing else.
+  const boxes = tile.mixels();
+  assert.equal(tile.mixels(), boxes, 'Mixels are computed once and kept');
+  let volume = 0;
+  const covered = new Map();
+  for (const b of boxes) {
+    assert.ok(b.w > 0 && b.h > 0 && b.l > 0);
+    volume += b.w * b.h * b.l;
+    for (let y = 0; y < b.h; y++) for (let z = 0; z < b.l; z++) for (let x = 0; x < b.w; x++) {
+      const k = (b.x + x) + ',' + (b.y + y) + ',' + (b.z + z);
+      assert.ok(!covered.has(k), 'no boxel is covered twice');
+      covered.set(k, b.material);
+    }
+  }
+  assert.equal(volume, tile.solidBoxels);
+  for (const [k, m] of covered) {
+    const [wx, wy, wz] = k.split(',').map(Number);
+    assert.equal(tile.materialAt(wx, wy, wz), m);
+  }
+  assert.ok(boxes.length < tile.sizeBoxels * tile.sizeBoxels, 'greedy merge gives fewer boxes than columns');
+});
+
+test('Coarse tiles average boxels into 2^k cells with averaged material', () => {
+  const field = new TerrainField();
+  const tile = BoxelTile.build(field, {level: 2, tx: 0, tz: 0, cells: 8});
+  const S = 4;
+  assert.equal(tile.cellBoxels, S);
+  assert.equal(tile.soilCells, 0, 'the 2-boxel soil band averages away at 4-boxel cells');
+  for (let lz = 0; lz < 8; lz++) for (let lx = 0; lx < 8; lx++) {
+    const wx = tile.originX + lx * S, wz = tile.originZ + lz * S;
+    const cx = (wx + S * 0.5) * PLANCK_METRES, cz = (wz + S * 0.5) * PLANCK_METRES;
+    const h = Math.floor(field.curve.heightMetres(cx, cz) / (S * PLANCK_METRES) + 0.5);
+    assert.equal(tile.columnTop(wx + 1, wz + 2), h * S - 1);
+    assert.equal(tile.columnTopMetres(wx, wz), h * S * PLANCK_METRES);
+    assert.equal(tile.materialAt(wx, (h - 1) * S + 3, wz), GRASS);
+    assert.equal(tile.materialAt(wx, (h - 1) * S - 1, wz), STONE);
+    assert.equal(tile.materialAt(wx, h * S, wz), AIR);
+  }
+  let volume = 0;
+  for (const b of tile.mixels()) {
+    assert.ok(b.x % S === 0 && b.y % S === 0 && b.z % S === 0 && b.w % S === 0 && b.h % S === 0 && b.l % S === 0);
+    volume += b.w * b.h * b.l;
+  }
+  assert.equal(volume, tile.solidBoxels);
+  // Level 1 keeps one soil cell: boxel-averaged from SOIL_DEPTH / 2.
+  const one = BoxelTile.build(field, {level: 1, tx: 0, tz: 0, cells: 4});
+  assert.equal(one.soilCells, 1);
+  assert.equal(new SeededCurve({seed: TERRAIN_SEED}).hash, field.curve.hash);
+});
+
+test('BoxelStreamer streams a tile window around the focus within budget', () => {
+  const field = new TerrainField();
+  const streamer = new BoxelStreamer({field, tileCells: 8, window: 4, budget: 2, cacheLimit: 32, prefetch: 1});
+  assert.equal(streamer.update(0, 0), true);
+  assert.equal(streamer.loaded, 2, 'first update builds up to the budget');
+  assert.equal(streamer.pendingCount, 14);
+  for (let i = 0; i < 7; i++) streamer.update(0, 0);
+  assert.equal(streamer.loaded, 16, 'the whole 4 x 4 window is loaded');
+  assert.equal(streamer.pendingCount, 0);
+  for (let i = 0; i < 14; i++) streamer.update(0, 0);
+  assert.ok(streamer.cached > 0 && streamer.cached <= 32, 'leftover budget prefetched the ring into the cache');
+  // A one-tile move to the right installs the 4 new tiles from the cache.
+  const hitsBefore = streamer.cacheHits;
+  assert.equal(streamer.update(streamer.tileMetres, 0), true);
+  assert.equal(streamer.loaded, 16, 'the loaded set never grows past the window');
+  assert.equal(streamer.cacheHits - hitsBefore, 4, 'the entering tile column was prefetched');
+  // Every loaded tile sits in the window around the focus tile.
+  for (const t of streamer.tiles.values()) {
+    assert.ok(t.tx >= -1 && t.tx <= 2 && t.tz >= -2 && t.tz <= 1);
+    assert.equal(t.level, 0);
+    assert.equal(t.cells, 8);
+  }
+  // Boxel results equal the curve field inside the window and are absent outside.
+  const wx = 3, wz = -5;
+  assert.equal(streamer.columnTop(wx, wz), field.columnTop(wx, wz));
+  assert.equal(streamer.columnTopMetres(wx, wz), field.columnTopMetres(wx, wz));
+  assert.equal(streamer.materialAt(wx, field.columnTop(wx, wz), wz), GRASS);
+  assert.equal(streamer.materialAt(wx, field.columnTop(wx, wz) + 1, wz), AIR);
+  assert.equal(streamer.columnTop(1000, 1000), undefined, 'outside the window nothing is streamed');
+  assert.equal(streamer.materialAt(1000, 0, 1000), undefined);
+  assert.equal(streamer.mixels().length, [...streamer.tiles.values()].reduce((n, t) => n + t.mixels().length, 0));
+  assert.ok(streamer.boxelCount > 0);
+  let sum = 0;
+  for (const t of streamer.tiles.values()) sum += t.solidBoxels;
+  assert.equal(streamer.boxelCount, sum);
+  // Jump 5 m away: old tiles retire at once, the loaded set stays bounded,
+  // and the window fills at the new focus within the budget.
+  const far = 5; // metres -> tile column 250 at 0.02 m per tile
+  let moved = 0;
+  while (moved++ < 20 && !(streamer.pendingCount === 0 && streamer.loaded === 16 &&
+    [...streamer.tiles.values()].every(t => t.tx >= 248 && t.tx <= 251 && t.tz >= 248 && t.tz <= 251))) {
+    streamer.update(far, far);
+    assert.ok(streamer.loaded <= 16, 'loaded tiles never exceed the window');
+  }
+  assert.ok(moved < 20, 'window recentred at the new focus');
+  assert.equal(streamer.columnTop(wx, wz), undefined, 'old window is retired');
+  assert.ok(streamer.cached <= 32);
+  const fx = Math.floor(far / PLANCK_METRES), fz = Math.floor(far / PLANCK_METRES);
+  assert.equal(streamer.columnTop(fx, fz), field.columnTop(fx, fz));
+  // Returning rebuilds the same boxels from the seeded curve.
+  for (let i = 0; i < 8; i++) streamer.update(0, 0);
+  assert.equal(streamer.columnTop(wx, wz), field.columnTop(wx, wz));
+  // Two streamers with the same seed build identical tiles; another seed differs.
+  const other = new BoxelStreamer({field: new TerrainField(PLANCK_METRES, {curve: new SeededCurve({seed: 'other'})}),
+    tileCells: 8, window: 2, budget: 4, cacheLimit: 0, prefetch: 0});
+  other.update(0, 0);
+  const mine = streamer.tiles.get('0,0'), theirs = other.tiles.get('0,0');
+  assert.ok(mine && theirs);
+  const again = BoxelTile.build(field, {tx: 0, tz: 0, cells: 8});
+  assert.deepEqual([...mine.heights], [...again.heights], 'same seed, same tile heights');
+  assert.notDeepEqual([...mine.heights], [...theirs.heights], 'a different seed gives different tiles');
+});
+
+test('BoxelWorld uses streamed boxel tiles and falls back to the field outside them', () => {
+  const world = new BoxelWorld();
+  const streamer = new BoxelStreamer({field: world.field, tileCells: 8, window: 4, budget: 64, cacheLimit: 0, prefetch: 0});
+  world.streamer = streamer;
+  streamer.update(0, 0);
+  assert.equal(streamer.loaded, 16);
+  const wx = 2, wz = 2;
+  const top = world.field.columnTop(wx, wz);
+  assert.ok(streamer.tileAt(wx, wz), 'column is inside a streamed tile');
+  assert.equal(world.columnTop(wx, wz), top);
+  assert.equal(world.columnTopMetres(wx, wz), (top + 1) * PLANCK_METRES);
+  assert.equal(world.materialAt(wx, top, wz), GRASS);
+  // An edit overrides the streamed tile.
+  assert.equal(world.setVoxel(wx, top, wz, AIR), true);
+  assert.equal(world.materialAt(wx, top, wz), AIR);
+  assert.equal(world.columnTop(wx, wz), top - 1);
+  // Far outside the window the field answers.
+  assert.equal(streamer.tileAt(5000, 5000), null);
+  assert.equal(world.materialAt(5000, world.field.columnTop(5000, 5000), 5000), GRASS);
+  // A raycast through the streamed window resolves against the tile boxels.
+  const hit = world.raycast({x: (wx + 0.5) * PLANCK_METRES, y: 3, z: (wz + 0.5) * PLANCK_METRES}, {x: 0, y: -1, z: 0}, 6);
+  assert.ok(hit);
+  assert.equal(hit.wy, top - 1, 'dug pixel is skipped');
+  assert.equal(hit.material, SOIL);
+});

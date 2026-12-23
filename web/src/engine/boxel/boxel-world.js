@@ -14,10 +14,12 @@ import {BoxelEdits} from './boxel-edits.js';
 const mod = (a, n) => ((a % n) + n) % n;
 
 export class BoxelWorld {
-  constructor({field, edits, planck = PLANCK_METRES} = {}) {
+  constructor({field, edits, planck = PLANCK_METRES, streamer = null} = {}) {
     this.planck = planck;
     this.field = field ?? new TerrainField(planck);
     this.edits = edits ?? new BoxelEdits();
+    /** Optional BoxelStreamer; loaded tiles answer before the field does. */
+    this.streamer = streamer;
     /** Highest world Y a place edit may reach, in boxels (30 m). */
     this.maxBoxelY = Math.round(30 / planck);
   }
@@ -27,10 +29,12 @@ export class BoxelWorld {
     return this.edits.count;
   }
 
-  /** Material at a world boxel: edit override, else the base field. */
+  /** Material at a world boxel: edit override, else a streamed tile, else the field. */
   materialAt(wx, wy, wz) {
     const e = this.edits.materialAt?.(wx, wy, wz);
     if (e !== undefined) return e;
+    const s = this.streamer?.materialAt?.(wx, wy, wz);
+    if (s !== undefined) return s;
     return this.field.materialAt(wx, wy, wz);
   }
 
@@ -41,7 +45,7 @@ export class BoxelWorld {
 
   /** Highest solid boxel index of a column, or -1 when empty. */
   columnTop(wx, wz) {
-    let top = this.field.columnTop(wx, wz);
+    let top = this.streamer?.columnTop?.(wx, wz) ?? this.field.columnTop(wx, wz);
     const col = this.edits.column?.(wx, wz);
     if (col) {
       for (const [wy, m] of col) if (m !== AIR && wy > top) top = wy;

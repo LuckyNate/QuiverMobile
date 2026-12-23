@@ -2,10 +2,12 @@
  * Boxel sandbox — the shipped experiment: a cubic-pixel world.
  *
  * One cubic pixel is one Planck. The world is a boxel height field
- * (web/src/engine/boxel/terrain-field.js) populated on demand on the GPU,
- * drawn by BoxelRenderer with ray-marched levels of detail: level 0 cells are
- * 1x1x1 boxels, higher levels are boxel-averaged cells. Edits are stored as
- * boxels and greedy-merged into Mixel boxes for the GPU.
+ * (web/src/engine/boxel/terrain-field.js) populated on demand on the GPU from
+ * a seeded random curve: whatever lies below the curve is solid. BoxelStreamer
+ * streams boxel tiles around the player and BoxelRenderer draws the curve with
+ * ray-marched levels of detail: level 0 cells are 1x1x1 boxels, higher levels
+ * are boxel-averaged cells. Edits are stored as boxels and greedy-merged into
+ * Mixel boxes for the GPU.
  *
  * Tap digs one cubic pixel (Dig) or places one on the hit face (Place).
  * Walk, look, jump and fly work as in the simple sandbox.
@@ -16,6 +18,7 @@ import {
   AIR, PLACE_MATERIAL
 } from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
+import {BoxelStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
 
@@ -43,7 +46,7 @@ const MARKUP = `<style>
  @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}}
  @media(max-height:450px){#hint{bottom:12px;max-width:45%}#stick{scale:.82;transform-origin:bottom left}}
  </style>
- <canvas></canvas><header><div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stats"></div></div>
+ <canvas></canvas><header> <div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stream"></div><div id="stats"></div></div>
  <div id="actions"><button id="mode">Dig</button><button id="home">Home</button></div></header>
  <div id="target">+</div><div id="hint"></div>
  <footer><div id="stick" aria-label="Movement joystick"><i></i></div><div id="movement">
@@ -63,6 +66,7 @@ export function startBoxelSandbox(app) {
   const stick = q('#stick');
   const posEl = q('#pos');
   const specEl = q('#spec');
+  const streamEl = q('#stream');
   const statsEl = q('#stats');
   const hintEl = q('#hint');
   const modeBtn = q('#mode');
@@ -79,6 +83,8 @@ export function startBoxelSandbox(app) {
   };
 
   const world = new BoxelWorld();
+  const streamer = new BoxelStreamer({field: world.field});
+  world.streamer = streamer;
   let renderer;
   try {
     renderer = new BoxelRenderer({canvas, world});
@@ -174,10 +180,12 @@ export function startBoxelSandbox(app) {
   specEl.textContent = `${MM} mm pixels · ${SCREEN_PIXEL_SIZE} px @ ${FOCUS_METRES} m · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
 
   let last = performance.now(), tick = 0, frames = 0, fps = 0;
+  const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
   function frame(now) {
     const dt = Math.min(.05, Math.max(0, (now - last) / 1000));
     last = now;
     player.advance(dt, controls.input());
+    streamer.update(player.x, player.z);
     renderer.render({x: player.x, y: player.y, z: player.z, yaw: player.yaw, pitch: player.pitch});
     frames++;
     if (now > until) hintEl.hidden = true;
@@ -186,10 +194,12 @@ export function startBoxelSandbox(app) {
       frames = 0;
       tick = now;
       posEl.textContent = 'XYZ ' + [player.x, player.feet, player.z].map(v => v.toFixed(2)).join(' ');
+      streamEl.textContent = streamer.loaded + '/' + (streamer.window * streamer.window) + ' tiles · ' +
+        compact(streamer.boxelCount) + ' boxels · ' + streamer.cached + ' cached';
       statsEl.textContent = world.editCount.toLocaleString() + ' edits · ' + fps + ' fps';
     }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  return {world, player, renderer, controls};
+  return {world, player, renderer, controls, streamer};
 }
