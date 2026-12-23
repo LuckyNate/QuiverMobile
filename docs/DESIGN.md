@@ -190,9 +190,15 @@ The legacy sandbox still uses the Sebastian Lague SPH solver ported to JavaScrip
 
 ## 6. Working code and migration
 
-The shipped sandbox now runs on the new core path:
+The shipped page now runs the pixel-atomic voxel experiment:
 
-- `web/src/main.js` starts `web/src/game/passive-sandbox.js`.
+- `web/src/main.js` starts `web/src/game/atom-sandbox.js`.
+- `web/src/engine/atom/atom-world.js` holds `AtomWorld` (dense 256 x 256 x 256 byte ring of 2 cm atoms, toroidal follow by slice refill, per-column edit map, CPU mirror, voxel DDA raycast) and `AtomPlayer`.
+- `web/src/game/atom-renderer.js` holds `AtomRenderer` (WebGL2 `R8UI` 3D texture, fullscreen voxel DDA ray march per pixel, analytic far terrain out to 90 m, one-texel or one-slice uploads).
+- `web/test/atom/atom-world.test.js` covers terrain fill, ring shifts, edit persistence, raycast and player movement.
+
+The passive Mixel sandbox stays in the repo but is not loaded by the shipped entry:
+
 - `web/src/game/passive-sandbox.js` connects the new view and play classes to `web/src/game/live-session.js`.
 - `web/src/engine/core/`, `web/src/engine/water/`, `web/src/engine/view/` and `web/src/engine/play/` hold the shared `World`, terrain streaming, passive water, views and play classes.
 
@@ -233,7 +239,8 @@ npm run build      # vite build -> web/dist
 
 ## 8. Known state
 
-- The shipped entry runs the live passive path on the shared core `World` with 10 cm Plancks and a load circle of full-resolution 100-PL (10 m) chunks around the player, with a 5 m clear circle and a wide, smooth circular mist band from 5 m to 10 m that dissolves into the far heightfield patches with a screen-space dither. The legacy 10 cm / 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
+- The shipped entry runs the pixel-atomic voxel experiment: `AtomWorld` keeps one byte per 2 cm Planck in a 256 x 256 x 256 ring around the player (5.12 m cube, 16.7 MB) and `AtomRenderer` ray-marches it per screen pixel. Atoms are detailed only inside the ring; rays beyond it hit the analytic height field, so far terrain is smooth and shows no edits. Finer atoms with nested rings for 1-pixel Plancks at focus distance are the next step. The passive Mixel path below stays in the repo but is not loaded by the shipped entry.
+- The passive path runs on the shared core `World` with 10 cm Plancks and a load circle of full-resolution 100-PL (10 m) chunks around the player, with a 5 m clear circle and a wide, smooth circular mist band from 5 m to 10 m that dissolves into the far heightfield patches with a screen-space dither. The legacy 10 cm / 4 m chunk path remains in `web/src/game/sandbox.js`, `engine/space/` and `engine/render/sandbox-view.js` until it is retired.
 - The live water path is columnar: a 1-Planck column surface with a local height-field wave window and wet Plancks in the shared World, with no particles and no water worker. `WaterView` uses the `WaterVolume` interface with core tile dirty hashes and an empty `changes` map, and builds columnar top/side geometry instead of scanning the 3D wet grid. Wave tops publish at 20 Hz so the World and tile geometry stay smooth; wind stops when the player is high above sea level, and flat tiles cost no updates. The legacy SPH water remains only on the legacy path and is not loaded by the shipped entry.
 - Far water caps outside streamed terrain use the shared `ElevationField` as a visual fallback; they are not stored in the World.
 - The shipped live path builds terrain chunks on the GPU through `TerrainChunkGpu` (WebGL2 fragment-shader passes for the 100 x 100 10 cm heights, the GPU height reduction, the GPU prefix scan and the surface Mixels) when an offscreen WebGL2 canvas exists, with the CPU `TerrainChunkBuilder` as fallback. GPU float heights can differ from the CPU double-precision field by one Planck (10 cm) on rare columns. All terrain numbers are defined once in `constants.js`; the grass grain on rendered top faces is one Planck per tint cell.

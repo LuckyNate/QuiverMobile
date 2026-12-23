@@ -1,8 +1,9 @@
-// Shipped entry: mounts the passive Mixel sandbox (web/src/game/passive-sandbox.js)
-// into #app. The legacy sandbox (game/sandbox.js) and old spherical planet game
-// modules stay in the repo but are not loaded here.
-import {startPassiveSandbox} from './game/passive-sandbox.js';
+// Shipped entry: mounts the pixel-atomic voxel experiment
+// (web/src/game/atom-sandbox.js) into #app. The old Mixel/chunk sandbox
+// (game/passive-sandbox.js, game/sandbox.js, engine/view, engine/water and the
+// spherical planet modules) stays in the repo but is not loaded here.
+import {startAtomSandbox} from './game/atom-sandbox.js';
 
 const app = document.getElementById('app');
-startPassiveSandbox(app);
+startAtomSandbox(app);
 document.getElementById('bootstrap')?.remove();
