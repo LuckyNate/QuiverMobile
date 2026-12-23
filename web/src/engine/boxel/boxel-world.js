@@ -1,11 +1,14 @@
 /**
  * BoxelWorld — the CPU mirror of the cubic-pixel world: base TerrainField plus
- * spare BoxelEdits. It answers material, solidity, column tops, boxel edits
- * and a fine voxel DDA raycast for digging and placing one cubic pixel.
+ * spare BoxelEdits. A Planck is the atomic volumetric spatial unit; it answers
+ * the color of the solid boxel that fills a Planck (0 is air), solidity,
+ * column tops, boxel edits and a fine voxel DDA raycast for digging and
+ * placing one cubic pixel.
  */
 
 import {
-  PLANCK_METRES, AIR, SOIL, GRASS, STONE
+  PLANCK_METRES, MAX_COLOR, AIR, SOIL, GRASS, STONE,
+  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR
 } from './boxel-spec.js';
 import {TerrainField} from './terrain-field.js';
 import {BoxelEdits} from './boxel-edits.js';
@@ -29,18 +32,18 @@ export class BoxelWorld {
     return this.edits.count;
   }
 
-  /** Material at a world boxel: edit override, else a streamed tile, else the field. */
-  materialAt(wx, wy, wz) {
-    const e = this.edits.materialAt?.(wx, wy, wz);
+  /** Color at a world boxel: edit override, else a streamed tile, else the field; 0 is air. */
+  colorAt(wx, wy, wz) {
+    const e = this.edits.colorAt?.(wx, wy, wz);
     if (e !== undefined) return e;
-    const s = this.streamer?.materialAt?.(wx, wy, wz);
+    const s = this.streamer?.colorAt?.(wx, wy, wz);
     if (s !== undefined) return s;
-    return this.field.materialAt(wx, wy, wz);
+    return this.field.colorAt(wx, wy, wz);
   }
 
   /** True when the boxel holds solid matter. */
   solidAt(wx, wy, wz) {
-    return this.materialAt(wx, wy, wz) !== AIR;
+    return this.colorAt(wx, wy, wz) !== 0;
   }
 
   /** Highest solid boxel index of a column, or -1 when empty. */
@@ -48,8 +51,8 @@ export class BoxelWorld {
     let top = this.streamer?.columnTop?.(wx, wz) ?? this.field.columnTop(wx, wz);
     const col = this.edits.column?.(wx, wz);
     if (col) {
-      for (const [wy, m] of col) if (m !== AIR && wy > top) top = wy;
-      while (top >= 0 && this.materialAt(wx, top, wz) === AIR) top--;
+      for (const [wy, color] of col) if (color !== 0 && wy > top) top = wy;
+      while (top >= 0 && this.colorAt(wx, top, wz) === 0) top--;
     }
     return top;
   }
@@ -60,24 +63,24 @@ export class BoxelWorld {
   }
 
   /**
-   * Dig or place one cubic pixel. Stores the edit only when it differs from
-   * the base material.
+   * Dig or place one cubic pixel. `color` is the boxel color (`0` digs the
+   * boxel to air). Stores the edit only when it differs from the base color.
    * @returns {boolean} true when the edit was stored
    */
-  setVoxel(wx, wy, wz, material) {
+  setVoxel(wx, wy, wz, color) {
     if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz))
       throw new TypeError('Boxel coordinates must be integers');
-    if (!Number.isInteger(material) || material < 0 || material > STONE)
-      throw new RangeError('Boxel material must be 0..3');
+    if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
+      throw new RangeError(`Boxel color must be an integer 0..${MAX_COLOR}`);
     if (wy < 0 || wy > this.maxBoxelY) return false;
-    const base = this.field.materialAt(wx, wy, wz);
-    return this.edits.set(wx, wy, wz, material, base);
+    const base = this.field.colorAt(wx, wy, wz);
+    return this.edits.set(wx, wy, wz, color, base);
   }
 
   /**
    * First solid world boxel along a straight ray in metres. Walks the fine
-   * 1x1x1 boxel grid with a voxel DDA and reads the CPU mirror. Returns the
-   * hit boxel, its material, the face normal and the distance in metres.
+   * 1x1x1 Planck grid with a voxel DDA and reads the CPU mirror. Returns the
+   * hit boxel, its color, the face normal and the distance in metres.
    */
   raycast(origin, direction, maxDist = 10) {
     const P = this.planck;
@@ -102,8 +105,8 @@ export class BoxelWorld {
     let nx = 0, ny = 0, nz = 0;
     while (t <= tExit) {
       if (cy >= 0 && cy <= this.maxBoxelY) {
-        const m = this.materialAt(cx, cy, cz);
-        if (m !== AIR) return {wx: cx, wy: cy, wz: cz, material: m, nx, ny, nz, distance: t * P};
+        const color = this.colorAt(cx, cy, cz);
+        if (color !== 0) return {wx: cx, wy: cy, wz: cz, color, nx, ny, nz, distance: t * P};
       }
       if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
         cx += stepX; t = tMaxX; tMaxX += deltaX;
@@ -120,4 +123,4 @@ export class BoxelWorld {
   }
 }
 
-export {mod, AIR, SOIL, GRASS, STONE};
+export {mod, AIR, SOIL, GRASS, STONE, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR};

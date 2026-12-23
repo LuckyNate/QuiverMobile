@@ -10,19 +10,24 @@
  *   level k cell edge = PLANCK_METRES * 2^k
  *   level k is used while one cell covers at least SCREEN_PIXEL_SIZE pixels
  *
- * Level 0 hits are true 1x1x1 cubic pixels (top faces and side faces, one
- * grain per boxel). Higher levels are boxel-averaged cells: one cell holds
- * the averaged material of the boxels it covers and one grain per cell, so
- * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.
+ * A Planck is the atomic volumetric spatial unit; level 0 hits are true 1x1x1
+ * Plancks (top faces and side faces, one grain per boxel). Higher levels are
+ * boxel-averaged cells: one cell holds the averaged color of the boxels it
+ * covers and one grain per cell, so one lumped cell stays about
+ * SCREEN_PIXEL_SIZE screen pixels wide.
+ *
+ * Solid boxels and Mixels carry a `color` property (sRGB hex `0xRRGGBB`); the
+ * curve's GLSL `baseColor` gives the boxel color and the shader draws that
+ * color directly with grain and lighting. There is no albedo table.
  *
  * Edits (dig and place) are greedy-merged into Mixel boxes on the CPU and
- * packed into a small integer texture. The shader tests those boxes: solid
- * Mixels are ray-traced as boxes, dug Mixels carve the base field and a
- * local fine boxel DDA resolves the hole.
+ * packed into a small integer texture (x, y, z, color). The shader tests
+ * those boxes: solid Mixels are ray-traced as boxes, dug Mixels (color 0)
+ * carve the base field and a local fine boxel DDA resolves the hole.
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  AIR, SOIL, GRASS, STONE, SOIL_DEPTH, EDIT_BOX_CAPACITY
+  SOIL_DEPTH, EDIT_BOX_CAPACITY
 } from '../engine/boxel/boxel-spec.js';
 
 const MAX_PIXELS = 700000;
@@ -54,10 +59,6 @@ const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
 const float SLOPE = ${field.slopeBound.toFixed(4)};
-const int AIR = ${AIR};
-const int SOIL = ${SOIL};
-const int GRASS = ${GRASS};
-const int STONE = ${STONE};
 const vec3 SUN = normalize(vec3(-0.45, 0.82, 0.36));
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 ${field.glsl()}
@@ -66,7 +67,7 @@ struct Hit {
   bool got;
   float t;
   vec3 n;
-  int mat;
+  int color;
   ivec3 cell;
   int level;
 };
@@ -76,19 +77,18 @@ float hashCell(ivec3 p, int level) {
   return fract(sin(dot(v, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 }
 
-vec3 matColour(int m) {
-  if (m == GRASS) return vec3(0.19, 0.47, 0.16);
-  if (m == SOIL) return vec3(0.39, 0.25, 0.14);
-  return vec3(0.44, 0.45, 0.47);
+// RGB of a boxel color int (0xRRGGBB).
+vec3 colorRgb(int c) {
+  return vec3(float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255)) / 255.0;
 }
 
-// Boxel-averaged material at depth cells below the coarse column top: top
-// cell grass, SOIL_DEPTH / 2^level cells soil (the soil band averages away at
+// Boxel-averaged color at depth cells below the coarse column top: top cell
+// grass, SOIL_DEPTH / 2^level cells soil (the soil band averages away at
 // coarse levels), stone deeper.
-int depthMaterial(int depth, int level) {
-  if (depth <= 0) return GRASS;
-  if (depth <= ${SOIL_DEPTH} / (1 << level)) return SOIL;
-  return STONE;
+int depthColor(int depth, int level) {
+  if (depth <= 0) return GRASS_COLOR;
+  if (depth <= ${SOIL_DEPTH} / (1 << level)) return SOIL_COLOR;
+  return STONE_COLOR;
 }
 
 // Level of detail for a distance in metres: the finest cell that still
@@ -117,7 +117,7 @@ float coarseTop(ivec2 col, float c) {
 // distance reached: the caller keeps marching from there.
 Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   Hit h;
-  h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.mat = AIR;
+  h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
   h.cell = ivec3(0); h.level = 0;
   int k = lodLevel(t0);
   vec3 q = ro + rd * t0;
@@ -151,14 +151,14 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
       vec3 e = ro + rd * tHit;
       int ly = clamp(int(floor(e.y / c)), 0, hc - 1);
       h.got = true; h.t = tHit; h.n = nHit;
-      h.mat = depthMaterial(hc - 1 - ly, k);
+      h.color = depthColor(hc - 1 - ly, k);
       h.cell = ivec3(col.x, ly, col.y); h.level = k;
       return h;
     }
     float tTop = (top - ro.y) * invRy;
     float tNext = min(tx, tz);
     if (tTop > tEnter && tTop <= tNext) {
-      h.got = true; h.t = tTop; h.n = vec3(0.0, 1.0, 0.0); h.mat = GRASS;
+      h.got = true; h.t = tTop; h.n = vec3(0.0, 1.0, 0.0); h.color = GRASS_COLOR;
       h.cell = ivec3(col.x, hc - 1, col.y); h.level = k;
       return h;
     }
@@ -182,7 +182,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
 // of that level until a boxel is hit or the ray is clear of the terrain again.
 Hit marchBase(vec3 ro, vec3 rd, float startT) {
   Hit h;
-  h.got = false; h.t = startT; h.n = vec3(0.0, 1.0, 0.0); h.mat = AIR;
+  h.got = false; h.t = startT; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
   h.cell = ivec3(0); h.level = 0;
   if (rd.y >= -0.0005) return h;
   float t = startT;
@@ -224,8 +224,8 @@ bool rayBox(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float tIn, out vec3 n) {
   return true;
 }
 
-// Material of a fine boxel with every edit Mixel applied.
-int editMaterialAt(ivec3 c, int count, out bool found) {
+// Color int (0 is air) of a fine boxel with every edit Mixel applied.
+int editColorAt(ivec3 c, int count, out bool found) {
   found = false;
   for (int i = 0; i < count; i++) {
     ivec4 a = texelFetch(uEdits, ivec2(i, 0), 0);
@@ -237,7 +237,7 @@ int editMaterialAt(ivec3 c, int count, out bool found) {
       }
     }
   }
-  return AIR;
+  return 0;
 }
 
 // Fine 1x1x1 boxel DDA from t0: resolves dug holes and the faces of edited
@@ -246,7 +246,7 @@ int editMaterialAt(ivec3 c, int count, out bool found) {
 // under the hole. When nothing solid is met, h.t is the exit distance.
 Hit ddaEdits(vec3 ro, vec3 rd, float t0) {
   Hit h;
-  h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.mat = AIR;
+  h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
   h.cell = ivec3(0); h.level = 0;
   vec3 o = ro / P;
   vec3 d = mix(rd, vec3(1e-9), lessThan(abs(rd), vec3(1e-9)));
@@ -263,16 +263,16 @@ Hit ddaEdits(vec3 ro, vec3 rd, float t0) {
   int count = uEditMin.w;
   for (int i = 0; i < 1024; i++) {
     if (tV * P > VIEW) break;
-    int m = AIR;
+    int col;
     if (all(greaterThanEqual(cell, uEditMin.xyz)) && all(lessThan(cell, uEditMax.xyz))) {
       bool found;
-      int em = editMaterialAt(cell, count, found);
-      m = found ? em : baseMaterial(cell);
+      int ec = editColorAt(cell, count, found);
+      col = found ? ec : baseColor(cell);
     } else {
-      m = baseMaterial(cell);
+      col = baseColor(cell);
     }
-    if (m != AIR) {
-      h.got = true; h.t = tV * P; h.n = n; h.mat = m; h.cell = cell; h.level = 0;
+    if (col != 0) {
+      h.got = true; h.t = tV * P; h.n = n; h.color = col; h.cell = cell; h.level = 0;
       return h;
     }
     if (tMax.x < tMax.y && tMax.x < tMax.z) {
@@ -292,8 +292,8 @@ vec3 skyColour(vec3 dir) {
   return mix(HAZE, vec3(0.24, 0.46, 0.78), smoothstep(0.45, 0.95, t));
 }
 
-vec3 shade(int m, ivec3 cell, int level, vec3 wp) {
-  vec3 c = matColour(m) * (0.93 + 0.14 * hashCell(cell, level));
+vec3 shade(int color, ivec3 cell, int level, vec3 wp) {
+  vec3 c = colorRgb(color) * (0.93 + 0.14 * hashCell(cell, level));
   float e = 0.06;
   float hx = terrainHeight(wp.xz + vec2(e, 0.0)) - terrainHeight(wp.xz - vec2(e, 0.0));
   float hz = terrainHeight(wp.xz + vec2(0.0, e)) - terrainHeight(wp.xz - vec2(0.0, e));
@@ -312,18 +312,18 @@ void main() {
     float tBest = hit.got ? hit.t : VIEW;
     int placedIdx = -1;
     vec3 placedN = vec3(0.0);
-    int placedMat = AIR;
+    int placedColor = 0;
     for (int i = 0; i < count; i++) {
       ivec4 a = texelFetch(uEdits, ivec2(i, 0), 0);
-      if (a.w == AIR) continue;
+      if (a.w == 0) continue;
       ivec4 b = texelFetch(uEdits, ivec2(i, 1), 0);
       float tIn; vec3 n;
       if (rayBox(ro, rd, vec3(a.xyz) * P, vec3(a.xyz + b.xyz) * P, tIn, n) && tIn > 0.0 && tIn < tBest) {
-        tBest = tIn; placedIdx = i; placedN = n; placedMat = a.w;
+        tBest = tIn; placedIdx = i; placedN = n; placedColor = a.w;
       }
     }
     if (placedIdx >= 0) {
-      hit.got = true; hit.t = tBest; hit.n = placedN; hit.mat = placedMat; hit.level = 0;
+      hit.got = true; hit.t = tBest; hit.n = placedN; hit.color = placedColor; hit.level = 0;
       hit.cell = ivec3(floor((ro + rd * tBest - placedN * (P * 0.01)) / P));
     }
     for (int pass = 0; pass < 3; pass++) {
@@ -333,7 +333,7 @@ void main() {
       bool dug = false;
       for (int i = 0; i < count; i++) {
         ivec4 a = texelFetch(uEdits, ivec2(i, 0), 0);
-        if (a.w != AIR) continue;
+        if (a.w != 0) continue;
         ivec4 b = texelFetch(uEdits, ivec2(i, 1), 0);
         if (all(greaterThanEqual(hb, a.xyz)) && all(lessThan(hb, a.xyz + b.xyz))) { dug = true; break; }
       }
@@ -341,7 +341,7 @@ void main() {
       float tE = hit.t;
       for (int i = 0; i < count; i++) {
         ivec4 a = texelFetch(uEdits, ivec2(i, 0), 0);
-        if (a.w != AIR) continue;
+        if (a.w != 0) continue;
         ivec4 b = texelFetch(uEdits, ivec2(i, 1), 0);
         float tIn; vec3 n;
         if (rayBox(ro, rd, vec3(a.xyz) * P, vec3(a.xyz + b.xyz) * P, tIn, n) && tIn > 0.0 && tIn < tE) tE = tIn;
@@ -354,7 +354,7 @@ void main() {
     }
   }
   if (hit.got) {
-    vec3 c = shade(hit.mat, hit.cell, hit.level, ro + rd * hit.t);
+    vec3 c = shade(hit.color, hit.cell, hit.level, ro + rd * hit.t);
     c = mix(c, HAZE, smoothstep(18.0, 70.0, hit.t));
     outColor = vec4(c, 1.0);
     return;
@@ -419,7 +419,7 @@ export class BoxelRenderer {
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.DITHER);
 
-    // Mixel boxes: integer 2D texture, row 0 = (x, y, z, material), row 1 = (w, h, l, 0).
+    // Mixel boxes: integer 2D texture, row 0 = (x, y, z, color), row 1 = (w, h, l, 0).
     this.capacity = EDIT_BOX_CAPACITY;
     this.editTex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE1);

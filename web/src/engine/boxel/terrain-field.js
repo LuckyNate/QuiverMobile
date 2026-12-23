@@ -1,23 +1,26 @@
 /**
- * TerrainField — the cubic-pixel height field that populates every 1x1x1 boxel.
+ * TerrainField — the cubic-pixel height field that fills Plancks with colored
+ * solid boxels.
  *
+ * A Planck is the atomic volumetric spatial unit: one 1 x 1 x 1 fine cell.
  * The base world is a curve: any TerrainCurve gives a height in metres for
- * each column (wx, wz), and whatever lies below the curve is solid. Column
- * (wx, wz) covers the square [wx, wx+1) x [wz, wz+1) of cubic pixels
- * (Plancks) and holds `heightBoxels(wx, wz)` solid boxels stacked from y = 0:
+ * each Planck column (wx, wz), and whatever lies below the curve is solid.
+ * Solid boxels stack from y = 0 and each has a `color` property (sRGB hex
+ * `0xRRGGBB`):
  *
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
- *   material: grass on the top boxel, soil on the next SOIL_DEPTH boxels,
- *             stone below that, air above the top.
+ *   colorAt(wx, wy, wz): grass color on the top boxel, soil color on the next
+ *                        SOIL_DEPTH boxels, stone color below, 0 for air.
  *
- * That rule populates every 1x1x1 boxel in O(1) from one curve sample, so no
- * 3D array is ever filled: the GPU evaluates the curve's GLSL twin inside the
- * ray shader for any boxel it needs, and the CPU mirror answers collision,
- * raycasts, streamed tiles and edits with the same numbers.
+ * That rule populates every Planck in O(1) from one curve sample, so no 3D
+ * array is ever filled: the GPU evaluates the curve's GLSL twin inside the
+ * ray shader (`baseColor` answers the boxel color), and the CPU mirror answers
+ * collision, raycasts, streamed tiles and edits with the same numbers.
  */
 
 import {
-  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE
+  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE,
+  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, materialColor
 } from './boxel-spec.js';
 import {DEFAULT_CURVE} from './terrain-curve.js';
 
@@ -31,7 +34,7 @@ export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
 
 export class TerrainField {
   /**
-   * @param {number} [planck] edge of one cubic pixel in metres
+   * @param {number} [planck] edge of one Planck in metres
    * @param {import('./terrain-curve.js').TerrainCurve|{curve?: object}} [curve]
    *   any curve that defines solidity; default is the seeded curve
    */
@@ -49,12 +52,12 @@ export class TerrainField {
   /** Upper bound of the curve slope in metres per metre. */
   get slopeBound() { return this.curve.slopeBound; }
 
-  /** Terrain height in metres at column centre (wx, wz). */
+  /** Terrain height in metres at Planck column centre (wx, wz). */
   heightMetres(wx, wz) {
     return this.curve.heightMetres((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
   }
 
-  /** Number of solid boxels in a column: the top surface is at height * planck. */
+  /** Number of solid boxels stacked in a Planck column: top surface at height * planck. */
   heightBoxels(wx, wz) {
     return Math.floor(this.heightMetres(wx, wz) / this.planck + 0.5);
   }
@@ -69,7 +72,7 @@ export class TerrainField {
     return this.heightBoxels(wx, wz) * this.planck;
   }
 
-  /** Base material of the boxel at world boxel (wx, wy, wz). */
+  /** Terrain layer of the boxel at world boxel (wx, wy, wz). */
   materialAt(wx, wy, wz) {
     const depth = this.columnTop(wx, wz) - wy;
     if (depth < 0) return AIR;
@@ -78,33 +81,42 @@ export class TerrainField {
     return STONE;
   }
 
+  /** Color (`0xRRGGBB`) of the boxel at world boxel (wx, wy, wz); 0 for air. */
+  colorAt(wx, wy, wz) {
+    return materialColor(this.materialAt(wx, wy, wz));
+  }
+
   /** True when the boxel holds solid matter. */
   solidAt(wx, wy, wz) {
-    return this.materialAt(wx, wy, wz) !== AIR;
+    return this.colorAt(wx, wy, wz) !== 0;
   }
 
   /**
-   * GLSL for this field: the curve's `float terrainHeight(vec2 p)` and the
-   * fine boxel material rule `int baseMaterial(ivec3 c)`. `P`, the material
-   * ids and SOIL_DEPTH's literal must already be defined in the shader.
+   * GLSL for this field: the curve's `float terrainHeight(vec2 p)`, the boxel
+   * color constants and `int baseColor(ivec3 c)` (`0` is air). `P` must
+   * already be defined in the shader.
    */
   glsl() {
     return `${this.curve.glsl()}
 
-// Material of a fine boxel (y = 0 is the world floor of the terrain).
-int baseMaterial(ivec3 c) {
-  if (c.y < 0) return STONE;
+const int GRASS_COLOR = ${GRASS_COLOR};
+const int SOIL_COLOR = ${SOIL_COLOR};
+const int STONE_COLOR = ${STONE_COLOR};
+
+// Color (0xRRGGBB) of a fine boxel (y = 0 is the world floor of the terrain); 0 is air.
+int baseColor(ivec3 c) {
+  if (c.y < 0) return STONE_COLOR;
   vec2 ctr = (vec2(c.xz) + 0.5) * P;
   int h = int(floor(terrainHeight(ctr) / P + 0.5));
   int depth = h - 1 - c.y;
-  if (depth < 0) return AIR;
-  if (depth == 0) return GRASS;
-  if (depth <= ${SOIL_DEPTH}) return SOIL;
-  return STONE;
+  if (depth < 0) return 0;
+  if (depth == 0) return GRASS_COLOR;
+  if (depth <= ${SOIL_DEPTH}) return SOIL_COLOR;
+  return STONE_COLOR;
 }`;
   }
 
-  /** GLSL of the default curve with the fine boxel material rule. */
+  /** GLSL of the default curve with the fine boxel color rule. */
   static glsl() {
     return new TerrainField(PLANCK_METRES, DEFAULT_CURVE).glsl();
   }

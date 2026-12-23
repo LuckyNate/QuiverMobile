@@ -2,10 +2,13 @@
  * BoxelStreamer — streams boxel tiles around a focus point.
  *
  * It consumes a TerrainField (any curve; whatever is below the curve is solid)
- * and gives boxel results: BoxelTile records with one boxel height per column
- * and greedy-merged Mixel boxes, built from the same curve as the CPU mirror
- * and the GPU renderer. Tiles depend only on the curve and the tile
- * coordinates, so a seeded curve always rebuilds the same boxels.
+ * and gives colored boxel results: BoxelTile records with one boxel height per
+ * column, the color of every solid boxel, and greedy-merged Mixel boxes with a
+ * `color` property, built from the same curve as the CPU mirror and the GPU
+ * renderer. A Planck is the atomic volumetric spatial unit; each solid boxel
+ * that fills a Planck carries its sRGB hex color. Tiles depend only on the
+ * curve and the tile coordinates, so a seeded curve always rebuilds the same
+ * boxels and colors.
  *
  * Each update centres a square window of tiles on the focus:
  *   1. Wanted tiles already in the reuse cache are installed at once.
@@ -16,8 +19,8 @@
  *   4. Any budget left builds the prefetch ring around the window into the
  *      cache, so walking into new tiles finds them ready.
  *
- * `materialAt`, `columnTop` and `columnTopMetres` answer from the loaded
- * tiles and return undefined outside the streamed window.
+ * `colorAt`, `columnTop` and `columnTopMetres` answer from the loaded tiles
+ * and return undefined outside the streamed window.
  */
 import {
   TILE_CELLS, STREAM_WINDOW, STREAM_BUDGET, STREAM_CACHE, STREAM_PREFETCH
@@ -107,10 +110,10 @@ export class BoxelStreamer {
     return tile;
   }
 
-  /** Material of fine boxel (wx, wy, wz) from a loaded tile, or undefined. */
-  materialAt(wx, wy, wz) {
+  /** Color of fine boxel (wx, wy, wz) from a loaded tile, or undefined. */
+  colorAt(wx, wy, wz) {
     const tile = this.tileAt(wx, wz);
-    return tile ? tile.materialAt(wx, wy, wz) : undefined;
+    return tile ? tile.colorAt(wx, wy, wz) : undefined;
   }
 
   /** Highest solid fine boxel index of column (wx, wz) from a tile, or undefined. */

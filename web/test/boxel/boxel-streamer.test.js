@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE, TERRAIN_SEED
+  PLANCK_METRES, SOIL_DEPTH, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, TERRAIN_SEED
 } from '../../src/engine/boxel/boxel-spec.js';
 import {TerrainField, heightAt, SLOPE_BOUND} from '../../src/engine/boxel/terrain-field.js';
 import {TerrainCurve, SeededCurve, DEFAULT_CURVE} from '../../src/engine/boxel/terrain-curve.js';
@@ -54,16 +54,16 @@ test('TerrainField takes any curve as solidity: whatever is below the curve is s
   assert.equal(f.curve, curve);
   assert.equal(f.slopeBound, 0.1);
   assert.ok(f.glsl().startsWith(curve.glsl()), 'field GLSL starts with the curve GLSL');
-  assert.match(f.glsl(), /int baseMaterial\(ivec3 c\)/);
+  assert.match(f.glsl(), /int baseColor\(ivec3 c\)/);
   for (const [wx, wz] of [[-20, 5], [0, 0], [37, -11]]) {
     const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;
     const h = Math.floor(curve.heightMetres(cx, cz) / PLANCK_METRES + 0.5);
     assert.equal(f.heightBoxels(wx, wz), h);
-    assert.equal(f.materialAt(wx, h - 1, wz), GRASS);
-    assert.equal(f.materialAt(wx, h - 2, wz), SOIL);
-    assert.equal(f.materialAt(wx, h - 3, wz), SOIL);
-    assert.equal(f.materialAt(wx, h - 4, wz), STONE);
-    assert.equal(f.materialAt(wx, h, wz), AIR);
+    assert.equal(f.colorAt(wx, h - 1, wz), GRASS_COLOR);
+    assert.equal(f.colorAt(wx, h - 2, wz), SOIL_COLOR);
+    assert.equal(f.colorAt(wx, h - 3, wz), SOIL_COLOR);
+    assert.equal(f.colorAt(wx, h - 4, wz), STONE_COLOR);
+    assert.equal(f.colorAt(wx, h, wz), 0);
     assert.equal(f.solidAt(wx, h - 1, wz), true);
     assert.equal(f.solidAt(wx, h, wz), false);
     assert.equal(f.columnTop(wx, wz), h - 1);
@@ -74,11 +74,12 @@ test('TerrainField takes any curve as solidity: whatever is below the curve is s
   const tile = BoxelTile.build(wrapped, {tx: 0, tz: 0, cells: 4});
   const h0 = wrapped.heightBoxels(0, 0);
   assert.equal(tile.columnTop(0, 0), h0 - 1);
+  assert.equal(tile.colorAt(0, h0 - 1, 0), GRASS_COLOR);
   assert.throws(() => new TerrainField(PLANCK_METRES, {curve: {}}), TypeError);
   assert.throws(() => new TerrainField(PLANCK_METRES, {curve: {heightMetres: () => 1, glsl: () => '', slopeBound: NaN}}), TypeError);
 });
 
-test('BoxelTile gives exact boxel columns and greedy Mixels for one tile', () => {
+test('BoxelTile gives exact boxel columns and colored greedy Mixels for one tile', () => {
   const field = new TerrainField();
   const tile = BoxelTile.build(field, {level: 0, tx: -1, tz: 2, cells: 8});
   assert.equal(tile.originX, -8);
@@ -87,45 +88,48 @@ test('BoxelTile gives exact boxel columns and greedy Mixels for one tile', () =>
   assert.equal(tile.level, 0);
   assert.equal(tile.cellBoxels, 1);
   assert.ok(tile.solidBoxels > 0);
-  // Column heights and materials match the field for every column of the tile.
+  // Column heights and colors match the field for every column of the tile.
   for (let lz = 0; lz < 8; lz++) for (let lx = 0; lx < 8; lx++) {
     const wx = tile.originX + lx, wz = tile.originZ + lz;
     const h = field.heightBoxels(wx, wz);
     assert.equal(tile.columnTop(wx, wz), h - 1);
     assert.equal(tile.columnTopMetres(wx, wz), h * PLANCK_METRES);
-    assert.equal(tile.materialAt(wx, h - 1, wz), GRASS);
-    assert.equal(tile.materialAt(wx, h, wz), AIR);
-    assert.equal(tile.materialAt(wx, h - 2, wz), SOIL);
-    assert.equal(tile.materialAt(wx, h - 1 - SOIL_DEPTH, wz), SOIL);
-    assert.equal(tile.materialAt(wx, h - 2 - SOIL_DEPTH, wz), STONE);
-    assert.equal(tile.materialAt(wx, -1, wz), STONE);
+    assert.equal(tile.colorAt(wx, h - 1, wz), GRASS_COLOR, 'top boxel has the grass color');
+    assert.equal(tile.colorAt(wx, h, wz), 0, 'air has color 0');
+    assert.equal(tile.colorAt(wx, h - 2, wz), SOIL_COLOR);
+    assert.equal(tile.colorAt(wx, h - 1 - SOIL_DEPTH, wz), SOIL_COLOR);
+    assert.equal(tile.colorAt(wx, h - 2 - SOIL_DEPTH, wz), STONE_COLOR);
+    assert.equal(tile.colorAt(wx, -1, wz), STONE_COLOR);
+    assert.equal(tile.materialAt(wx, h - 1, wz), 2, 'layer rule: grass is layer 2');
   }
   assert.equal(tile.contains(tile.originX, tile.originZ), true);
   assert.equal(tile.contains(tile.originX + 7, tile.originZ + 7), true);
   assert.equal(tile.contains(tile.originX - 1, tile.originZ), false);
-  // Greedy Mixels cover every solid boxel exactly once and nothing else.
+  // Greedy Mixels cover every solid boxel exactly once and carry its color.
   const boxes = tile.mixels();
   assert.equal(tile.mixels(), boxes, 'Mixels are computed once and kept');
   let volume = 0;
   const covered = new Map();
   for (const b of boxes) {
     assert.ok(b.w > 0 && b.h > 0 && b.l > 0);
+    assert.ok(b.color === GRASS_COLOR || b.color === SOIL_COLOR || b.color === STONE_COLOR,
+      'every solid Mixel has a terrain boxel color');
     volume += b.w * b.h * b.l;
     for (let y = 0; y < b.h; y++) for (let z = 0; z < b.l; z++) for (let x = 0; x < b.w; x++) {
       const k = (b.x + x) + ',' + (b.y + y) + ',' + (b.z + z);
       assert.ok(!covered.has(k), 'no boxel is covered twice');
-      covered.set(k, b.material);
+      covered.set(k, b.color);
     }
   }
   assert.equal(volume, tile.solidBoxels);
-  for (const [k, m] of covered) {
+  for (const [k, color] of covered) {
     const [wx, wy, wz] = k.split(',').map(Number);
-    assert.equal(tile.materialAt(wx, wy, wz), m);
+    assert.equal(tile.colorAt(wx, wy, wz), color, 'Mixel color equals the boxel color');
   }
   assert.ok(boxes.length < tile.sizeBoxels * tile.sizeBoxels, 'greedy merge gives fewer boxes than columns');
 });
 
-test('Coarse tiles average boxels into 2^k cells with averaged material', () => {
+test('Coarse tiles average boxels into 2^k cells with averaged color', () => {
   const field = new TerrainField();
   const tile = BoxelTile.build(field, {level: 2, tx: 0, tz: 0, cells: 8});
   const S = 4;
@@ -137,23 +141,31 @@ test('Coarse tiles average boxels into 2^k cells with averaged material', () => 
     const h = Math.floor(field.curve.heightMetres(cx, cz) / (S * PLANCK_METRES) + 0.5);
     assert.equal(tile.columnTop(wx + 1, wz + 2), h * S - 1);
     assert.equal(tile.columnTopMetres(wx, wz), h * S * PLANCK_METRES);
-    assert.equal(tile.materialAt(wx, (h - 1) * S + 3, wz), GRASS);
-    assert.equal(tile.materialAt(wx, (h - 1) * S - 1, wz), STONE);
-    assert.equal(tile.materialAt(wx, h * S, wz), AIR);
+    assert.equal(tile.colorAt(wx, (h - 1) * S + 3, wz), GRASS_COLOR);
+    assert.equal(tile.colorAt(wx, (h - 1) * S - 1, wz), STONE_COLOR);
+    assert.equal(tile.colorAt(wx, h * S, wz), 0);
   }
   let volume = 0;
+  const colors = new Set();
   for (const b of tile.mixels()) {
     assert.ok(b.x % S === 0 && b.y % S === 0 && b.z % S === 0 && b.w % S === 0 && b.h % S === 0 && b.l % S === 0);
+    assert.ok(b.color === GRASS_COLOR || b.color === STONE_COLOR, 'no soil cells at level 2');
+    colors.add(b.color);
     volume += b.w * b.h * b.l;
   }
   assert.equal(volume, tile.solidBoxels);
+  assert.equal(colors.size, 2, 'coarse Mixels keep the grass top color and the stone body color');
   // Level 1 keeps one soil cell: boxel-averaged from SOIL_DEPTH / 2.
   const one = BoxelTile.build(field, {level: 1, tx: 0, tz: 0, cells: 4});
   assert.equal(one.soilCells, 1);
+  const h1 = one.heights[0];
+  assert.equal(one.colorAt(0, (h1 - 1) * 2, 0), GRASS_COLOR);
+  assert.equal(one.colorAt(0, (h1 - 2) * 2, 0), SOIL_COLOR);
+  assert.equal(one.colorAt(0, (h1 - 3) * 2, 0), STONE_COLOR);
   assert.equal(new SeededCurve({seed: TERRAIN_SEED}).hash, field.curve.hash);
 });
 
-test('BoxelStreamer streams a tile window around the focus within budget', () => {
+test('BoxelStreamer streams a colored tile window around the focus within budget', () => {
   const field = new TerrainField();
   const streamer = new BoxelStreamer({field, tileCells: 8, window: 4, budget: 2, cacheLimit: 32, prefetch: 1});
   assert.equal(streamer.update(0, 0), true);
@@ -179,11 +191,14 @@ test('BoxelStreamer streams a tile window around the focus within budget', () =>
   const wx = 3, wz = -5;
   assert.equal(streamer.columnTop(wx, wz), field.columnTop(wx, wz));
   assert.equal(streamer.columnTopMetres(wx, wz), field.columnTopMetres(wx, wz));
-  assert.equal(streamer.materialAt(wx, field.columnTop(wx, wz), wz), GRASS);
-  assert.equal(streamer.materialAt(wx, field.columnTop(wx, wz) + 1, wz), AIR);
+  assert.equal(streamer.colorAt(wx, field.columnTop(wx, wz), wz), GRASS_COLOR);
+  assert.equal(streamer.colorAt(wx, field.columnTop(wx, wz) + 1, wz), 0);
   assert.equal(streamer.columnTop(1000, 1000), undefined, 'outside the window nothing is streamed');
-  assert.equal(streamer.materialAt(1000, 0, 1000), undefined);
-  assert.equal(streamer.mixels().length, [...streamer.tiles.values()].reduce((n, t) => n + t.mixels().length, 0));
+  assert.equal(streamer.colorAt(1000, 0, 1000), undefined);
+  const streamed = streamer.mixels();
+  assert.equal(streamed.length, [...streamer.tiles.values()].reduce((n, t) => n + t.mixels().length, 0));
+  assert.ok(streamed.every(b => b.color === GRASS_COLOR || b.color === SOIL_COLOR || b.color === STONE_COLOR),
+    'every streamed Mixel has a boxel color');
   assert.ok(streamer.boxelCount > 0);
   let sum = 0;
   for (const t of streamer.tiles.values()) sum += t.solidBoxels;
@@ -202,9 +217,11 @@ test('BoxelStreamer streams a tile window around the focus within budget', () =>
   assert.ok(streamer.cached <= 32);
   const fx = Math.floor(far / PLANCK_METRES), fz = Math.floor(far / PLANCK_METRES);
   assert.equal(streamer.columnTop(fx, fz), field.columnTop(fx, fz));
-  // Returning rebuilds the same boxels from the seeded curve.
+  assert.equal(streamer.colorAt(fx, field.columnTop(fx, fz), fz), GRASS_COLOR);
+  // Returning rebuilds the same boxels and colors from the seeded curve.
   for (let i = 0; i < 8; i++) streamer.update(0, 0);
   assert.equal(streamer.columnTop(wx, wz), field.columnTop(wx, wz));
+  assert.equal(streamer.colorAt(wx, field.columnTop(wx, wz), wz), GRASS_COLOR);
   // Two streamers with the same seed build identical tiles; another seed differs.
   const other = new BoxelStreamer({field: new TerrainField(PLANCK_METRES, {curve: new SeededCurve({seed: 'other'})}),
     tileCells: 8, window: 2, budget: 4, cacheLimit: 0, prefetch: 0});
@@ -216,7 +233,7 @@ test('BoxelStreamer streams a tile window around the focus within budget', () =>
   assert.notDeepEqual([...mine.heights], [...theirs.heights], 'a different seed gives different tiles');
 });
 
-test('BoxelWorld uses streamed boxel tiles and falls back to the field outside them', () => {
+test('BoxelWorld uses streamed colored boxel tiles and falls back to the field outside them', () => {
   const world = new BoxelWorld();
   const streamer = new BoxelStreamer({field: world.field, tileCells: 8, window: 4, budget: 64, cacheLimit: 0, prefetch: 0});
   world.streamer = streamer;
@@ -227,17 +244,17 @@ test('BoxelWorld uses streamed boxel tiles and falls back to the field outside t
   assert.ok(streamer.tileAt(wx, wz), 'column is inside a streamed tile');
   assert.equal(world.columnTop(wx, wz), top);
   assert.equal(world.columnTopMetres(wx, wz), (top + 1) * PLANCK_METRES);
-  assert.equal(world.materialAt(wx, top, wz), GRASS);
+  assert.equal(world.colorAt(wx, top, wz), GRASS_COLOR);
   // An edit overrides the streamed tile.
-  assert.equal(world.setVoxel(wx, top, wz, AIR), true);
-  assert.equal(world.materialAt(wx, top, wz), AIR);
+  assert.equal(world.setVoxel(wx, top, wz, 0), true);
+  assert.equal(world.colorAt(wx, top, wz), 0);
   assert.equal(world.columnTop(wx, wz), top - 1);
   // Far outside the window the field answers.
   assert.equal(streamer.tileAt(5000, 5000), null);
-  assert.equal(world.materialAt(5000, world.field.columnTop(5000, 5000), 5000), GRASS);
+  assert.equal(world.colorAt(5000, world.field.columnTop(5000, 5000), 5000), GRASS_COLOR);
   // A raycast through the streamed window resolves against the tile boxels.
   const hit = world.raycast({x: (wx + 0.5) * PLANCK_METRES, y: 3, z: (wz + 0.5) * PLANCK_METRES}, {x: 0, y: -1, z: 0}, 6);
   assert.ok(hit);
   assert.equal(hit.wy, top - 1, 'dug pixel is skipped');
-  assert.equal(hit.material, SOIL);
+  assert.equal(hit.color, SOIL_COLOR);
 });

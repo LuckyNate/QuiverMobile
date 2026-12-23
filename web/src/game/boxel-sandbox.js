@@ -1,13 +1,14 @@
 /**
  * Boxel sandbox — the shipped experiment: a cubic-pixel world.
  *
- * One cubic pixel is one Planck. The world is a boxel height field
- * (web/src/engine/boxel/terrain-field.js) populated on demand on the GPU from
- * a seeded random curve: whatever lies below the curve is solid. BoxelStreamer
- * streams boxel tiles around the player and BoxelRenderer draws the curve with
- * ray-marched levels of detail: level 0 cells are 1x1x1 boxels, higher levels
- * are boxel-averaged cells. Edits are stored as boxels and greedy-merged into
- * Mixel boxes for the GPU.
+ * A Planck is the atomic volumetric spatial unit: one cubic pixel. The world
+ * is a boxel height field (web/src/engine/boxel/terrain-field.js) populated on
+ * demand on the GPU from a seeded random curve: whatever lies below the curve
+ * is solid. Each solid boxel fills one Planck and has a `color` property
+ * (sRGB hex). BoxelStreamer streams colored boxel tiles around the player and
+ * BoxelRenderer draws the curve with ray-marched levels of detail: level 0
+ * cells are 1x1x1 Plancks, higher levels are boxel-averaged cells. Edits are
+ * stored as colored boxels and greedy-merged into Mixel boxes for the GPU.
  *
  * Tap digs one cubic pixel (Dig) or places one on the hit face (Place).
  * Walk, look, jump and fly work as in the simple sandbox.
@@ -15,7 +16,7 @@
 import {Controls} from '../engine/play/controls.js';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, FOCUS_METRES, LOD_LEVELS, VIEW_METRES,
-  AIR, PLACE_MATERIAL
+  AIR, PLACE_COLOR
 } from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelStreamer} from '../engine/boxel/boxel-streamer.js';
@@ -152,7 +153,7 @@ export function startBoxelSandbox(app) {
     }
     if (digMode) return world.setVoxel(hit.wx, hit.wy, hit.wz, AIR);
     const tx = hit.wx + hit.nx, ty = hit.wy + hit.ny, tz = hit.wz + hit.nz;
-    if (!world.setVoxel(tx, ty, tz, PLACE_MATERIAL)) {
+    if (!world.setVoxel(tx, ty, tz, PLACE_COLOR)) {
       message('Pixel not placed', 1000);
       return false;
     }
