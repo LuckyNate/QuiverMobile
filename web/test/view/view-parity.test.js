@@ -16,7 +16,7 @@ import {SandboxView} from '../../src/engine/render/sandbox-view.js';
 import {nearest as legacyNearest} from '../../src/engine/space/sandbox.js';
 
 // Parity gate for the view classes on the 2 cm Planck and full-resolution
-// 4 m chunks. Drawn boxes must be exactly the stored World Mixels and match
+// 5 m chunks. Drawn boxes must be exactly the stored World Mixels and match
 // the terrain height field; far patches keep the working view structure; the
 // water view builds the outside of the water Mixels stored in the shared
 // World; the inspector reports the same hits as a sampled reference walk over
@@ -95,7 +95,7 @@ test('TerrainView draws boxes that match the stored World Mixels and the elevati
   // Periodic chunk placement matches the working view's nearest() helper.
   terrain.pose(new T.Vector3(1023, 0, 0));
   assert.equal(batch.mesh.position.x, legacyNearest(0, 1023));
-  assert.equal(batch.mesh.position.x, 1024);
+  assert.equal(batch.mesh.position.x, 1000);
   assert.equal(batch.mesh.position.z, 0);
 });
 

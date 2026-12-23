@@ -1,15 +1,15 @@
 /**
- * Terrain chunk — one full-resolution 4 m chunk of the shared World.
+ * Terrain chunk — one full-resolution 5 m chunk of the shared World.
  *
- * A terrain chunk is a fixed square column of 80 x 80 Plancks (4 m x 4 m,
- * CHUNK = 80 PL) at full 5 cm Planck resolution. Its record holds the column
+ * A terrain chunk is a fixed square column of 100 x 100 Plancks (5 m x 5 m,
+ * CHUNK = 100 PL) at full 5 cm Planck resolution. Its record holds the column
  * heights and the greedy Mixel records of one full-support vertical stack and
  * the layers the surface crosses. Mixels are stored in the one shared octree
  * partition through World.addMixels; the terrain chunk record is only the
  * streaming and draw unit.
  *
- * `chunkCells(px, pz)` returns the 3 x 3 court of 4 m chunks around the chunk
- * that holds the player, nearest first. That is 9 chunks / 12 m square. With
+ * `chunkCells(px, pz)` returns the 3 x 3 court of 5 m chunks around the chunk
+ * that holds the player, nearest first. That is 9 chunks / 15 m square. With
  * a court shift (`courtShift`, one chunk along the look direction) the court
  * is centred one chunk out front, so it holds an extra row ahead and no row
  * behind. The view draws those chunks at full detail; beyond the court it

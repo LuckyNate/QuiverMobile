@@ -53,7 +53,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
 
   const world = new World();
   const earth = world.materials.get('earth');
-  // One Planck is 5 cm: a 4 m x 0.5 m x 4 m slab fills x/z [0, 80) PL.
+  // One Planck is 5 cm: a 5 m x 0.5 m x 5 m slab fills x/z [0, 100) PL.
   world.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
   const player = new Player({world});
 
@@ -111,7 +111,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   player.step(.1, {});
   assert.ok(player.vy < 0);
 
-  // A tall wall column blocks horizontal movement on the new World: a 4 m
+  // A tall wall column blocks horizontal movement on the new World: a 5 m
   // slab with a wall at x = 1.5 m.
   const wallWorld = new World();
   wallWorld.addMixel(new Mixel(0, 0, 0, CHUNK, 10, CHUNK, earth));
@@ -127,7 +127,7 @@ test('Player reads ground solidity from the World, moves, blocks, jumps and flie
   // Walking across the seam wraps X and reports it; the water body follows.
   const flat = {occupiedAt: () => true, topOccupiedAt: () => 9, topSolidAt: () => 9};
   const seam = new Player({world: flat});
-  seam.x = 1023.9; seam.z = 1; seam.yaw = 0; seam.pitch = 0;
+  seam.x = SIZE - .1; seam.z = 1; seam.yaw = 0; seam.pitch = 0;
   seam.flying = false; seam.grounded = true;
   seam.y = seam.floor(seam.x, seam.z) + EYE;
   const wrapped = seam.step(.1, {strafe: 1});
@@ -284,7 +284,7 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   const app = fakeApp();
   const hud = new Hud(app);
   for (const text of [
-    '<canvas>', 'QUIVER <em>1280³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
+    '<canvas>', 'QUIVER <em>1250³</em>', 'id="pos"', 'id="chunks"', 'id="stats"',
     'id="grid">Grid<', 'id="volume">Volume<', 'id="home">Home<', 'id="target">+<',
     'id="hint"', 'id="stick"', 'aria-label="Movement joystick"',
     'id="fly">Fly<', 'id="down" hidden>↓<', 'id="up">Jump<'
@@ -307,10 +307,10 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Stats plate keeps the working format with the fixed core chunk size.
   hud.update({x: 3.14159, y: 10.06, z: 1021.04, count: 1234, fps: 60});
   assert.equal(hud.pos.textContent, 'XYZ 3.1 10.1 1021.0');
-  assert.equal(hud.chunks.textContent, 'Chunk 0 · 18 · 255', 'chunk edge is 400 Plancks = 4 m');
+  assert.equal(hud.chunks.textContent, 'Chunk 0 · 14 · 204', 'chunk edge is 500 Plancks = 5 m');
   assert.equal(hud.stats.textContent, Number(1234).toLocaleString() + ' MIXELs · 60 fps');
   hud.update({x: 6.4, y: 0, z: 12.8, count: 1, fps: 1});
-  assert.equal(hud.chunks.textContent, 'Chunk 1 · 16 · 3');
+  assert.equal(hud.chunks.textContent, 'Chunk 1 · 12 · 2');
 
   // Walk/fly button state mirrors the working sandbox.
   hud.setFlight(true);
@@ -327,11 +327,11 @@ test('Hud builds the sandbox markup and renders the working text formats', () =>
   // Display mode buttons show their hint when switched on.
   hud.setMode('grid', true, 1000);
   assert.equal(hud.grid.active, true);
-  assert.equal(hud.hint.textContent, '4 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '5 m chunks · Orange marks the wrap');
   assert.equal(hud.hint.hidden, false);
   hud.setMode('grid', false, 1000);
   assert.equal(hud.grid.active, false);
-  assert.equal(hud.hint.textContent, '4 m chunks · Orange marks the wrap');
+  assert.equal(hud.hint.textContent, '5 m chunks · Orange marks the wrap');
   hud.setMode('volume', true, 2000);
   assert.equal(hud.volume.active, true);
   assert.equal(hud.hint.textContent, 'MIXEL volume · Small blue to large orange');

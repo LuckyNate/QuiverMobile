@@ -173,7 +173,7 @@ test('WaterView draws chunk water on the terrain batch and refreshes on the dirt
   assert.equal(batch.mesh.children.length, 0);
 });
 
-test('chunkCells returns the nine 4 m chunks of the court', () => {
+test('chunkCells returns the nine 5 m chunks of the court', () => {
   const cells = chunkCells(LOW_PX, LOW_PZ);
   assert.equal(cells.length, 9);
   assert.equal(new Set(cells.map(c => c.id)).size, 9);

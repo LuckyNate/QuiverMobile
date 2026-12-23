@@ -61,7 +61,7 @@ function streamedWorld() {
 test('Player floor follows the terrain elevation field over the swept footprint', () => {
   const {world} = streamedWorld();
   const player = new Player({world});
-  // Stay inside the first full-resolution 4 m chunk: the 0.25 m footprint
+  // Stay inside the first full-resolution 5 m chunk: the 0.25 m footprint
   // stays inside the loaded 1 cm region.
   let samples = 0;
   for (const x of [.32, .38, .44, .50, .56]) for (const z of [.32, .38, .44, .50, .56]) {

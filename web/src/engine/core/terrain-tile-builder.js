@@ -22,7 +22,7 @@
  * Layers above the highest surface are not built.
  *
  * No mesh, face list or triangle is produced. Tile indices wrap on the fixed
- * world period: X over PERIOD / WIDTH = 640 tiles, Z over SIDE = 1280 tiles.
+ * world period: X over PERIOD / WIDTH = 625 tiles, Z over SIDE = 1250 tiles.
  */
 import {ROOT, WIDTH, SIDE, PERIOD, LIMIT, wrap} from './planck.js';
 import {Mixel} from './mixel.js';
@@ -79,8 +79,8 @@ export class TerrainTileBuilder {
   /**
    * Build one fixed terrain tile.
    *
-   * @param {number} i tile index along X (wraps over 640 tiles)
-   * @param {number} k tile index along Z (wraps over 1280 tiles)
+   * @param {number} i tile index along X (wraps over 625 tiles)
+   * @param {number} k tile index along Z (wraps over 1250 tiles)
    * @returns {{i:number,k:number,x:number,z:number,heights:Int16Array,
    *   low:number,high:number,base:number,top:number,
    *   layers:Array<{cy:number,base:number,roots:Array, mixels:Array}>,

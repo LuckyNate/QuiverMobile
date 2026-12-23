@@ -15,7 +15,7 @@
  *   step-up 0.41 m when grounded and walking
  *
  * Position (x, y, z) is in metres with y at eye height. X and Z wrap over the
- * 1024 m period; Y is clamped between the ground and the ceiling. `step`
+ * 1000 m period; Y is clamped between the ground and the ceiling. `step`
  * returns the seam names crossed in that step so the shell can show the same
  * wrap hint as the working sandbox. `waterBody` holds the Planck-unit body
  * record for the water solver, in the same shape the working bridge sends.

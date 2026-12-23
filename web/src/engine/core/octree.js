@@ -54,8 +54,8 @@
  * identity. A missing chunk entry answers empty. Adding or clearing Mixels
  * changes the tree contents, never the fixed location of any Planck.
  *
- * X and Z repeat with the world period SIDE = 1280 chunks; Y is bounded to
- * chunk coordinates [-80, 80). The hash key packs the canonical chunk
+ * X and Z repeat with the world period SIDE = 1250 chunks; Y is bounded to
+ * chunk coordinates [-75, 75). The hash key packs the canonical chunk
  * coordinate into one integer:
  *
  *   key = wrap(cx, 160) + 160 * (wrap(cz, 160) + 160 * (cy + 80))

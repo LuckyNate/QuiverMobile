@@ -6,7 +6,7 @@ import {EYE, SIZE} from '../../src/engine/play/player.js';
 import {elevation as legacyElevation} from '../../src/engine/space/sandbox.js';
 
 // Parity gate for the live passive path on the 5 cm Planck and full-resolution
-// 4 m chunks. LiveSession streams the 3 x 3 court of 80 PL chunks around the
+// 5 m chunks. LiveSession streams the 3 x 3 court of 100 PL chunks around the
 // player into the shared World, publishes passive water Mixels at full 5 cm
 // resolution, and grounds the Player on solid World columns. The ocean
 // baseline is compared with the working legacy elevation/water baseline.
@@ -29,7 +29,7 @@ test('LiveSession starts grounded at home on the shared World and queues its chu
   const homePx = Math.floor((SIZE - 3) * PER_METER);
   const homeChunk = session.streamer.chunkAt(homePx, homePx);
   assert.ok(homeChunk, 'chunk under home is loaded');
-  assert.equal(homeChunk.edge, CHUNK, 'chunks are 80 Plancks = 4 m');
+  assert.equal(homeChunk.edge, CHUNK, 'chunks are 100 Plancks = 5 m');
   assert.equal(session.streamer.chunks.size, 9, '3 x 3 court is loaded');
   assert.deepEqual(session.streamer.shift, {dx: 1, dz: 0}, 'home court shifts one row out front');
   assert.equal(homeChunk.key, wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE) + CHUNK_SIDE * wrap(Math.floor(homePx / CHUNK), CHUNK_SIDE));
@@ -94,7 +94,7 @@ test('LiveSession streams, publishes and retires passive ocean matching the lega
   assert.equal(chunk.edge, CHUNK);
   assert.equal(session.streamer.chunks.size, 9);
   const record = session.publisher.published.get(chunk.key);
-  assert.ok(record, 'the 4 m chunk publishes its water');
+  assert.ok(record, 'the 5 m chunk publishes its water');
   assert.ok(record.mixels.length > 0, 'deep ocean publishes water Mixels');
   const earth = session.world.materials.get('earth');
   const water = session.world.materials.get('water');

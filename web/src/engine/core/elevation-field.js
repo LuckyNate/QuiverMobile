@@ -1,12 +1,12 @@
 /**
  * ElevationField — periodic terrain height in Plancks.
  *
- * The field is the same periodic 1024 m height function the working sandbox
+ * The field is the same periodic 1000 m height function the working sandbox
  * uses (engine/space/sandbox.js `elevation`). Sampling a column at Planck
  * address (px, pz) returns one integer height in Plancks: the terrain is solid
  * at every Planck with y < height and empty at y >= height.
  *
- * X and Z repeat with the world period PERIOD = 10240 PL. The field is purely
+ * X and Z repeat with the world period PERIOD = 20000 PL. The field is purely
  * horizontal: it has no mesh, no triangles and no stored copy of the world.
  * TerrainTileBuilder samples it into tile records; simulation and view queries
  * can call `height()` at any time.

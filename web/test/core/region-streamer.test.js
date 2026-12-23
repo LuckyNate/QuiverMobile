@@ -97,7 +97,7 @@ test('RegionStreamer builds nearest-first, respects budget and keeps old tiles u
 
   // Jump to the far side of the periodic world. Old tiles stay until the new
   // ring is complete, then every old tile retires.
-  const farX = PERIOD / 2, farZ = PERIOD / 2;
+  const farX = Math.floor(PERIOD / WIDTH / 2) * WIDTH, farZ = PERIOD / 2;
   assert.equal(streamer.update(farX, farZ), true);
   assert.equal(source.built.length, 33);
   assert.equal(source.removed.length, 0, 'old support is kept while new tiles are missing');

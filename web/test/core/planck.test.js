@@ -5,21 +5,21 @@ import {
   terrainChunkCoord, chunkId, PER_METER, ROOT, CHUNK, CHUNK_SIDE, DEPTH, SIDE, PERIOD, LIMIT, WIDTH
 } from '../../src/engine/core/planck.js';
 
-test('sandbox addressing constants match 5 cm Plancks, 80 PL chunks and 1024 m period', () => {
+test('sandbox addressing constants match 5 cm Plancks, 100 PL chunks and 1000 m period', () => {
   assert.equal(PER_METER, 20);
   assert.equal(ROOT, 16, 'fixed octree root cube edge in Plancks');
   assert.equal(ROOT, 2 ** DEPTH, 'pure binary octree reaches one Planck leaf');
   assert.equal(DEPTH, 4);
-  assert.equal(CHUNK, 80, 'streamed terrain chunk edge is 80 Plancks = 4 m');
-  assert.equal(CHUNK_SIDE, 256, '256 chunks of 4 m across the 1024 m period');
-  assert.equal(SIDE, 1280, '1280 octree roots across 1024 m');
-  assert.equal(PERIOD, 20480);
-  assert.equal(LIMIT, 1280, '64 m vertical half-extent in Plancks');
+  assert.equal(CHUNK, 100, 'streamed terrain chunk edge is 100 Plancks = 5 m');
+  assert.equal(CHUNK_SIDE, 200, '200 chunks of 5 m across the 1000 m period');
+  assert.equal(SIDE, 1250, '1250 octree roots across 1000 m');
+  assert.equal(PERIOD, 20000);
+  assert.equal(LIMIT, 1200, '60 m vertical half-extent in Plancks');
   assert.equal(WIDTH, 32);
-  assert.equal(PERIOD / PER_METER, 1024);
-  assert.equal(CHUNK / PER_METER, 4, 'a terrain chunk is 4 m wide');
+  assert.equal(PERIOD / PER_METER, 1000);
+  assert.equal(CHUNK / PER_METER, 5, 'a terrain chunk is 5 m wide');
   assert.equal(ROOT / PER_METER, 0.8, 'an octree root is 80 cm wide');
-  assert.equal(SIDE * ROOT / PER_METER, 1024);
+  assert.equal(SIDE * ROOT / PER_METER, 1000);
   assert.equal(CHUNK_SIDE * CHUNK, PERIOD);
   assert.equal(LIMIT % CHUNK, 0, 'vertical chunk layers tile the world box');
   assert.equal(LIMIT % ROOT, 0, 'vertical octree root layers tile the world box');
@@ -31,7 +31,7 @@ test('terrain chunk coordinates and ids wrap on the chunk grid', () => {
   assert.equal(terrainChunkCoord(CHUNK), 1);
   assert.equal(terrainChunkCoord(-1), -1);
   assert.equal(chunkId(0, 0), 0);
-  assert.equal(chunkId(CHUNK_SIDE, 0), chunkId(0, 0), 'X wraps at 256 chunks');
+  assert.equal(chunkId(CHUNK_SIDE, 0), chunkId(0, 0), 'X wraps at 200 chunks');
   assert.equal(chunkId(0, -1), chunkId(0, CHUNK_SIDE - 1), 'Z wraps');
   assert.equal(chunkId(-1, 0), CHUNK_SIDE - 1);
   const ids = new Set();
@@ -130,9 +130,9 @@ test('Planck reads boolean occupancy and occupant material from its partition', 
 
 test('tile hash uses the fixed horizontal chunk-pair location', () => {
   assert.equal(tileHash(0, 0), 0);
-  assert.equal(tileHash(639, 0), 639);
-  assert.equal(tileHash(640, 0), 0, 'i wraps at PERIOD / WIDTH = 640');
-  assert.equal(tileHash(0, 1280), 0, 'k wraps at SIDE = 1280');
-  assert.equal(tileHash(1, 2), 1 + 640 * 2);
-  assert.equal(tileHash(-1, 0), 639);
+  assert.equal(tileHash(624, 0), 624);
+  assert.equal(tileHash(625, 0), 0, 'i wraps at PERIOD / WIDTH = 625');
+  assert.equal(tileHash(0, 1250), 0, 'k wraps at SIDE = 1250');
+  assert.equal(tileHash(1, 2), 1 + 625 * 2);
+  assert.equal(tileHash(-1, 0), 624);
 });

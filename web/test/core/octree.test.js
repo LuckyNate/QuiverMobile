@@ -92,7 +92,7 @@ test('chunkKey hashes fixed chunk locations with periodic X/Z and bounded Y', ()
   assert.notEqual(chunkKey(0, 0, 0), chunkKey(0, 0, 1));
   assert.notEqual(chunkKey(1, 0, 0), chunkKey(0, 0, 1));
   const height = LIMIT / ROOT;
-  assert.equal(height, 80, 'vertical chunk range comes from LIMIT / ROOT');
+  assert.equal(height, 75, 'vertical chunk range comes from LIMIT / ROOT');
   assert.equal(chunkKey(0, height, 0), null);
   assert.equal(chunkKey(0, -height - 1, 0), null);
   assert.notEqual(chunkKey(0, -height, 0), null);

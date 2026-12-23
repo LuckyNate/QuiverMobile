@@ -1,6 +1,6 @@
 // Legacy working terrain source for the shipped sandbox (4 m chunks).
 //
-// Periodic 1024 m world. elevation(px, pz) returns periodic integer heights in
+// Periodic 1000 m world. elevation(px, pz) returns periodic integer heights in
 // Plancks. makeTile builds the height columns and packs the solid region into
 // rectangular MIXEL records per vertical layer. tileOccupied answers ground
 // queries for movement and for the water solver. The Water class bridges the
@@ -11,7 +11,7 @@
 // Old working path. Keep it until the core terrain adapter replaces it.
 import {CHUNK,WIDTH,PER_METER,AREA,pack,offset,occupied} from './mixel.js';
 
-export const SIDE=256, PERIOD=SIDE*CHUNK, SIZE=PERIOD/PER_METER;
+export const SIDE=250, PERIOD=SIDE*CHUNK, SIZE=PERIOD/PER_METER;
 export const LIMIT=PERIOD/2, TILE_X=WIDTH/PER_METER, TILE_Z=CHUNK/PER_METER;
 export const wrap=(v,n=SIZE)=>v-n*Math.floor(v/n);
 export const nearest=(v,reference)=>reference+wrap(v-reference+SIZE/2)-SIZE/2;

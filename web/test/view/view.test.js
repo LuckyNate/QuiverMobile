@@ -102,14 +102,14 @@ test('TerrainView draws only stored World Mixels as instanced boxes and follows 
 
   // Chunk placement wraps to the nearest periodic copy around the camera.
   terrain.pose(new T.Vector3(1023, 0, 0));
-  assert.equal(batch.mesh.position.x, 1024);
+  assert.equal(batch.mesh.position.x, 1000);
   assert.equal(batch.mesh.position.z, 0);
   terrain.pose(new T.Vector3(-1, 0, 0));
   assert.equal(batch.mesh.position.x, 0);
   terrain.pose(new T.Vector3(2, 0, 2), null, {dx: 1, dz: 0});
-  assert.deepEqual(terrain.court.value.toArray(), [6, 2], 'court centre follows the one-chunk-front shift');
+  assert.deepEqual(terrain.court.value.toArray(), [7.5, 2.5], 'court centre follows the one-chunk-front shift');
   terrain.pose(new T.Vector3(2, 0, 2));
-  assert.deepEqual(terrain.court.value.toArray(), [2, 2], 'court stays on the player chunk without a shift');
+  assert.deepEqual(terrain.court.value.toArray(), [2.5, 2.5], 'court stays on the player chunk without a shift');
 
   const tile1 = {i: 1, k: 0, x: WIDTH, z: 0, mixels: [m2]};
   assert.equal(terrain.apply([{type: 'add', id: tileHash(1, 0), tile: tile1}]), true);

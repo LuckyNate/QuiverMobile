@@ -37,7 +37,7 @@
  * world record is ever edited or removed for display reasons.
  *
  * The shared display-mode uniforms (`overlay.grid`, `overlay.volume`) come
- * from OverlayView; grid lines mark the 4 m chunk boundaries (`chunk.edge`
+ * from OverlayView; grid lines mark the 5 m chunk boundaries (`chunk.edge`
  * Plancks) and the orange mark shows the periodic world seam.
  */
 import * as T from 'three';
@@ -53,6 +53,10 @@ const COURT_HALF = (3 * CHUNK / 2) / PER_METER;
 const DITHER_WIDTH = 1.5;
 const FADE_START = COURT_HALF - DITHER_WIDTH;
 const FADE_END = COURT_HALF;
+// Front edge distance from the player runs from APPROACH_NEAR (player at the
+// front of their own chunk) to APPROACH_FAR (player at the back).
+const APPROACH_NEAR = 2 * COURT_HALF - CHUNK / PER_METER + .5;
+const APPROACH_FAR = 2 * COURT_HALF;
 
 /** Seconds to fade a new chunk in or an old chunk out. */
 export const DITHER_IN = 0.35;
@@ -161,7 +165,7 @@ export class TerrainView {
     // away on approach.
     float axis=step(.5,dot(look,look));
     float frontMask=smoothstep(${FADE_START.toFixed(2)},${FADE_END.toFixed(2)},dot(rel,look))*axis;
-    float approach=mix(1.,smoothstep(8.5,12.,6.-dot(cameraPosition.xz-court,look)),axis);
+    float approach=mix(1.,smoothstep(${APPROACH_NEAR.toFixed(2)},${APPROACH_FAR.toFixed(2)},${COURT_HALF.toFixed(2)}-dot(cameraPosition.xz-court,look)),axis);
     float mistAmt=fade*mix(1.,approach,frontMask);
     // A new chunk blooms in from its near edge and fades to its far edge.
     float order=.72*clamp((length(wp.xz-cameraPosition.xz)-vNear)/max(vGrid,.001)+wisp*.3,0.,1.);

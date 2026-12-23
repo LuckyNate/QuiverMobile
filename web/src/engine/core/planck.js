@@ -8,22 +8,22 @@
  * Units and world box
  * -------------------
  *   PER_METER  = 20 PL       one Planck edge is 5 cm (0.05 m)
- *   CHUNK      = 80 PL       one streamed terrain chunk edge is 80 PL (4 m)
+ *   CHUNK      = 100 PL      one streamed terrain chunk edge is 100 PL (5 m)
  *   ROOT       = 16 PL       one fixed octree root cube: 16^3 cells (0.8 m)
  *   DEPTH      = 4           16 -> 8 -> 4 -> 2 -> 1 cell per root
- *   SIDE       = 1280        octree roots along X and Z in the periodic world
- *   CHUNK_SIDE = 256         streamed 4 m chunks along X and Z
- *   PERIOD     = 20480 PL    = 1024 m period along X and Z
- *   LIMIT      = 1280 PL     vertical half-extent; Y in [-64 m, 64 m)
+ *   SIDE       = 1250        octree roots along X and Z in the periodic world
+ *   CHUNK_SIDE = 200         streamed 5 m chunks along X and Z
+ *   PERIOD     = 20000 PL    = 1000 m period along X and Z
+ *   LIMIT      = 1200 PL     vertical half-extent; Y in [-60 m, 60 m)
  *   WIDTH      = 2 * ROOT    legacy streamed tile width (1.6 m)
  *
- * Terrain is streamed and drawn in 4 m chunks of 80 x 80 full-resolution
+ * Terrain is streamed and drawn in 5 m chunks of 100 x 100 full-resolution
  * 5 cm columns. A terrain chunk record holds the column heights and its full
  * Mixel records. Those Mixels live in the same fixed octree partition as
  * every other Mixel: the partition fills the fixed 16 PL octree roots that a
  * Mixel overlaps, so rendering, solidity and material collision still read
- * one shared tree. A 3 x 3 court of 4 m chunks (12 m square) stays loaded
- * around the player; beyond it the view dithers to the smooth heightfield.
+ * one shared tree. A 3 x 3 court of 5 m chunks (15 m square) stays loaded
+ * around the player; beyond it the view mists to the smooth heightfield.
  *
  * X and Z repeat with period PERIOD. Y is bounded to [-LIMIT, LIMIT) and does
  * not wrap. Canonical horizontal address:
@@ -62,16 +62,16 @@ export const PER_METER = 20;
 export const ROOT = 16;
 /** Number of equal binary octree splits from root to one Planck leaf. */
 export const DEPTH = 4;
-/** Streamed terrain chunk edge in Plancks: 80 PL = 4 m. */
-export const CHUNK = 80;
+/** Streamed terrain chunk edge in Plancks: 100 PL = 5 m. */
+export const CHUNK = 100;
 /** Octree roots along X and Z in the periodic world. */
-export const SIDE = 1280;
-/** World period in Plancks along X and Z (1024 m). */
+export const SIDE = 1250;
+/** World period in Plancks along X and Z (1000 m). */
 export const PERIOD = SIDE * ROOT;
 /** Streamed terrain chunks along X and Z in the periodic world. */
 export const CHUNK_SIDE = PERIOD / CHUNK;
-/** Vertical half-extent in Plancks (64 m): Y is in [-LIMIT, LIMIT). */
-export const LIMIT = 1280;
+/** Vertical half-extent in Plancks (60 m): Y is in [-LIMIT, LIMIT). */
+export const LIMIT = 1200;
 /** Tile width used by the legacy streamer: two X-adjacent octree roots. */
 export const WIDTH = 2 * ROOT;
 
@@ -87,7 +87,7 @@ export const localCoord = u => u - ROOT * Math.floor(u / ROOT);
 /** Streamed terrain chunk coordinate containing a single axis address. */
 export const terrainChunkCoord = u => Math.floor(u / CHUNK);
 
-/** Canonical streaming id for one 4 m terrain chunk column. */
+/** Canonical streaming id for one 5 m terrain chunk column. */
 export const chunkId = (cx, cz) => {
   if (!Number.isInteger(cx) || !Number.isInteger(cz))
     throw new TypeError('Chunk coordinates must be integers');
