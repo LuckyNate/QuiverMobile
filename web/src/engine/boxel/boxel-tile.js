@@ -30,7 +30,7 @@
  * (lx, lz) has its centre at `((origin + (lx + 0.5) * S) * P)` and holds
  * `heights[lx + cells * lz] = max(0, floor((curveHeight(centre) - floorMetres)
  * / cellMetres + 0.5))` solid coarse cells stacked from y = 0 (boxel row 0
- * is elevation `floorMetres`; the seeded field floor is -30 m). Level 0 cells
+ * is elevation `floorMetres`; the seeded field floor is -100 m). Level 0 cells
  * are true 1 x 1 x 1
  * Plancks; higher levels are boxel-averaged cells (the top cell has the
  * surface material color of the column centre, `floor(SOIL_DEPTH / 2^k)` cells

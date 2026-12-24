@@ -26,7 +26,7 @@
  * curve: whatever lies below the curve is solid. Each solid boxel fills one
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
  * rolling hills, ridges and peaks around sea level 0 m: land rises to about
- * +30 m far inland and the sea floor drops to about -30 m far from shore,
+ * +100 m far inland and the sea floor drops to about -100 m far from shore,
  * with grass in three tones, rock on steep slopes, snow on high gentle
  * ground, sand in low ground, soil and stone below. The sea fills every
  * column below sea level down to the terrain as anchored boxel-water boxes
@@ -75,12 +75,12 @@ const compact = n => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6
 
 /**
  * Demo pond: one level water box on the flat floor of the low dip about 6 m
- * ahead of the home rise. Boxel row 0 is elevation -30 m, so row 3699 is
+ * ahead of the home rise. Boxel row 0 is elevation -100 m, so row 10699 is
  * 6.99 m. The rectangle is the largest one whose columns all have terrain top
- * 3698 (the flat part of the dip floor); the dip rim is at 3699-3700, so the
- * film rests as a level pool with no spill and no drift (docs/WATER.md, W3).
+ * 10698 (the flat part of the dip floor); the dip rim is at 10699-10700, so
+ * the film rests as a level pool with no spill and no drift (docs/WATER.md, W3).
  */
-export const DEMO_POND = Object.freeze({x: 840, y: 3699, z: -35, w: 56, h: 1, l: 46});
+export const DEMO_POND = Object.freeze({x: 840, y: 10699, z: -35, w: 56, h: 1, l: 46});
 
 export class BoxelSandbox {
   /** @param {HTMLElement} app container element that receives the markup */

@@ -44,7 +44,7 @@ export class BoxelWorld {
     this.edits = edits ?? new BoxelEdits();
     /** Streamer state record (read only) or null; loaded tiles answer before the field does. */
     this.streamer = streamer;
-    /** Elevation in metres of boxel row 0 (the field floor, -30 m for the seeded world). */
+    /** Elevation in metres of boxel row 0 (the field floor, -100 m for the seeded world). */
     this.floorMetres = Number.isFinite(this.field.floorMetres) ? this.field.floorMetres : 0;
     /** Highest elevation in metres a place edit or the flying player may reach. */
     this.topMetres = WORLD_TOP_METRES;

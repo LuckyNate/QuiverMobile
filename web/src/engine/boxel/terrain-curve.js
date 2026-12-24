@@ -26,8 +26,8 @@
  * SeededCurve data is the default curve: seeded value noise with smooth
  * interpolation, four octaves for landforms and hills, and a ridged octave
  * (1 - |noise|) for sharp mountain ridges. A large shelf of three smooth
- * cosine swells shifts whole regions up to about +30 m inland and down to
- * about -30 m below the 0 m sea level far from shore; the shelf is anchored at
+ * cosine swells shifts whole regions up to about +100 m inland and down to
+ * about -100 m below the 0 m sea level far from shore; the shelf is anchored at
  * the home rise and fades in over `CURVE_SHELF_NEAR_METRES` to
  * `CURVE_SHELF_FAR_METRES`, so the hills near home keep the original shape.
  * One text seed always gives the same landscape on the CPU and on the GPU.
@@ -62,7 +62,7 @@ export const CURVE_RIDGES = Object.freeze([
 ]);
 /**
  * Large shelf swells: three smooth cosine swells that raise regions inland up
- * to about +30 m and pull sea regions down to about -30 m below sea level,
+ * to about +100 m and pull sea regions down to about -100 m below sea level,
  * far from shore. wavelength is in metres and angle in radians. The weights
  * sum to 1. The shelf is anchored at the home rise: it is 0 within
  * CURVE_SHELF_NEAR_METRES of home and full beyond CURVE_SHELF_FAR_METRES.
@@ -73,7 +73,13 @@ export const CURVE_SHELF = Object.freeze([
   Object.freeze({wavelength: 140, angle: 2.85, weight: 0.15, phase: 4.1})
 ]);
 /** Metres of shelf relief at full weight. */
-export const CURVE_SHELF_METRES = 21;
+export const CURVE_SHELF_METRES = 90;
+/**
+ * Shelf bias subtracted from the swell sum: the shift is
+ * `shelfMetres * w * (shelf - shelfBias)`. The small positive bias makes sea
+ * regions drop a little more than land rises, so both reach about 100 m.
+ */
+export const CURVE_SHELF_BIAS = 0.1;
 /** The shelf is 0 within this distance from home, and full past the far distance. */
 export const CURVE_SHELF_NEAR_METRES = 60;
 export const CURVE_SHELF_FAR_METRES = 200;
@@ -139,7 +145,7 @@ export function curveShelfMetres(curve, x, z) {
   const d = Math.hypot(x - curve.shelfAnchorX, z - curve.shelfAnchorZ);
   const w = smoothstep(curve.shelfNear, curve.shelfFar, d);
   if (w <= 0) return 0;
-  return curve.shelfMetres * w * (curveShelf(curve, x, z) - curve.shelfHome);
+  return curve.shelfMetres * w * (curveShelf(curve, x, z) - curve.shelfBias);
 }
 
 /** Seeded curve height (elevation in metres, sea level is 0) at (x, z). Pure. */
@@ -172,7 +178,7 @@ ${curve.shelf.map(w => `  s += ${glFloat(w.weight)} * cos(p.x * ${glFloat(w.kx)}
 ` : '';
   const shelfTerm = curve.shelf.length ? `
   float shelfW = smoothstep(${glFloat(curve.shelfNear)}, ${glFloat(curve.shelfFar)}, distance(p, vec2(${glFloat(curve.shelfAnchorX)}, ${glFloat(curve.shelfAnchorZ)})));
-  h += ${glFloat(curve.shelfMetres)} * shelfW * (terrainShelf(p) - ${glFloat(curve.shelfHome)});` : '';
+  h += ${glFloat(curve.shelfMetres)} * shelfW * (terrainShelf(p) - ${glFloat(curve.shelfBias)});` : '';
   return `${shelfFn}
 float curveLattice(ivec2 p) {
   uint h = ${curve.hash}u;
@@ -238,6 +244,7 @@ export function normalizeCurve(curve) {
  * @param {number} [options.base] mean height in metres
  * @param {object[]} [options.shelf] shelf swells `{wavelength, angle, weight, phase}`; [] disables the shelf
  * @param {number} [options.shelfMetres] metres of shelf relief at full weight
+ * @param {number} [options.shelfBias] shelf swell sum subtracted before scaling
  * @param {number} [options.shelfNearMetres] distance from home where the shelf starts
  * @param {number} [options.shelfFarMetres] distance from home where the shelf is full
  * @param {number} [options.floorMetres] elevation in metres of boxel row 0
@@ -251,7 +258,7 @@ export function normalizeCurve(curve) {
  */
 export function createSeededCurve({
   seed = TERRAIN_SEED, octaves = CURVE_OCTAVES, ridges = CURVE_RIDGES,
-  shelf = CURVE_SHELF, shelfMetres = CURVE_SHELF_METRES,
+  shelf = CURVE_SHELF, shelfMetres = CURVE_SHELF_METRES, shelfBias = CURVE_SHELF_BIAS,
   shelfNearMetres = CURVE_SHELF_NEAR_METRES, shelfFarMetres = CURVE_SHELF_FAR_METRES,
   floorMetres = WORLD_FLOOR_METRES, anchorX = HOME_X, anchorZ = HOME_Z,
   base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
@@ -279,6 +286,8 @@ export function createSeededCurve({
   }
   if (!(shelfMetres >= 0) || !Number.isFinite(shelfMetres))
     throw new RangeError('SeededCurve shelfMetres must be a finite number >= 0');
+  if (!Number.isFinite(shelfBias))
+    throw new RangeError('SeededCurve shelfBias must be finite');
   if (!(shelfFarMetres > shelfNearMetres) || !(shelfNearMetres >= 0))
     throw new RangeError('SeededCurve shelf distances need 0 <= shelfNearMetres < shelfFarMetres');
   if (!Number.isFinite(floorMetres))
@@ -301,14 +310,13 @@ export function createSeededCurve({
   // Value noise changes by at most 2 per cell and smoothstep has slope <= 1.5
   // along each axis, so |d noise / dx| <= 3 per octave; a ridge 1 - |noise|
   // has the same gradient bound. Sum with sqrt(2). The shelf adds its swell
-  // slopes plus the fade-in window: |shelf - shelfHome| <= 2 and the
-  // smoothstep slope is at most 1.5 / (far - near).
+  // slopes plus the fade-in window: |shelf - shelfBias| <= 2 for a shelfBias
+  // in [-1, 1] and the smoothstep slope is at most 1.5 / (far - near).
   const reach = octaveData.reduce((sum, o) => sum + o.amplitude * o.frequency, 0) +
     ridgeData.reduce((sum, r) => sum + r.amplitude * r.frequency, 0);
   const shelfReach = shelfData.reduce((sum, w) => sum + w.weight * Math.hypot(w.kx, w.kz), 0);
   const shelfBound = shelfData.length ? shelfMetres * (shelfReach + 3 / (shelfFarMetres - shelfNearMetres)) : 0;
   const slopeBound = 3 * Math.SQRT2 * reach * 1.02 + shelfBound * 1.02 + 0.002;
-  const shelfHome = shelfData.length ? curveShelf({shelf: shelfData}, anchorX, anchorZ) : 0;
 
   // Pure data: numbers and frozen term lists only. Every curve function below
   // reads this record and nothing else.
@@ -320,11 +328,11 @@ export function createSeededCurve({
     ridges: ridgeData,
     shelf: shelfData,
     shelfMetres,
+    shelfBias,
     shelfNear: shelfNearMetres,
     shelfFar: shelfFarMetres,
     shelfAnchorX: anchorX,
     shelfAnchorZ: anchorZ,
-    shelfHome,
     floorMetres,
     base,
     toneFrequency,

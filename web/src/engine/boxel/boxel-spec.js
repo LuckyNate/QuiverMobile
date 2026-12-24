@@ -22,10 +22,10 @@
  * means air.
  *
  * The world is a landscape of hills, ridges and peaks above and below sea
- * level: the sea surface is elevation 0 m, the land rises to about +30 m far
- * inland and the sea floor drops to about -30 m far from shore. Boxel row 0
- * is the world floor at `WORLD_FLOOR_METRES` (-30 m), so elevation 0 m is
- * boxel row 3000. Water fills every column below sea level down to the
+ * level: the sea surface is elevation 0 m, the land rises to about +100 m far
+ * inland and the sea floor drops to about -100 m far from shore. Boxel row 0
+ * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
+ * boxel row 10000. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
  * high gentle ground is snow, low ground is sand, and the other ground is
@@ -164,9 +164,9 @@ export const SEA_REBUILD_METRES = 12;
 /** Sea surface elevation in metres: water fills every column below it. */
 export const SEA_LEVEL_METRES = 0;
 /** Elevation in metres of boxel row 0 (the base of the seeded world). */
-export const WORLD_FLOOR_METRES = -30;
+export const WORLD_FLOOR_METRES = -100;
 /** Highest elevation in metres a place edit or the flying player may reach. */
-export const WORLD_TOP_METRES = 40;
+export const WORLD_TOP_METRES = 100;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';

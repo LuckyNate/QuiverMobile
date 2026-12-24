@@ -38,7 +38,7 @@ export class BoxelPlayer {
   /** Lowest feet elevation: the world floor (below sea level). */
   get minFeet() { return this.world.floorMetres ?? 0; }
   /** Highest feet elevation a flight may reach: the world top. */
-  get maxFeet() { return this.world.topMetres ?? 30; }
+  get maxFeet() { return this.world.topMetres ?? 100; }
 
   /** Return to the home spot and the home look (facing the rocky hill). */
   home() {

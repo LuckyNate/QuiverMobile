@@ -130,13 +130,13 @@ test('terrain surface materials vary with height, slope and grass tone across th
   assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
 });
 
-test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills every column below it down to the terrain', () => {
+test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills every column below it down to the terrain', () => {
   const f = DEFAULT_FIELD;
   assert.equal(SEA_LEVEL_METRES, 0, 'sea level is elevation 0 m');
-  assert.equal(WORLD_FLOOR_METRES, -30, 'boxel row 0 sits at -30 m');
-  assert.equal(WORLD_TOP_METRES, 40);
+  assert.equal(WORLD_FLOOR_METRES, -100, 'boxel row 0 sits at -100 m');
+  assert.equal(WORLD_TOP_METRES, 100);
   assert.equal(f.floorMetres, WORLD_FLOOR_METRES);
-  assert.equal(fieldSeaLevelBoxels(f), 3000, 'sea level is the top of boxel row 2999');
+  assert.equal(fieldSeaLevelBoxels(f), 10000, 'sea level is the top of boxel row 9999');
   assert.ok(Math.abs(heightAt(HOME_X, HOME_Z) - 8.05) < 0.05, 'the home rise keeps its elevation of about 8 m');
   // Far from home the shelf lifts regions above sea level and pulls others below it.
   let lo = Infinity, hi = -Infinity, sea = 0, land = 0;
@@ -145,37 +145,37 @@ test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills ev
     const h = f.curve.heightMetres(x, z);
     lo = Math.min(lo, h); hi = Math.max(hi, h);
     if (h < 0) sea++; else land++;
-    if (h < -20 && !deepSea) deepSea = {x, z, h};
-    if (h > 20 && !highLand) highLand = {x, z, h};
+    if (h < -70 && !deepSea) deepSea = {x, z, h};
+    if (h > 70 && !highLand) highLand = {x, z, h};
     if (!shelfFar && Math.hypot(x - HOME_X, z - HOME_Z) < 100 && Math.abs(h - heightAt(x, z)) > 0.01) shelfFar = {x, z};
   }
-  assert.ok(lo <= -26 && lo >= -31, `the sea floor reaches about -30 m (${lo.toFixed(1)})`);
-  assert.ok(hi >= 26 && hi <= 31, `land rises to about +30 m (${hi.toFixed(1)})`);
+  assert.ok(lo <= -94 && lo >= -100, `the sea floor reaches about -100 m (${lo.toFixed(1)})`);
+  assert.ok(hi >= 94 && hi <= 100, `land rises to about +100 m (${hi.toFixed(1)})`);
   assert.ok(sea > 0.3 * (sea + land) && land > 0.3 * (sea + land), 'the world has both sea and land');
   assert.ok(deepSea && highLand, 'sampled a deep sea column and a high land column');
   assert.equal(shelfFar, null, 'terrain within 60 m of home keeps the original shape');
   // A deep sea column: every row from the terrain top up to sea level is water.
   const swx = Math.round(deepSea.x / PLANCK_METRES), swz = Math.round(deepSea.z / PLANCK_METRES);
   const top = fieldHeightBoxels(f, swx, swz) - 1;
-  assert.ok(top < 2999, 'terrain top is under sea level');
+  assert.ok(top < 9999, 'terrain top is under sea level');
   assert.equal(fieldSeaAt(f, swx, top, swz), false, 'terrain top is solid, not water');
-  for (let wy = top + 1; wy < 3000; wy++) assert.equal(fieldSeaAt(f, swx, wy, swz), true, 'water row ' + wy);
-  assert.equal(fieldSeaAt(f, swx, 3000, swz), false, 'above sea level is air');
+  for (let wy = top + 1; wy < 10000; wy++) assert.equal(fieldSeaAt(f, swx, wy, swz), true, 'water row ' + wy);
+  assert.equal(fieldSeaAt(f, swx, 10000, swz), false, 'above sea level is air');
   assert.ok(Math.abs(fieldSeaDepthMetres(f, swx, swz) - (SEA_LEVEL_METRES - fieldColumnTopMetres(f, swx, swz))) < 1e-9);
-  assert.ok(fieldSeaDepthMetres(f, swx, swz) > 20, 'deep sea at least 20 m deep');
+  assert.ok(fieldSeaDepthMetres(f, swx, swz) > 60, 'deep sea at least 60 m deep');
   // A land column: no sea water at all.
   const lwx = Math.round(highLand.x / PLANCK_METRES), lwz = Math.round(highLand.z / PLANCK_METRES);
   const ltop = fieldHeightBoxels(f, lwx, lwz) - 1;
-  assert.ok(ltop > 3000, 'high land is above sea level');
+  assert.ok(ltop > 10000, 'high land is above sea level');
   assert.equal(fieldSeaAt(f, lwx, ltop + 1, lwz), false);
-  assert.equal(fieldSeaAt(f, lwx, 2999, lwz), false);
+  assert.equal(fieldSeaAt(f, lwx, 9999, lwz), false);
   assert.equal(fieldSeaAt(f, lwx, ltop, lwz), false);
   assert.equal(fieldSeaDepthMetres(f, lwx, lwz), 0);
-  // The world and the player use the floor datum: boxel row 0 is -30 m, flight ceiling 40 m.
+  // The world and the player use the floor datum: boxel row 0 is -100 m, flight ceiling 100 m.
   const w = new BoxelWorld();
   assert.equal(w.floorMetres, WORLD_FLOOR_METRES);
   assert.equal(w.topMetres, WORLD_TOP_METRES);
-  assert.equal(w.maxBoxelY, 7000, 'edits reach from -30 m up to 40 m');
+  assert.equal(w.maxBoxelY, 20000, 'edits reach from -100 m up to 100 m');
   const p = new BoxelPlayer({world: w});
   assert.equal(p.minFeet, WORLD_FLOOR_METRES);
   assert.equal(p.maxFeet, WORLD_TOP_METRES);

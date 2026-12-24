@@ -78,7 +78,7 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
   assert.ok(Math.abs(a.tone(2.5, -1.5)) <= 1);
   assert.ok(Math.abs(b.tone(2.5, -1.5) - a.tone(2.5, -1.5)) < 1e-12);
   // Custom octaves and ridges work, and bad ones throw.
-  // The seeded curve carries the large +/-30 m shelf and the -30 m floor datum;
+  // The seeded curve carries the large +/-100 m shelf and the -100 m floor datum;
   // near home the shelf weight is 0, so the hills stay as they were.
   assert.equal(a.floorMetres, WORLD_FLOOR_METRES);
   assert.ok(a.shelf.length >= 2 && a.shelfMetres > 0, 'the seeded curve has a shelf');
@@ -89,8 +89,8 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
     slam = Math.min(slam, h); sham = Math.max(sham, h);
     if (h < 0) sea++; else land++;
   }
-  assert.ok(slam <= -26 && slam >= -31, `the sea floor reaches about -30 m (${slam.toFixed(1)})`);
-  assert.ok(sham >= 26 && sham <= 31, `land rises to about +30 m (${sham.toFixed(1)})`);
+  assert.ok(slam <= -94 && slam >= -100, `the sea floor reaches about -100 m (${slam.toFixed(1)})`);
+  assert.ok(sham >= 94 && sham <= 100, `land rises to about +100 m (${sham.toFixed(1)})`);
   assert.ok(sea > 0.3 * (sea + land) && land > 0.3 * (sea + land), 'the world has both sea and land');
   assert.ok(a.glsl().includes('float terrainShelf(vec2 p)'), 'the shelf has a GLSL twin');
   assert.ok(a.glsl().includes('shelfW'), 'the GLSL shelf fades in from home');

@@ -19,7 +19,7 @@
  * Elevation is in metres with sea level at 0. Boxel row `wy` covers
  * elevations `[floorMetres + wy * planck, floorMetres + (wy + 1) * planck)`,
  * so a column of `heightBoxels` rows rises to elevation
- * `floorMetres + heightBoxels * planck`. The seeded curve floor is -30 m;
+ * `floorMetres + heightBoxels * planck`. The seeded curve floor is -100 m;
  * custom curves without a `floorMetres` field use 0.
  *
  * The sea is water below sea level: `fieldSeaAt` is true for every boxel row
