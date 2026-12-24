@@ -29,10 +29,7 @@
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. Level 0 hits
  * are true 1x1x1 Plancks; higher levels are boxel-averaged cells: one cell
  * holds the averaged color of the boxels it covers and one grain per cell, so
- * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide. Coarse
- * columns in a thin ring at the edge to the next finer level overlap it a
- * scooch (their top is at least the finer tops inside them), so slopes show
- * no step or seam along the level ring.
+ * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -141,26 +138,10 @@ float cellSize(int k) {
 
 // Top surface elevation in metres of a coarse column (one boxel-averaged cell
 // per coarse column) at detail level k with cell edge c. FLOOR is the
-// elevation of boxel row 0, so boxel columns reach this far up. Columns in a
-// thin ring around the edge to the next finer level overlap it a scooch:
-// their top is at least the top of the finer cells inside them, so the edge
-// shows no downward step or seam on slopes. Everywhere else the top is the
-// nearest cell as before.
+// elevation of boxel row 0, so boxel columns reach this far up.
 float coarseTop(ivec2 col, float c) {
   vec2 ctr = (vec2(col) + 0.5) * c;
-  float top = floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
-  if (c > P) {
-    float d0 = P * uRes.y / (2.0 * uTan.y * SPAN);
-    float edge = d0 * c / (2.0 * P);
-    if (abs(distance(ctr, uCam.xz) - edge) <= c * 2.0) {
-      float f = c * 0.5;
-      for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-        vec2 sub = (vec2(col) * 2.0 + vec2(float(i), float(j)) + 0.5) * f;
-        top = max(top, floor((terrainHeight(sub) - FLOOR) / f + 0.5) * f + FLOOR);
-      }
-    }
-  }
-  return top;
+  return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
 }
 
 // Walk coarse boxel columns from t0 at cell edge c and return the first boxel
