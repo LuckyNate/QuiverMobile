@@ -198,7 +198,7 @@ export const TILE_CELLS = 64;
 /** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
 export const STREAM_WINDOW = 8;
 /** Maximum streamed tiles built per update. */
-export const STREAM_BUDGET = 8;
+export const STREAM_BUDGET = 4;
 /** Maximum built tiles kept for reuse outside the window. */
 export const STREAM_CACHE = 512;
 /** Prefetch ring depth around the window in tiles. */

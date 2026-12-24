@@ -111,7 +111,7 @@ Pure constants and two pure helpers. Groups:
 | Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `SAND_HEIGHT` 5.9, `SNOW_HEIGHT` 12.0, `TONE_DRY` 0.15, `TONE_LUSH` -0.25 | thresholds of the surface material rule |
 | Terrain | `TERRAIN_SEED` `'QuiverGL-64'` | default seed text |
 | Datum | `SEA_LEVEL_METRES` 0, `WORLD_FLOOR_METRES` -100, `WORLD_TOP_METRES` 100 | sea surface elevation, elevation of boxel row 0 for the seeded world, highest elevation for edits and flight |
-| Streamer | `TILE_CELLS` 64, `STREAM_WINDOW` 8, `STREAM_BUDGET` 8, `STREAM_CACHE` 512, `STREAM_PREFETCH` 4 | tile edge in cells, window edge, builds per step, cache size, prefetch ring depth |
+| Streamer | `TILE_CELLS` 64, `STREAM_WINDOW` 8, `STREAM_BUDGET` 4, `STREAM_CACHE` 512, `STREAM_PREFETCH` 4 | tile edge in cells, window edge, builds per step, cache size, prefetch ring depth |
 | Edits | `EDIT_BOX_CAPACITY` 2048, `BRUSH_MAX` 32 | GPU Mixel capacity and largest block edge for the engine edit tools |
 | Player | `EYE` 1.65, `FOOT_RADIUS` 0.25, `HEAD` 0.15, `WALK_SPEED` 6, `FLY_SPEED` 14, `GRAVITY` 9.81, `JUMP_SPEED` 5.2, `STEP_UP` 0.45 | movement numbers in metres and seconds |
 | Home | `HOME_X` 4, `HOME_Z` -4, `HOME_YAW` 3.67, `HOME_PITCH` -0.16 | start column and look on the lush rise facing the rocky hill |
