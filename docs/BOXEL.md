@@ -104,7 +104,7 @@ Pure constants and two pure helpers. Groups:
 | Group | Constants | Meaning |
 | --- | --- | --- |
 | Atomic volume | `PLANCK_METRES` 0.01, `MAX_COLOR` 0xffffff | 1 cm Planck edge; highest color value; color 0 is air |
-| View | `SCREEN_PIXEL_SIZE` 1, `LOD_LEVELS` 6, `VIEW_METRES` 90, `BLUR_METRES` 22, `HAZE_METRES` 55 | pixels per cell before coarsening, levels, ray reach, haze start, haze end |
+| View | `SCREEN_PIXEL_SIZE` 1, `LOD_LEVELS` 6, `VIEW_METRES` 58, `BLUR_METRES` 22, `HAZE_METRES` 55 | pixels per cell before coarsening, levels, ray reach, haze start, haze end |
 | Materials | `AIR` 0, `SOIL` 1, `GRASS` 2, `STONE` 3, `ROCK` 4, `SAND` 5, `SNOW` 6, `GRASS_DRY` 7, `GRASS_LUSH` 8 | material ids |
 | Colors | `GRASS_COLOR` `0x307829`, `GRASS_DRY_COLOR` `0x5f8a36`, `GRASS_LUSH_COLOR` `0x1f5a23`, `SOIL_COLOR` `0x634024`, `STONE_COLOR` `0x707378`, `ROCK_COLOR` `0x716b61`, `SAND_COLOR` `0xd8c48f`, `SNOW_COLOR` `0xe8eef4`, `PLACE_COLOR` `0xc98a4b` | sRGB boxel colors |
 | Layers | `SOIL_DEPTH` 2, `ROCK_DEPTH` 4 | boxels under a soft top / under a rock top before stone |
@@ -338,7 +338,7 @@ BoxelSandbox.frame(now)
   BoxelSandbox.updateHud(now)                          4 Hz HUD plate
 ```
 
-HUD strings: `XYZ x feet z` (two decimals, elevation in metres; sea level is 0), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix) or billions (`B` suffix). The app shows terrain with its sea and the dynamic ocean patch that reacts to the player: there is no demo pond and no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
+HUD strings: `XYZ x feet z` (two decimals, elevation in metres; sea level is 0), `1 cm atomic volumes · 6 LOD · 58 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix) or billions (`B` suffix). The app shows terrain with its sea and the dynamic ocean patch that reacts to the player: there is no demo pond and no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
 
 ## 5. End-to-end data flow example
 

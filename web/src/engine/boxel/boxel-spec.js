@@ -48,7 +48,7 @@ export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
-export const VIEW_METRES = 90;
+export const VIEW_METRES = 58;
 /** Distance in metres where the view starts to fade into haze. */
 export const BLUR_METRES = 22;
 /** Distance in metres where haze swallows the far hills. */

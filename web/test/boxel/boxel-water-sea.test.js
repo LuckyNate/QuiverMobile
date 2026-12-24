@@ -78,8 +78,8 @@ test('renderSnapshot lists sea boxes with a sea flag and reports when the camera
   const world = new BoxelWorld();
   const water = new BoxelWater({world});
   water.rebuildSea(DEEP);
-  const snap = water.renderSnapshot(DEEP);
-  assert.equal(snap.count, water.seaCount, 'every built sea box is in range from the camera');
+  const snap = water.renderSnapshot(DEEP, {range: 1000, limit: 4096});
+  assert.equal(snap.count, water.seaCount, 'a range past the build radius lists every built sea box');
   assert.ok(snap.boxes.length > 0);
   assert.ok(snap.boxes.every(b => b.sea === true), 'sea boxes carry sea: true');
   assert.ok(snap.boxes.every(b => b.y === 0 && b.h === 10000), 'sea boxes show the sea volume from floor to sea level');
@@ -96,8 +96,8 @@ test('renderSnapshot lists sea boxes with a sea flag and reports when the camera
   const dx = s.x + 1200, dy = 10005, dz = s.z + 1200;
   const id = water.addBox({x: dx, y: dy, z: dz, w: 2, h: 2, l: 2});
   assert.ok(id >= 1);
-  const mixed = water.renderSnapshot(DEEP);
-  assert.equal(mixed.count, Math.min(water.seaCount + 1, WATER_RENDER_BOXES));
+  const mixed = water.renderSnapshot(DEEP, {range: 1000, limit: 4096});
+  assert.equal(mixed.count, water.seaCount + 1);
   const dynamic = mixed.boxes.filter(b => b.sea === false);
   assert.equal(dynamic.length, 1, 'one dynamic box and the rest are sea boxes');
   assert.deepEqual([dynamic[0].x, dynamic[0].y, dynamic[0].z, dynamic[0].w, dynamic[0].h, dynamic[0].l],
