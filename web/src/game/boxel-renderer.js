@@ -29,7 +29,9 @@
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. Level 0 hits
  * are true 1x1x1 Plancks; higher levels are boxel-averaged cells: one cell
  * holds the averaged color of the boxels it covers and one grain per cell, so
- * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.
+ * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide. A thin
+ * per-pixel dither band at each level edge interleaves the two levels, so the
+ * ring shows a stipple instead of a hard step or seam line on slopes.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -125,9 +127,24 @@ vec3 colorRgb(int c) {
 
 // Level of detail for a distance in metres: the finest cell that still
 // covers at least SPAN screen pixels at that distance.
+// Per-pixel value in [0, 1) from the screen position: a stable dither for
+// the level edges (no sin, so phones keep the value far from home).
+float gLodDither = 0.5;
+float ditherValue(vec2 p) {
+  uvec2 q = uvec2(ivec2(p));
+  uint h = q.x * 0x9e3779b9u ^ q.y * 0x85ebca6bu;
+  h ^= h >> 15u; h *= 0x2c1b3c6du;
+  h ^= h >> 12u; h *= 0x297a2d39u;
+  h ^= h >> 15u;
+  return float(h & 0xffffu) / 65536.0;
+}
+
+// Around each level edge the boundary moves by up to 2.5 % of the distance,
+// picked per pixel by the dither: fine and coarse pixels interleave in a thin
+// band at the ring, so a slope shows a stipple instead of a hard seam line.
 int lodLevel(float t) {
   float d0 = P * uRes.y / (2.0 * uTan.y * SPAN);
-  float r = t / d0;
+  float r = t / (d0 * (1.0 + 0.05 * (gLodDither - 0.5)));
   if (r <= 1.0) return 0;
   return min(int(ceil(log2(r))), LEVELS - 1);
 }
@@ -316,6 +333,7 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out
 }
 
 void main() {
+  gLodDither = ditherValue(gl_FragCoord.xy);
   vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec3 rd = normalize(uFwd + uRight * ndc.x * uTan.x + uUp * ndc.y * uTan.y);
   vec3 ro = uCam;

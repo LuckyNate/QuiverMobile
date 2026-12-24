@@ -193,6 +193,8 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
+  assert.ok(src.includes('gLodDither = ditherValue(gl_FragCoord.xy);'), 'the level edges are dithered per pixel');
+  assert.ok(!src.includes('sin(') || !src.includes('gl_FragCoord.xy * vec2(12.9898'), 'the dither hash uses no sin');
 });
 
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {
