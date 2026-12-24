@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation), W3 (sparse layered pressure, momentum ledger, solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes, the boxel sea and the dynamic ocean patch that reacts to the player) are implemented. W5 is design only. The sea is boxel water too: anchored coarse sea boxes live in `BoxelWater` and are drawn from the same render snapshot (section 9.5).**
+**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation), W3 (sparse layered pressure, momentum ledger, solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes, the boxel sea and the dynamic ocean patch that reacts to the player) are implemented. W5 is design only. The sea is boxel water too: anchored coarse sea boxels (water boxels with `anchored: true`) live in the world's one `BoxelStore` and are drawn from the same render snapshot (section 9.5). `BoxelWater` is the solver over the water boxels of that store; sea, ocean patch, wake and splash are all water boxels there.**
 
 This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -193,7 +193,7 @@ One 1 cm Planck holds 1 mL and about 1 g of water. A 100 x 100 x 100 Planck box 
 
 ### 5.1 Water box store
 
-`BoxelWater` keeps the boxes in a `Map(id -> box)` plus the coarse-cell index and a monotonic `id`. Operations:
+`BoxelWater` reads and updates the water boxels of the world's one `BoxelStore` (`engine/boxel/boxel-store.js`). `BoxelWater.boxes` is the store's dynamic water view, `BoxelWater.sea` its anchored water view (the `anchored` flag is a boxel property) and `units` the store's exact dynamic water boxel count. The store owns add, remove, cut, merge, overlap and identity; operations:
 
 | Operation | Behavior |
 | --- | --- |

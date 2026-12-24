@@ -69,7 +69,7 @@
  * streamer or edits.
  */
 import {
-  GRAVITY, PLANCK_METRES, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR,
+  GRAVITY, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR,
   WATER_FIXED_STEP, WATER_MAX_SUBSTEPS, WATER_MAX_FALL_LAYERS, WATER_MIN_HEAD,
   WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS, WATER_PRESSURE_MAX_ITERATIONS,
   WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION,
@@ -81,8 +81,13 @@ import {
   WAKE_MIN_SPEED, WAKE_SPRAY_SPEED, WAKE_PUSH_CELLS, WAKE_SPLASH_CELLS, WAKE_SPLASH_UP,
   EYE, HEAD, FOOT_RADIUS
 } from './boxel-spec.js';
+import {
+  BoxelStore, BOXEL_CELL_BOXELS, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge,
+  boxUnits
+} from './boxel-store.js';
 
-const AXES = [['x', 'w'], ['y', 'h'], ['z', 'l']];
+export {boxUnits, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge};
+
 /** Powers of two for exact bit tests on column masks (pairs up to 2^53). */
 const POW2 = Array.from({length: 54}, (_, i) => 2 ** i);
 /** Maximum column height tracked by one water occupancy mask. */
@@ -93,18 +98,7 @@ function columnKey(wx, wz) {
   return (wx + 16777216) * 33554432 + (wz + 16777216);
 }
 
-/**
- * Map key for a coarse cell: one safe integer (below 2^51) within +/- 65536
- * cells on each axis, else a string key (a number never collides with a string
- * in a Map).
- */
-const WATER_HASH_BOXELS = 8;
-
-function cellKey(cx, cy, cz) {
-  if (cx < -65536 || cx >= 65536 || cy < -65536 || cy >= 65536 || cz < -65536 || cz >= 65536)
-    return cx + ',' + cy + ',' + cz;
-  return ((cx + 65536) * 131072 + (cy + 65536)) * 131072 + (cz + 65536);
-}
+const WATER_HASH_BOXELS = BOXEL_CELL_BOXELS;
 
 function checkGeometry(box, name = 'Water box') {
   if (!box || typeof box !== 'object') throw new TypeError(`${name} must be an object`);
@@ -116,41 +110,6 @@ function checkGeometry(box, name = 'Water box') {
       throw new RangeError(`${name} ${k} must be a positive integer`);
   }
   return box;
-}
-
-/** Number of 1 cm Plancks in a box. Pure. */
-export function boxUnits(box) {
-  checkGeometry(box);
-  const units = box.w * box.h * box.l;
-  if (!Number.isSafeInteger(units)) throw new RangeError('Water box volume exceeds safe integers');
-  return units;
-}
-
-/** True when two integer boxes share at least one 1 cm Planck. Pure. */
-export function boxesIntersect(a, b) {
-  return a.x < b.x + b.w && b.x < a.x + a.w &&
-    a.y < b.y + b.h && b.y < a.y + a.h &&
-    a.z < b.z + b.l && b.z < a.z + a.l;
-}
-
-/** True when the integer Planck (wx, wy, wz) lies inside `box`. Pure. */
-export function boxContains(box, wx, wy, wz) {
-  return wx >= box.x && wx < box.x + box.w &&
-    wy >= box.y && wy < box.y + box.h &&
-    wz >= box.z && wz < box.z + box.l;
-}
-
-/** True when two disjoint boxes share at least one face of positive area. Pure. */
-export function boxesTouch(a, b) {
-  if (boxesIntersect(a, b)) return false;
-  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-  const oz = Math.min(a.z + a.l, b.z + b.l) - Math.max(a.z, b.z);
-  if (ox < 0 || oy < 0 || oz < 0) return false;
-  if ((a.x + a.w === b.x || b.x + b.w === a.x) && oy > 0 && oz > 0) return true;
-  if ((a.y + a.h === b.y || b.y + b.h === a.y) && ox > 0 && oz > 0) return true;
-  if ((a.z + a.l === b.z || b.z + b.l === a.z) && ox > 0 && oy > 0) return true;
-  return false;
 }
 
 /** 26 neighbor offsets of a cell, the two signs of the 13 undirected directions. */
@@ -171,78 +130,6 @@ function checkVelocity(value, name = 'Water velocity') {
   return {vx: value.vx, vy: value.vy, vz: value.vz};
 }
 
-/** One box cut to [from, to] on `axis`, keeping its other ranges. */
-function sliceBox(box, axis, sizeKey, from, to) {
-  const part = {x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l};
-  part[axis] = from;
-  part[sizeKey] = to - from + 1;
-  return part;
-}
-
-/**
- * Subtract an integer prism from an integer box without touching its
- * interior. Returns up to six disjoint remainder boxes (plain geometry
- * records, not registered with a store) whose union is `box` minus `prism`.
- * Three sequential cuts (X, then Y, then Z) leave the prism intersection as
- * the only piece dropped. Pure.
- */
-export function cutBoxes(box, prism) {
-  checkGeometry(box);
-  checkGeometry(prism, 'Cut prism');
-  if (!boxesIntersect(box, prism)) {
-    return [{x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l}];
-  }
-  const out = [];
-  let mid = [{x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l}];
-  for (const [axis, sizeKey] of AXES) {
-    const p0 = prism[axis], p1 = prism[axis] + prism[sizeKey] - 1;
-    const next = [];
-    for (const b of mid) {
-      const b0 = b[axis], b1 = b[axis] + b[sizeKey] - 1;
-      if (p1 < b0 || p0 > b1) {
-        // Already inside the prism range on the earlier axes, outside on this
-        // one: the piece is clear of the prism and final.
-        out.push(b);
-        continue;
-      }
-      const lo = Math.max(b0, p0), hi = Math.min(b1, p1);
-      if (lo > b0) out.push(sliceBox(b, axis, sizeKey, b0, lo - 1));
-      if (hi < b1) out.push(sliceBox(b, axis, sizeKey, hi + 1, b1));
-      next.push(sliceBox(b, axis, sizeKey, lo, hi));
-    }
-    mid = next;
-  }
-  return out;
-}
-
-/**
- * Merged box when the union of two disjoint water boxes is one box, else
- * null. Two boxes merge only when they share a face and have equal ranges on
- * the other two axes. Pure.
- */
-export function canMerge(a, b) {
-  if (!a || !b || boxesIntersect(a, b)) return null;
-  if (a.y === b.y && a.h === b.h && a.z === b.z && a.l === b.l) {
-    if (a.x + a.w === b.x)
-      return {x: a.x, y: a.y, z: a.z, w: a.w + b.w, h: a.h, l: a.l};
-    if (b.x + b.w === a.x)
-      return {x: b.x, y: a.y, z: a.z, w: a.w + b.w, h: a.h, l: a.l};
-  }
-  if (a.x === b.x && a.w === b.w && a.z === b.z && a.l === b.l) {
-    if (a.y + a.h === b.y)
-      return {x: a.x, y: a.y, z: a.z, w: a.w, h: a.h + b.h, l: a.l};
-    if (b.y + b.h === a.y)
-      return {x: a.x, y: b.y, z: a.z, w: a.w, h: a.h + b.h, l: a.l};
-  }
-  if (a.x === b.x && a.w === b.w && a.y === b.y && a.h === b.h) {
-    if (a.z + a.l === b.z)
-      return {x: a.x, y: a.y, z: a.z, w: a.w, h: a.h, l: a.l + b.l};
-    if (b.z + b.l === a.z)
-      return {x: a.x, y: a.y, z: b.z, w: a.w, h: a.h, l: a.l + b.l};
-  }
-  return null;
-}
-
 export class BoxelWater {
   /**
    * @param {object} options
@@ -260,16 +147,15 @@ export class BoxelWater {
       throw new RangeError('BoxelWater gravity must be a finite number >= 0');
     this.world = world;
     this.gravity = gravity;
+    // The one boxel store owns every water boxel record; the solver reads its
+    // dynamic water view and anchored sea view through these getters.
+    if (!world.store) world.store = new BoxelStore({world});
+    this.store = world.store;
+    world.water = this;
     // Hash cells stay small even with the 1 m default: a store that holds
     // thousands of small boxes in one square metre must keep O(1) lookup.
-    this.cellBoxels = Math.min(cellBoxels, WATER_HASH_BOXELS);
-    /** id -> frozen water box `{id, x, y, z, w, h, l}`. */
-    this.boxes = new Map();
-    /** Coarse cell key -> Set of ids of boxes that intersect the cell. */
-    this.cells = new Map();
-    this.nextId = 1;
-    /** Exact total water Planck count. */
-    this.units = 0;
+    if (this.store.activeWater.size === 0 && this.store.sand.size === 0)
+      this.store.setCellBoxels(Math.min(cellBoxels, WATER_HASH_BOXELS));
     /** Bumped on every geometry change (add, cut, merge, transfer). */
     this.revision = 0;
     /** Fixed-step time in seconds not simulated yet. */
@@ -299,16 +185,11 @@ export class BoxelWater {
     this.idle = 0;
     /** W4: sub-Planck displacement residual (Plancks) of a detached drop, keyed by box id. */
     this.dropRes = new Map();
-    /** W4: anchored sea boxes (not simulated), id -> frozen box with `sea: true`. */
-    this.sea = new Map();
-    this.nextSeaId = 1;
-    /** Sea cell classification cache (cell key -> box geometry or null) and last window key. */
+    /** W4: sea cell classification cache (cell key -> box geometry or null) and last window key. */
     this.seaCellCache = new Map();
     this.seaWindow = null;
     /** Anchored sea cell geometries of the last rebuild (before the patch carve). */
     this.seaGeos = [];
-    /** Sea XZ cell key -> anchored sea boxes of that cell (fast sea lookup). */
-    this.seaCells = new Map();
     /** Active dynamic ocean surface patch, or null (see `updateOcean`). */
     this.ocean = null;
     /** True when the player body reached into the ocean patch on the last wake call. */
@@ -329,9 +210,23 @@ export class BoxelWater {
     return m ? {vx: m.vx, vy: m.vy, vz: m.vz} : BoxelWater._zeroMotion();
   }
 
-  /** Mass of a box in kg. */
+  /** id -> frozen dynamic water box in the store. */
+  get boxes() { return this.store.activeWater; }
+  /** Coarse cell index of the store's dynamic water boxes. */
+  get cells() { return this.store.waterIndex; }
+  /** Anchored sea water boxes in the store. */
+  get sea() { return this.store.sea; }
+  /** Sea XZ cell lists in the store. */
+  get seaCells() { return this.store.seaCells; }
+  /** Coarse hash cell edge in boxels. */
+  get cellBoxels() { return this.store.cellBoxels; }
+  /** Exact total dynamic water boxel count. */
+  get units() { return this.store.activeWaterUnits; }
+
+  /** Mass of a box in kg; the boxel edge comes from world.planck. */
   _mass(box) {
-    return WATER_DENSITY * box.w * box.h * box.l * PLANCK_METRES * PLANCK_METRES * PLANCK_METRES;
+    const P = this.world.planck;
+    return WATER_DENSITY * box.w * box.h * box.l * P * P * P;
   }
 
   /** Wake the water so the next substep solves pressure and transport again. */
@@ -347,72 +242,25 @@ export class BoxelWater {
   }
 
   _cellKey(cx, cy, cz) {
-    return cellKey(cx, cy, cz);
+    return this.store._cellKey(cx, cy, cz);
   }
 
   /** Inclusive coarse cell range of a box, padded by `pad` boxels. */
   _cellRange(box, pad = 0) {
-    const C = this.cellBoxels;
-    return [
-      Math.floor((box.x - pad) / C), Math.floor((box.x + box.w - 1 + pad) / C),
-      Math.floor((box.y - pad) / C), Math.floor((box.y + box.h - 1 + pad) / C),
-      Math.floor((box.z - pad) / C), Math.floor((box.z + box.l - 1 + pad) / C)
-    ];
+    return this.store._cellRange(box, pad);
   }
 
-  _indexAdd(id, box) {
-    const [x0, x1, y0, y1, z0, z1] = this._cellRange(box);
-    for (let cz = z0; cz <= z1; cz++) {
-      for (let cy = y0; cy <= y1; cy++) {
-        for (let cx = x0; cx <= x1; cx++) {
-          const key = this._cellKey(cx, cy, cz);
-          let set = this.cells.get(key);
-          if (!set) {
-            set = new Set();
-            this.cells.set(key, set);
-          }
-          set.add(id);
-        }
-      }
-    }
-  }
-
-  _indexRemove(id, box) {
-    const [x0, x1, y0, y1, z0, z1] = this._cellRange(box);
-    for (let cz = z0; cz <= z1; cz++) {
-      for (let cy = y0; cy <= y1; cy++) {
-        for (let cx = x0; cx <= x1; cx++) {
-          const key = this._cellKey(cx, cy, cz);
-          const set = this.cells.get(key);
-          if (!set) continue;
-          set.delete(id);
-          if (!set.size) this.cells.delete(key);
-        }
-      }
-    }
-  }
-
-  /** Register validated geometry under a new id with a velocity; no world checks. */
+  /** Register validated geometry in the store under a new id with a velocity; no world checks. */
   _insert(geometry, motion = null) {
-    const id = this.nextId++;
-    const box = Object.freeze({
-      id, x: geometry.x, y: geometry.y, z: geometry.z,
-      w: geometry.w, h: geometry.h, l: geometry.l
-    });
-    this.boxes.set(id, box);
-    this._indexAdd(id, box);
-    this.units += box.w * box.h * box.l;
-    this.motion.set(id, this._copyMotion(motion));
-    return id;
+    const box = this.store.insertWaterBox(geometry);
+    this.motion.set(box.id, this._copyMotion(motion));
+    return box.id;
   }
 
-  /** Remove a box from the store and the index; returns it. */
+  /** Remove a dynamic water box from the store; returns it. */
   _remove(id) {
-    const box = this.boxes.get(id);
-    if (!box) throw new RangeError(`Unknown water box ${id}`);
-    this.boxes.delete(id);
-    this._indexRemove(id, box);
-    this.units -= box.w * box.h * box.l;
+    if (!this.boxes.has(id)) throw new RangeError(`Unknown water box ${id}`);
+    const box = this.store.removeBox(id);
     this.motion.delete(id);
     return box;
   }
@@ -460,66 +308,19 @@ export class BoxelWater {
     return {mean: n ? sum / n : 0, max};
   }
 
-  /**
-   * First solid Planck in a box, or null. Above a column top every boxel is
-   * air, so only the footprint columns are read; a column whose top reaches
-   * the box is scanned boxel by boxel up to the box bottom edge.
-   */
+  /** First solid terrain or edit boxel in a box, or null. The store owns the rule. */
   _firstSolid(box) {
-    const {x, y, z, w, h, l} = box;
-    for (let wz = z; wz < z + l; wz++) {
-      for (let wx = x; wx < x + w; wx++) {
-        const top = this.world.columnTop(wx, wz);
-        if (y > top) continue;
-        const last = Math.min(top, y + h - 1);
-        for (let wy = y; wy <= last; wy++) {
-          if (this.world.colorAt(wx, wy, wz) !== 0) return {wx, wy, wz};
-        }
-      }
-    }
-    return null;
+    return this.store.firstSolid(box);
   }
 
-  /** Throwing wrapper of `_firstSolid` for the public store operations. */
-  _assertAir(box) {
-    const hit = this._firstSolid(box);
-    if (hit)
-      throw new Error(`Water box overlaps solid at Planck (${hit.wx}, ${hit.wy}, ${hit.wz})`);
-  }
-
-  /** Id of a water box that overlaps `box`, or -1. Cell index lookup. */
+  /** Id of an active water box that overlaps `box`, or -1. */
   _waterOverlap(box) {
-    const [x0, x1, y0, y1, z0, z1] = this._cellRange(box);
-    for (let cz = z0; cz <= z1; cz++) {
-      for (let cy = y0; cy <= y1; cy++) {
-        for (let cx = x0; cx <= x1; cx++) {
-          const set = this.cells.get(this._cellKey(cx, cy, cz));
-          if (!set) continue;
-          for (const id of set) {
-            if (boxesIntersect(box, this.boxes.get(id))) return id;
-          }
-        }
-      }
-    }
-    return -1;
+    return this.store.waterOverlap(box);
   }
 
-  /** Throwing wrapper of `_waterOverlap` for the public store operations. */
-  _assertNoWaterOverlap(box) {
-    const id = this._waterOverlap(box);
-    if (id >= 0) throw new Error(`Water box overlaps water box #${id}`);
-  }
-
-  /** True when the integer Planck (wx, wy, wz) holds water. */
+  /** True when the integer boxel (wx, wy, wz) holds dynamic water. */
   waterAt(wx, wy, wz) {
-    if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz)) return false;
-    const C = this.cellBoxels;
-    const set = this.cells.get(this._cellKey(Math.floor(wx / C), Math.floor(wy / C), Math.floor(wz / C)));
-    if (!set) return false;
-    for (const id of set) {
-      if (boxContains(this.boxes.get(id), wx, wy, wz)) return true;
-    }
-    return false;
+    return this.store.waterAt(wx, wy, wz);
   }
 
   /**
@@ -536,9 +337,7 @@ export class BoxelWater {
     if (!Number.isSafeInteger(units) || !Number.isSafeInteger(this.units + units))
       throw new RangeError('Water volume exceeds safe integers');
     const geometry = {x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l};
-    this._assertAir(geometry);
-    this._assertNoWaterOverlap(geometry);
-    if (this._seaOverlap(geometry)) throw new Error('Water box overlaps the anchored sea');
+    this.store.assertCanAddWater(geometry);
     const id = this._insert(geometry, motion);
     if (motion && (motion.vx || motion.vy || motion.vz)) {
       const m = this._mass(geometry);
@@ -579,47 +378,20 @@ export class BoxelWater {
    */
   mergeNeighbors(id) {
     if (!this.boxes.has(id)) throw new RangeError(`Unknown water box ${id}`);
-    let current = id;
-    let merged = false;
-    for (;;) {
-      const box = this.boxes.get(current);
-      const [x0, x1, y0, y1, z0, z1] = this._cellRange(box, 1);
-      const candidates = new Set();
-      for (let cz = z0; cz <= z1; cz++) {
-        for (let cy = y0; cy <= y1; cy++) {
-          for (let cx = x0; cx <= x1; cx++) {
-            const set = this.cells.get(this._cellKey(cx, cy, cz));
-            if (!set) continue;
-            for (const other of set) if (other !== current) candidates.add(other);
-          }
-        }
-      }
-      let pick = -1, union = null;
-      for (const other of [...candidates].sort((a, b) => a - b)) {
-        const candidate = canMerge(box, this.boxes.get(other));
-        if (candidate) {
-          pick = other;
-          union = candidate;
-          break;
-        }
-      }
-      if (pick < 0) break;
-      const a = box, b = this.boxes.get(pick);
+    const {id: mergedId, merged} = this.store.mergeNeighbors(id, (a, b, unionBox) => {
       const ma = this._mass(a), mb = this._mass(b);
-      const va = this.motion.get(current) ?? BoxelWater._zeroMotion();
-      const vb = this.motion.get(pick) ?? BoxelWater._zeroMotion();
-      const motion = {
+      const va = this.motion.get(a.id) ?? BoxelWater._zeroMotion();
+      const vb = this.motion.get(b.id) ?? BoxelWater._zeroMotion();
+      this.motion.delete(a.id);
+      this.motion.delete(b.id);
+      this.motion.set(unionBox.id, {
         vx: (ma * va.vx + mb * vb.vx) / (ma + mb),
         vy: (ma * va.vy + mb * vb.vy) / (ma + mb),
         vz: (ma * va.vz + mb * vb.vz) / (ma + mb)
-      };
-      this._remove(current);
-      this._remove(pick);
-      current = this._insert(union, motion);
-      merged = true;
-    }
+      });
+    });
     if (merged) this.revision++;
-    return current;
+    return mergedId;
   }
 
   /** Sub-Planck fall residual of a column in Plancks (0 when not falling). */
@@ -860,7 +632,8 @@ export class BoxelWater {
     const oldMotion = this._motionIn(to);
     const motion = push ?? oldMotion;
     if (push) {
-      const mass = displaced.length * WATER_DENSITY * PLANCK_METRES * PLANCK_METRES * PLANCK_METRES;
+      const P = this.world.planck;
+      const mass = displaced.length * WATER_DENSITY * P * P * P;
       this.ledger.external[0] += mass * (push.vx - oldMotion.vx);
       this.ledger.external[1] += mass * (push.vy - oldMotion.vy);
       this.ledger.external[2] += mass * (push.vz - oldMotion.vz);
@@ -892,10 +665,10 @@ export class BoxelWater {
 
   /** One fixed W3 substep: sparse pressure projection, momentum, then flux transport. */
   _substep(dt) {
-    const P = PLANCK_METRES, H2 = P * P, RHO = WATER_DENSITY;
+    const P = this.world.planck, H2 = P * P, RHO = WATER_DENSITY;
     const ZERO = BoxelWater._zeroMotion();
     const idle = {transfers: 0, unitsMoved: 0, solved: false, iterations: 0, residual: 0, maxSpeed: 0, meanSpeed: 0};
-    const edits = this.world.edits?.count ?? 0;
+    const edits = this.world.edits?.revision ?? 0;
     if (edits !== this.groundEdits) {
       this.groundEdits = edits;
       this.groundCache.clear();
@@ -1515,18 +1288,9 @@ export class BoxelWater {
     return false;
   }
 
-  /** True when any anchored sea box overlaps `box`. */
+  /** True when any anchored sea box overlaps `box`. The store owns the rule. */
   _seaOverlap(box) {
-    if (this.sea.size === 0) return false;
-    const C = SEA_CELL_BOXELS;
-    const cx0 = Math.floor(box.x / C), cx1 = Math.floor((box.x + box.w - 1) / C);
-    const cz0 = Math.floor(box.z / C), cz1 = Math.floor((box.z + box.l - 1) / C);
-    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
-      const list = this.seaCells.get(this._seaXZKey(cx, cz));
-      if (!list) continue;
-      for (const s of list) if (boxesIntersect(box, s)) return true;
-    }
-    return false;
+    return this.store.seaOverlap(box);
   }
 
   /**
@@ -1618,7 +1382,7 @@ export class BoxelWater {
    * Returns `{transfers, unitsMoved}` of translations and splash boxes.
    */
   _stepDrops(dt, drops) {
-    const P = PLANCK_METRES, MAX = WATER_MAX_FALL_LAYERS, ZERO = BoxelWater._zeroMotion();
+    const P = this.world.planck, MAX = WATER_MAX_FALL_LAYERS, ZERO = BoxelWater._zeroMotion();
     const unitMass = WATER_DENSITY * P * P * P;
     const cell = (x, y, z) => ({x, y, z, w: 1, h: 1, l: 1});
     const axisKey = ['vx', 'vy', 'vz'];
@@ -2097,23 +1861,9 @@ export class BoxelWater {
     return (cx + 32768) * 65536 + (cz + 32768);
   }
 
-  /** Build the anchored sea map from `seaGeos`, cut by the ocean patch prism when active. */
+  /** Build the anchored sea boxels in the store, cut by the ocean patch prism when active. */
   _applySea() {
-    const C = SEA_CELL_BOXELS, carve = this.ocean;
-    this.sea.clear();
-    this.seaCells.clear();
-    for (const geo of this.seaGeos) {
-      const parts = carve && boxesIntersect(geo, carve) ? cutBoxes(geo, carve) : [geo];
-      for (const p of parts) {
-        const id = this.nextSeaId++;
-        const box = Object.freeze({id, x: p.x, y: p.y, z: p.z, w: p.w, h: p.h, l: p.l, sea: true});
-        this.sea.set(id, box);
-        const key = this._seaXZKey(Math.floor(p.x / C), Math.floor(p.z / C));
-        let list = this.seaCells.get(key);
-        if (!list) { list = []; this.seaCells.set(key, list); }
-        list.push(box);
-      }
-    }
+    this.store.replaceAnchoredWater(this.seaGeos, this.ocean, SEA_CELL_BOXELS);
   }
 
   /** Boxel row `wy` elevation in metres. */
@@ -2380,15 +2130,9 @@ export class BoxelWater {
     return this.sea.size;
   }
 
-  /** True when the integer Planck lies inside an anchored sea box. */
+  /** True when the integer boxel lies inside an anchored sea box. */
   seaAt(wx, wy, wz) {
-    if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz)) return false;
-    if (this.sea.size === 0) return false;
-    const C = SEA_CELL_BOXELS;
-    const list = this.seaCells.get(this._seaXZKey(Math.floor(wx / C), Math.floor(wz / C)));
-    if (!list) return false;
-    for (const s of list) if (boxContains(s, wx, wy, wz)) return true;
-    return false;
+    return this.store.seaAt(wx, wy, wz);
   }
 
   /**

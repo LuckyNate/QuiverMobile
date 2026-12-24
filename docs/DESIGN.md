@@ -2,6 +2,10 @@
 
 This document states the world model and the build rules. The model is volumetric from the bottom up. If a change adds a mesh, a surface list, a triangle test or a second copy of the world for another system, it is wrong.
 
+## 0. Shipped boxel store
+
+The shipped cubic-pixel path (`web/src/engine/boxel/`) keeps one `BoxelStore` (`boxel-store.js`) owned by `BoxelWorld`. One `Boxel` record has extents `x, y, z, w, h, l`, `kind` (`solid` or `water`), `color` and `anchored`. The store owns add, remove, cut, merge, overlap and identity rules. `BoxelEdits` mixels are the solid coloured boxels of the store; `BoxelWater` is the solver over the store's water boxels (anchored sea, ocean patch, wake and splash included). The streamer, player, renderer and water render snapshot read through the store, and every size conversion uses `world.planck`. The older 10 cm core path below is kept for reference and parity tests.
+
 ## 1. The volumetric world
 
 ### 1.1 Planck: the atomic volume

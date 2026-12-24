@@ -24,6 +24,7 @@ import {
 } from './terrain-field.js';
 import {streamerColorAt, streamerColumnTop} from './boxel-streamer.js';
 import {BoxelEdits} from './boxel-edits.js';
+import {BoxelStore} from './boxel-store.js';
 
 /** Canonical positive remainder in [0, n). */
 const mod = (a, n) => ((a % n) + n) % n;
@@ -41,7 +42,9 @@ export class BoxelWorld {
   constructor({field, edits, planck = PLANCK_METRES, streamer = null} = {}) {
     this.planck = planck;
     this.field = field ?? (planck === PLANCK_METRES ? DEFAULT_FIELD : createTerrainField(planck));
-    this.edits = edits ?? new BoxelEdits();
+    /** The one boxel store: solid edit boxels, dynamic water, anchored sea and sand. */
+    this.store = new BoxelStore({world: this});
+    this.edits = edits ?? new BoxelEdits(undefined, this.store);
     /** Streamer state record (read only) or null; loaded tiles answer before the field does. */
     this.streamer = streamer;
     /** Elevation in metres of boxel row 0 (the field floor, -100 m for the seeded world). */
@@ -54,7 +57,7 @@ export class BoxelWorld {
 
   /** Number of stored boxel edits. */
   get editCount() {
-    return this.edits.count;
+    return this.store.solidCount;
   }
 
   /**
@@ -63,12 +66,13 @@ export class BoxelWorld {
    */
   setStreamer(streamer) {
     this.streamer = streamer;
+    this.store.streamer = streamer;
     return this;
   }
 
   /** Color at a world boxel: edit override, else a streamed tile, else the field; 0 is air. */
   colorAt(wx, wy, wz) {
-    const e = this.edits.colorAt?.(wx, wy, wz);
+    const e = this.store.solidColorAt(wx, wy, wz);
     if (e !== undefined) return e;
     if (this.streamer) {
       const s = streamerColorAt(this.streamer, wx, wy, wz);
@@ -86,9 +90,8 @@ export class BoxelWorld {
   columnTop(wx, wz) {
     const streamed = this.streamer ? streamerColumnTop(this.streamer, wx, wz) : undefined;
     let top = streamed ?? fieldColumnTop(this.field, wx, wz);
-    const col = this.edits.column?.(wx, wz);
-    if (col) {
-      for (const [wy, color] of col) if (color !== 0 && wy > top) top = wy;
+    for (const [wy, color] of this.store.solidEntries(wx, wz)) if (color !== 0 && wy > top) top = wy;
+    if (top >= 0 && this.colorAt(wx, top, wz) === 0) {
       while (top >= 0 && this.colorAt(wx, top, wz) === 0) top--;
     }
     return top;

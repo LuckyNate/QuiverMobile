@@ -39,7 +39,7 @@ test('rebuildSea builds anchored sea boxes near deep sea and clears them inland'
   assert.equal(seaBoxels, 10000, 'sea level is boxel row 10000');
   const R = SEA_BUILD_METRES + SEA_REBUILD_METRES;
   for (const b of water.sea.values()) {
-    assert.equal(b.sea, true);
+    assert.equal(b.anchored, true, 'a sea box is an anchored water boxel');
     assert.equal(b.y, 0, 'a sea box starts at the world floor row 0');
     assert.equal(b.h, seaBoxels, 'a sea box rises to sea level');
     assert.equal(b.w, SEA_CELL_BOXELS, 'the box is one coarse sea cell wide');

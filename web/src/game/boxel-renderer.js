@@ -131,6 +131,8 @@ export class BoxelRenderer {
     this.canvas = canvas;
     this.field = field;
     this.planck = world.planck;
+    /** The world's one boxel store; the render snapshot it is handed reads from it. */
+    this.store = world.store ?? null;
     this.gl = gl;
 
     const vs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'vertex');
