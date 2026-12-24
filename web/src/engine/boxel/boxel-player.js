@@ -35,8 +35,10 @@ export class BoxelPlayer {
   get y() { return this.feet + EYE; }
   set y(value) { this.feet = value - EYE; }
 
-  get minFeet() { return 0; }
-  get maxFeet() { return 30; }
+  /** Lowest feet elevation: the world floor (below sea level). */
+  get minFeet() { return this.world.floorMetres ?? 0; }
+  /** Highest feet elevation a flight may reach: the world top. */
+  get maxFeet() { return this.world.topMetres ?? 30; }
 
   /** Return to the home spot and the home look (facing the rocky hill). */
   home() {
@@ -60,7 +62,7 @@ export class BoxelPlayer {
     const P = this.world.planck;
     const j0 = Math.floor((z - FOOT_RADIUS) / P), j1 = Math.floor((z + FOOT_RADIUS) / P);
     const di = Math.max(1, Math.round(FOOT_STEP / P));
-    let top = 0;
+    let top = -Infinity;
     const i0 = Math.floor((x - FOOT_RADIUS) / P), i1 = Math.floor((x + FOOT_RADIUS) / P);
     for (let wz = j0 + Math.floor(di / 2); wz <= j1; wz += di) {
       const cz = (wz + 0.5) * P - z;
@@ -71,7 +73,7 @@ export class BoxelPlayer {
         if (h > top) top = h;
       }
     }
-    return top;
+    return top === -Infinity ? this.minFeet : top;
   }
 
   /** Apply a pointer drag look delta in pixels. */

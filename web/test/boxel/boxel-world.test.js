@@ -8,15 +8,18 @@ import {
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
   ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
   SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
-  BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH
+  BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
+  SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, heightAt, fieldHeightBoxels, fieldSurfaceAt, fieldSurfaceMaterial,
-  fieldGradient, fieldColorAt, fieldSolidAt, fieldColumnTop, fieldColumnTopMetres, fieldGlsl
+  fieldGradient, fieldColorAt, fieldSolidAt, fieldColumnTop, fieldColumnTopMetres, fieldGlsl,
+  fieldSeaLevelBoxels, fieldSeaAt, fieldSeaDepthMetres
 } from '../../src/engine/boxel/terrain-field.js';
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
+import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 
 test('one Planck is a 1 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.01, 'the Planck cube is 1 cm on each edge');
@@ -47,7 +50,7 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   for (const [wx, wz] of [[0, 0], [-37, 112], [400, -250], [-900, -700]]) {
     const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;
     const h = fieldHeightBoxels(f, wx, wz);
-    assert.equal(h, Math.floor(heightAt(cx, cz) / PLANCK_METRES + 0.5));
+    assert.equal(h, Math.max(0, Math.floor((heightAt(cx, cz) - f.floorMetres) / PLANCK_METRES + 0.5)));
     assert.ok(h > ROCK_DEPTH + 4, 'column is several boxels tall');
     const surface = fieldSurfaceAt(f, wx, wz);
     assert.equal(fieldColorAt(f, wx, h - 1, wz), materialColor(surface), 'top boxel has the surface material color');
@@ -59,6 +62,7 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
     assert.equal(fieldColorAt(f, wx, 0, wz), STONE_COLOR);
     assert.equal(fieldColorAt(f, wx, h, wz), 0, 'air has color 0');
     assert.equal(fieldColorAt(f, wx, h + 40, wz), 0);
+    assert.equal(fieldColorAt(f, wx, -1, wz), STONE_COLOR, 'below the world floor is stone');
     assert.equal(fieldSolidAt(f, wx, h - 1, wz), true);
     assert.equal(fieldSolidAt(f, wx, h, wz), false);
     assert.equal(fieldColumnTop(f, wx, wz), h - 1);
@@ -126,6 +130,67 @@ test('terrain surface materials vary with height, slope and grass tone across th
   assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
 });
 
+test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills every column below it down to the terrain', () => {
+  const f = DEFAULT_FIELD;
+  assert.equal(SEA_LEVEL_METRES, 0, 'sea level is elevation 0 m');
+  assert.equal(WORLD_FLOOR_METRES, -30, 'boxel row 0 sits at -30 m');
+  assert.equal(WORLD_TOP_METRES, 40);
+  assert.equal(f.floorMetres, WORLD_FLOOR_METRES);
+  assert.equal(fieldSeaLevelBoxels(f), 3000, 'sea level is the top of boxel row 2999');
+  assert.ok(Math.abs(heightAt(HOME_X, HOME_Z) - 8.05) < 0.05, 'the home rise keeps its elevation of about 8 m');
+  // Far from home the shelf lifts regions above sea level and pulls others below it.
+  let lo = Infinity, hi = -Infinity, sea = 0, land = 0;
+  let deepSea = null, highLand = null, shelfFar = null;
+  for (let z = -2500; z <= 2500; z += 25) for (let x = -2500; x <= 2500; x += 25) {
+    const h = f.curve.heightMetres(x, z);
+    lo = Math.min(lo, h); hi = Math.max(hi, h);
+    if (h < 0) sea++; else land++;
+    if (h < -20 && !deepSea) deepSea = {x, z, h};
+    if (h > 20 && !highLand) highLand = {x, z, h};
+    if (!shelfFar && Math.hypot(x - HOME_X, z - HOME_Z) < 100 && Math.abs(h - heightAt(x, z)) > 0.01) shelfFar = {x, z};
+  }
+  assert.ok(lo <= -26 && lo >= -31, `the sea floor reaches about -30 m (${lo.toFixed(1)})`);
+  assert.ok(hi >= 26 && hi <= 31, `land rises to about +30 m (${hi.toFixed(1)})`);
+  assert.ok(sea > 0.3 * (sea + land) && land > 0.3 * (sea + land), 'the world has both sea and land');
+  assert.ok(deepSea && highLand, 'sampled a deep sea column and a high land column');
+  assert.equal(shelfFar, null, 'terrain within 60 m of home keeps the original shape');
+  // A deep sea column: every row from the terrain top up to sea level is water.
+  const swx = Math.round(deepSea.x / PLANCK_METRES), swz = Math.round(deepSea.z / PLANCK_METRES);
+  const top = fieldHeightBoxels(f, swx, swz) - 1;
+  assert.ok(top < 2999, 'terrain top is under sea level');
+  assert.equal(fieldSeaAt(f, swx, top, swz), false, 'terrain top is solid, not water');
+  for (let wy = top + 1; wy < 3000; wy++) assert.equal(fieldSeaAt(f, swx, wy, swz), true, 'water row ' + wy);
+  assert.equal(fieldSeaAt(f, swx, 3000, swz), false, 'above sea level is air');
+  assert.ok(Math.abs(fieldSeaDepthMetres(f, swx, swz) - (SEA_LEVEL_METRES - fieldColumnTopMetres(f, swx, swz))) < 1e-9);
+  assert.ok(fieldSeaDepthMetres(f, swx, swz) > 20, 'deep sea at least 20 m deep');
+  // A land column: no sea water at all.
+  const lwx = Math.round(highLand.x / PLANCK_METRES), lwz = Math.round(highLand.z / PLANCK_METRES);
+  const ltop = fieldHeightBoxels(f, lwx, lwz) - 1;
+  assert.ok(ltop > 3000, 'high land is above sea level');
+  assert.equal(fieldSeaAt(f, lwx, ltop + 1, lwz), false);
+  assert.equal(fieldSeaAt(f, lwx, 2999, lwz), false);
+  assert.equal(fieldSeaAt(f, lwx, ltop, lwz), false);
+  assert.equal(fieldSeaDepthMetres(f, lwx, lwz), 0);
+  // The world and the player use the floor datum: boxel row 0 is -30 m, flight ceiling 40 m.
+  const w = new BoxelWorld();
+  assert.equal(w.floorMetres, WORLD_FLOOR_METRES);
+  assert.equal(w.topMetres, WORLD_TOP_METRES);
+  assert.equal(w.maxBoxelY, 7000, 'edits reach from -30 m up to 40 m');
+  const p = new BoxelPlayer({world: w});
+  assert.equal(p.minFeet, WORLD_FLOOR_METRES);
+  assert.equal(p.maxFeet, WORLD_TOP_METRES);
+  // The renderer shader carries the floor datum, the sea plane and the underwater tint.
+  const src = boxelFragmentSource(f);
+  assert.ok(src.includes(`const float FLOOR = ${WORLD_FLOOR_METRES}.0;`));
+  assert.ok(src.includes(`const float SEA = ${SEA_LEVEL_METRES}.0;`));
+  assert.ok(src.includes('const int SEA_BOXELS = 3000;'));
+  assert.ok(src.includes('bool seaHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out float depth)'));
+  assert.ok(src.includes('if (seaHit(ro, rd, tW, tSea, seaDepth)) {'));
+  assert.ok(src.includes('vec3 wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
+  assert.ok(src.includes('if (ro.y < SEA) c = mix(c, vec3(0.06, 0.26, 0.34), 0.55);'));
+  assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
+});
+
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {
   const w = new BoxelWorld();
   assert.equal(w.field, DEFAULT_FIELD, 'the world uses the shared frozen default field');
@@ -147,7 +212,7 @@ test('BoxelWorld edits one cubic pixel color and removes edits back at the base 
   // Placing a sandstone pixel above the ground.
   assert.equal(w.setVoxel(wx, top + 1, wz, PLACE_COLOR), true);
   assert.equal(w.columnTop(wx, wz), top + 1);
-  assert.equal(w.columnTopMetres(wx, wz), (top + 2) * PLANCK_METRES);
+  assert.equal(w.columnTopMetres(wx, wz), (top + 2) * PLANCK_METRES + w.floorMetres);
   assert.equal(w.setVoxel(wx, top + 1, wz, PLACE_COLOR), false, 'same edit is not stored twice');
   assert.equal(w.setVoxel(wx, top + 1, wz, SOIL_COLOR), true, 'a new color replaces the edit');
   assert.equal(w.colorAt(wx, top + 1, wz), SOIL_COLOR);
@@ -222,14 +287,14 @@ test('BoxelEdits greedily merges colored boxels into Mixel boxes with a color pr
 test('BoxelWorld raycast hits the top cubic pixel and respects colored edits', () => {
   const w = new BoxelWorld();
   const px = 4, pz = -6;
-  const origin = {x: (px + 0.5) * PLANCK_METRES, y: 20, z: (pz + 0.5) * PLANCK_METRES};
+  const top = fieldColumnTop(w.field, px, pz);
+  const origin = {x: (px + 0.5) * PLANCK_METRES, y: w.columnTopMetres(px, pz) + 10, z: (pz + 0.5) * PLANCK_METRES};
   const hit = w.raycast(origin, {x: 0, y: -1, z: 0}, 20);
   assert.ok(hit, 'ray hits the ground');
-  const top = fieldColumnTop(w.field, px, pz);
   assert.equal(hit.wy, top);
   assert.equal(hit.color, fieldColorAt(w.field, px, top, pz));
   assert.deepEqual([hit.nx, hit.ny, hit.nz], [0, 1, 0]);
-  assert.ok(Math.abs(hit.distance - (20 - (top + 1) * PLANCK_METRES)) < PLANCK_METRES * 2);
+  assert.ok(Math.abs(hit.distance - (origin.y - (top + 1) * PLANCK_METRES - w.floorMetres)) < PLANCK_METRES * 2);
   // Dig that pixel: the same ray now hits one boxel lower.
   w.setVoxel(hit.wx, hit.wy, hit.wz, 0);
   const hit2 = w.raycast(origin, {x: 0, y: -1, z: 0}, 20);

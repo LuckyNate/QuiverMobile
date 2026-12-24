@@ -21,12 +21,17 @@
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air.
  *
- * The world is a landscape of hills, ridges and peaks. One color rule picks
- * the material of the top boxel of a column from its height, slope and a
- * grass-tone noise: steep ground is rock, high gentle ground is snow, low
- * ground is sand, and the other ground is grass in three tones (plain, dry,
- * lush). Under the top boxel come `SOIL_DEPTH` soil boxels and then stone;
- * under a rock top come `ROCK_DEPTH` rock boxels and then stone.
+ * The world is a landscape of hills, ridges and peaks above and below sea
+ * level: the sea surface is elevation 0 m, the land rises to about +30 m far
+ * inland and the sea floor drops to about -30 m far from shore. Boxel row 0
+ * is the world floor at `WORLD_FLOOR_METRES` (-30 m), so elevation 0 m is
+ * boxel row 3000. Water fills every column below sea level down to the
+ * terrain. One color rule picks the material of the top boxel of a column
+ * from its elevation, slope and a grass-tone noise: steep ground is rock,
+ * high gentle ground is snow, low ground is sand, and the other ground is
+ * grass in three tones (plain, dry, lush). Under the top boxel come
+ * `SOIL_DEPTH` soil boxels and then stone; under a rock top come `ROCK_DEPTH`
+ * rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
  * 2 cm, 4 cm ...). A cell holds the boxel-averaged color of the boxels it
@@ -121,6 +126,13 @@ export const WATER_MAX_SUBSTEPS = 4;
 export const WATER_MAX_FALL_LAYERS = 8;
 /** Minimum surface head in Plancks that drives a sideways water transfer. */
 export const WATER_MIN_HEAD = 2;
+
+/** Sea surface elevation in metres: water fills every column below it. */
+export const SEA_LEVEL_METRES = 0;
+/** Elevation in metres of boxel row 0 (the base of the seeded world). */
+export const WORLD_FLOOR_METRES = -30;
+/** Highest elevation in metres a place edit or the flying player may reach. */
+export const WORLD_TOP_METRES = 40;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';

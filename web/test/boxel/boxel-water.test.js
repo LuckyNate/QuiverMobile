@@ -320,9 +320,9 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(src.includes('uniform vec4 uWaterMin[WATER_BOXES];'));
   assert.ok(src.includes('uniform vec4 uWaterMax[WATER_BOXES];'));
   assert.ok(src.includes('bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit)'));
-  assert.ok(src.includes('uWaterCount > 0 && waterHit(ro, rd, hit.got ? hit.t : VIEW, tW, nW)'));
+  assert.ok(src.includes('uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW)'));
   assert.ok(src.includes('Hit hit = marchBase(ro, rd, 0.0);'), 'terrain march stays in the shader');
-  assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tW));'));
+  assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'));
 });
 
 test('the static demo pond is a valid water box on the default world', () => {

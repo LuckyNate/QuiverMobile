@@ -13,7 +13,7 @@
  *
  *   {
  *     kind: 'boxel-tile', key: 'tx,tz',
- *     level, tx, tz, cells, planck,
+ *     level, tx, tz, cells, planck, floorMetres,
  *     cellBoxels, cellMetres,         2^level fine Plancks per cell edge
  *     originX, originZ,               first fine Planck column of the tile
  *     sizeBoxels, sizeMetres,         tile edge in fine Plancks / metres
@@ -28,8 +28,10 @@
  * `2^k` fine Plancks wide, tall and deep, so a tile covers `cells * 2^k` fine
  * Planck columns. Whatever lies below the curve is solid: a coarse column
  * (lx, lz) has its centre at `((origin + (lx + 0.5) * S) * P)` and holds
- * `heights[lx + cells * lz] = floor(curveHeight(centre) / cellMetres + 0.5)`
- * solid coarse cells stacked from y = 0. Level 0 cells are true 1 x 1 x 1
+ * `heights[lx + cells * lz] = max(0, floor((curveHeight(centre) - floorMetres)
+ * / cellMetres + 0.5))` solid coarse cells stacked from y = 0 (boxel row 0
+ * is elevation `floorMetres`; the seeded field floor is -30 m). Level 0 cells
+ * are true 1 x 1 x 1
  * Plancks; higher levels are boxel-averaged cells (the top cell has the
  * surface material color of the column centre, `floor(SOIL_DEPTH / 2^k)` cells
  * the soil color and the rest the stone color; a rock surface keeps
@@ -88,11 +90,12 @@ export function buildTile(field, {level = 0, tx = 0, tz = 0, cells = TILE_CELLS}
   const heights = new Int32Array(cells * cells);
   const curve = field.curve;
   let solid = 0;
+  const floor = field.floorMetres ?? 0;
   for (let lz = 0; lz < cells; lz++) {
     const cz = (originZ + lz * S + S * 0.5) * P;
     for (let lx = 0; lx < cells; lx++) {
       const cx = (originX + lx * S + S * 0.5) * P;
-      const h = Math.max(0, Math.floor(curve.heightMetres(cx, cz) / cellMetres + 0.5));
+      const h = Math.max(0, Math.floor((curve.heightMetres(cx, cz) - floor) / cellMetres + 0.5));
       heights[lx + cells * lz] = h;
       solid += h;
     }
@@ -100,7 +103,7 @@ export function buildTile(field, {level = 0, tx = 0, tz = 0, cells = TILE_CELLS}
   return Object.freeze({
     kind: 'boxel-tile',
     key: tileKey(tx, tz),
-    level, tx, tz, cells, planck: P,
+    level, tx, tz, cells, planck: P, floorMetres: floor,
     cellBoxels: S,
     cellMetres,
     originX, originZ,
@@ -138,10 +141,10 @@ export function tileColumnTop(tile, wx, wz) {
   return h * tile.cellBoxels - 1;
 }
 
-/** Top surface height of column (wx, wz) in metres. Pure. */
+/** Top surface elevation of column (wx, wz) in metres. Pure. */
 export function tileColumnTopMetres(tile, wx, wz) {
   const h = tile.heights[tileCellX(tile, wx) + tile.cells * tileCellZ(tile, wz)];
-  return h * tile.cellMetres;
+  return h * tile.cellMetres + (tile.floorMetres ?? 0);
 }
 
 /** Surface material of coarse column (lx, lz) from the field surface rule. Pure. */

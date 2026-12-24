@@ -21,10 +21,13 @@
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
  * curve: whatever lies below the curve is solid. Each solid boxel fills one
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
- * rolling hills, ridges and peaks: grass in three tones, rock on steep
- * slopes, snow on high gentle ground, sand in low valleys, soil and stone
- * below. The app shows terrain and one static demo pond (W1 of docs/WATER.md);
- * it has no dig or place controls.
+ * rolling hills, ridges and peaks around sea level 0 m: land rises to about
+ * +30 m far inland and the sea floor drops to about -30 m far from shore,
+ * with grass in three tones, rock on steep slopes, snow on high gentle
+ * ground, sand in low ground, soil and stone below. Water fills every column
+ * below sea level down to the terrain (the sea, drawn analytically from the
+ * field); a small demo pond sits near home (W1-W2 of docs/WATER.md). The app
+ * has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
@@ -64,14 +67,15 @@ const MARKUP = `<style>
  <button id="fly">Fly</button><button id="down" hidden>↓</button><button id="up">Jump</button>
  </div></footer>`;
 
-const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
+const compact = n => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
 
 /**
- * Static W1 demo pond: one water box in the low dip about 6 m ahead of the
- * home rise. Every column under the footprint has terrain top <= 700, so the
- * box is air-only; its surface is at 7.07 m (about 6-8 cm above the dip).
+ * W1 demo pond: one water box in the low dip about 6 m ahead of the home
+ * rise. Boxel row 0 is elevation -30 m, so row 3701 is 7.01 m. Every column
+ * under the footprint has terrain top <= 3700, so the box is air-only; its
+ * surface is at 7.07 m (about 6-8 cm above the dip).
  */
-export const DEMO_POND = Object.freeze({x: 813, y: 701, z: -61, w: 110, h: 6, l: 91});
+export const DEMO_POND = Object.freeze({x: 813, y: 3701, z: -61, w: 110, h: 6, l: 91});
 
 export class BoxelSandbox {
   /** @param {HTMLElement} app container element that receives the markup */

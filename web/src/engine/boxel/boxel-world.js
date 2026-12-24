@@ -16,7 +16,7 @@
  * field rule.
  */
 import {
-  PLANCK_METRES, MAX_COLOR, AIR, SOIL, GRASS, STONE,
+  PLANCK_METRES, MAX_COLOR, WORLD_TOP_METRES, AIR, SOIL, GRASS, STONE,
   GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR
 } from './boxel-spec.js';
 import {
@@ -44,8 +44,12 @@ export class BoxelWorld {
     this.edits = edits ?? new BoxelEdits();
     /** Streamer state record (read only) or null; loaded tiles answer before the field does. */
     this.streamer = streamer;
-    /** Highest world Y a place edit may reach, in boxels (30 m). */
-    this.maxBoxelY = Math.round(30 / planck);
+    /** Elevation in metres of boxel row 0 (the field floor, -30 m for the seeded world). */
+    this.floorMetres = Number.isFinite(this.field.floorMetres) ? this.field.floorMetres : 0;
+    /** Highest elevation in metres a place edit or the flying player may reach. */
+    this.topMetres = WORLD_TOP_METRES;
+    /** Highest world Y a place edit may reach, in boxels. */
+    this.maxBoxelY = Math.round((this.topMetres - this.floorMetres) / planck);
   }
 
   /** Number of stored boxel edits. */
@@ -90,9 +94,9 @@ export class BoxelWorld {
     return top;
   }
 
-  /** Top surface height of a column in metres. */
+  /** Top surface elevation of a column in metres. */
   columnTopMetres(wx, wz) {
-    return (this.columnTop(wx, wz) + 1) * this.planck;
+    return (this.columnTop(wx, wz) + 1) * this.planck + this.floorMetres;
   }
 
   /**
@@ -138,7 +142,7 @@ export class BoxelWorld {
     const len = Math.hypot(direction.x, direction.y, direction.z);
     if (!(len > 0)) return null;
     const dx = direction.x / len, dy = direction.y / len, dz = direction.z / len;
-    const ox = origin.x / P, oy = origin.y / P, oz = origin.z / P;
+    const ox = origin.x / P, oy = (origin.y - this.floorMetres) / P, oz = origin.z / P;
     const tStart = 1e-6;
     const tExit = maxDist / P;
     const qx = ox + dx * tStart, qy = oy + dy * tStart, qz = oz + dz * tStart;

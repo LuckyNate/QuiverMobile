@@ -9,7 +9,11 @@
  * (`fieldGlsl`), so the GPU and the CPU mirror evaluate the same curve and
  * material numbers. `render(pose, water)` also reads one frozen water render
  * snapshot (docs/WATER.md): up to `WATER_RENDER_BOXES` water boxes, tested
- * with a slab test in the same shader before the terrain hit.
+ * with a slab test in the same shader before the terrain hit. The shader also
+ * draws the sea analytically from the field: sea level is elevation 0 m, and
+ * every column whose terrain is below sea level is water from sea level down
+ * to the terrain (tinted by depth). From below sea level the view gets an
+ * underwater tint and the sea floor shows.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
  * boxel the shader evaluates the field curve (any curve record supplies the
@@ -119,11 +123,12 @@ float cellSize(int k) {
   return P * exp2(float(k));
 }
 
-// Top surface height in metres of a coarse column (one boxel-averaged cell
-// per coarse column) at detail level k with cell edge c.
+// Top surface elevation in metres of a coarse column (one boxel-averaged cell
+// per coarse column) at detail level k with cell edge c. FLOOR is the
+// elevation of boxel row 0, so boxel columns reach this far up.
 float coarseTop(ivec2 col, float c) {
   vec2 ctr = (vec2(col) + 0.5) * c;
-  return floor(terrainHeight(ctr) / c + 0.5) * c;
+  return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
 }
 
 // Walk coarse boxel columns from t0 at cell edge c and return the first boxel
@@ -146,7 +151,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   vec3 nEnter = vec3(0.0, 1.0, 0.0);
   for (int i = 0; i < 24; i++) {
     float top = coarseTop(col, c);
-    int hc = int(floor(top / c + 0.5));
+    int hc = int(floor((top - FLOOR) / c + 0.5));
     if (q.y > top + c) break; // the ray is clear of the terrain here
     if (hc > 0 && q.y < top) {
       float tHit = tEnter;
@@ -164,7 +169,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
         }
       }
       vec3 e = ro + rd * tHit;
-      int ly = clamp(int(floor(e.y / c)), 0, max(hc - 1, 0));
+      int ly = clamp(int(floor((e.y - FLOOR) / c)), 0, max(hc - 1, 0));
       h.got = true; h.t = tHit; h.n = nHit;
       h.cell = ivec3(col.x, ly, col.y); h.level = k;
       return h;
@@ -235,7 +240,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
       vec3 qn = ro + rd * nearT;
       ivec2 coln = ivec2(floor(qn.xz / cn));
       float topn = coarseTop(coln, cn);
-      int hcn = int(floor(topn / cn + 0.5));
+      int hcn = int(floor((topn - FLOOR) / cn + 0.5));
       if (hcn > 0) {
         h.got = true; h.t = nearT; h.n = vec3(0.0, 1.0, 0.0);
         h.cell = ivec3(coln.x, hcn - 1, coln.y); h.level = lodLevel(nearT);
@@ -257,6 +262,24 @@ vec3 skyColour(vec3 dir) {
 float hillLight(vec2 grad) {
   vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
   return 0.58 + 0.5 * max(dot(n, SUN), 0.0);
+}
+
+// Sea surface at sea level (SEA metres). From above sea level a downward ray
+// crosses the plane where the terrain column is under water; the sea fills
+// the column from the surface down to the terrain (depth in metres).
+bool seaHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out float depth) {
+  tHit = tLimit;
+  depth = 0.0;
+  if (ro.y <= SEA || rd.y >= -1e-6) return false;
+  float ts = (SEA - ro.y) / rd.y;
+  if (ts <= 0.0 || ts >= tLimit) return false;
+  vec3 p = ro + rd * ts;
+  float ground = terrainHeight(p.xz);
+  int hb = int(floor((ground - FLOOR) / P + 0.5));
+  if (hb >= SEA_BOXELS) return false;
+  tHit = ts;
+  depth = SEA - (float(hb) * P + FLOOR);
+  return true;
 }
 
 // Nearest water box from the snapshot list in front of tLimit. The snapshot
@@ -303,7 +326,7 @@ void main() {
     float slope = length(grad);
     float lit = hillLight(grad);
     int surf = surfaceMaterial(ctr, hm, slope);
-    int hc = int(floor(hm / cw + 0.5));
+    int hc = int(floor((hm - FLOOR) / cw + 0.5));
     int depth = hc - 1 - hit.cell.y;
     // Near: the hit boxel (or coarse cell) color with a gentle grain per
     // boxel and no seams, so 1 cm cubes stay clear without contour rings.
@@ -321,13 +344,28 @@ void main() {
   } else {
     c = skyColour(rd);
   }
-  float tW;
+  float tW = hit.got ? hit.t : VIEW;
+  // Sea surface: water fills every column below sea level down to the
+  // terrain, so the water depth sets the colour from shallow teal to deep blue.
+  float tSea;
+  float seaDepth;
+  if (seaHit(ro, rd, tW, tSea, seaDepth)) {
+    float litSea = 0.70 + 0.38 * max(SUN.y, 0.0);
+    vec3 deep = colorRgb(WATER_COLOR);
+    vec3 shallow = vec3(0.33, 0.70, 0.70);
+    vec3 wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
+    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tSea));
+    tW = tSea;
+  }
+  float tBox;
   vec3 nW;
-  if (uWaterCount > 0 && waterHit(ro, rd, hit.got ? hit.t : VIEW, tW, nW)) {
+  if (uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW)) {
     float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
     vec3 wc = colorRgb(WATER_COLOR) * litW;
-    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tW));
+    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));
   }
+  // Below sea level: tint the sea floor and the sky seen through the surface.
+  if (ro.y < SEA) c = mix(c, vec3(0.06, 0.26, 0.34), 0.55);
   outColor = vec4(c, 1.0);
 }`;
 };
@@ -476,10 +514,11 @@ export class BoxelRenderer {
     gl.uniform1i(this.u.waterCount, waterCount);
     if (waterCount > 0) {
       const min = this.waterMin, max = this.waterMax, P = PLANCK_METRES;
+      const F = this.field.floorMetres ?? 0;
       for (let i = 0; i < waterCount; i++) {
         const b = waterBoxes[i], o = i * 4;
-        min[o] = b.x * P; min[o + 1] = b.y * P; min[o + 2] = b.z * P; min[o + 3] = 0;
-        max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P; max[o + 2] = (b.z + b.l) * P; max[o + 3] = 0;
+        min[o] = b.x * P; min[o + 1] = b.y * P + F; min[o + 2] = b.z * P; min[o + 3] = 0;
+        max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P + F; max[o + 2] = (b.z + b.l) * P; max[o + 3] = 0;
       }
       gl.uniform4fv(this.u.waterMin, min);
       gl.uniform4fv(this.u.waterMax, max);

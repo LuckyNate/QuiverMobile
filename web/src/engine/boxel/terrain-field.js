@@ -8,12 +8,24 @@
  *
  *   {
  *     kind: 'terrain-field',
- *     planck,              edge of one Planck in metres
+  *   planck,              edge of one Planck in metres
  *     curve,               the curve record that defines solidity
+ *     floorMetres,         elevation in metres of boxel row 0
  *     slopeBound,          upper bound of |grad height| in metres per metre
  *     marchSlope,          slope the ray marcher steps with
  *     hasTone              true when the curve has a grass-tone noise
  *   }
+ *
+ * Elevation is in metres with sea level at 0. Boxel row `wy` covers
+ * elevations `[floorMetres + wy * planck, floorMetres + (wy + 1) * planck)`,
+ * so a column of `heightBoxels` rows rises to elevation
+ * `floorMetres + heightBoxels * planck`. The seeded curve floor is -30 m;
+ * custom curves without a `floorMetres` field use 0.
+ *
+ * The sea is water below sea level: `fieldSeaAt` is true for every boxel row
+ * from the terrain top up to the row below `SEA_LEVEL_METRES` in columns whose
+ * terrain is below sea level, and false on land. The sea is not stored in
+ * `BoxelWater`; the renderer draws it analytically from this field.
  *
  * The field holds no boxels and no caches. Every query is a pure function of
  * the record:
@@ -21,7 +33,10 @@
  *   fieldHeightMetres(field, wx, wz)    curve height at a Planck column centre
  *   fieldHeightBoxels(field, wx, wz)    solid boxels stacked in that column
  *   fieldColumnTop(field, wx, wz)       highest solid boxel index, or -1
- *   fieldColumnTopMetres(field, wx, wz) top surface height in metres
+ *   fieldColumnTopMetres(field, wx, wz) top surface elevation in metres
+ *   fieldSeaLevelBoxels(field)          first boxel row above sea level
+ *   fieldSeaAt(field, wx, wy, wz)       true when the boxel is sea water
+ *   fieldSeaDepthMetres(field, wx, wz)  sea water depth in metres, 0 on land
  *   fieldGradient(field, x, z, h0)      (d height / dx, d height / dz)
  *   fieldSurfaceMaterial(field, x, z)   top material id from the surface rule
  *   fieldSurfaceAt(field, wx, wz)       surface material of a Planck column
@@ -58,7 +73,7 @@
  */
 
 import {
-  PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW,
+  PLANCK_METRES, SEA_LEVEL_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW,
   GRASS_DRY, GRASS_LUSH, GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
   STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
@@ -132,6 +147,7 @@ export function createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE
     kind: 'terrain-field',
     planck,
     curve: chosen,
+    floorMetres: Number.isFinite(chosen.floorMetres) ? chosen.floorMetres : 0,
     slopeBound: chosen.slopeBound,
     marchSlope: curveMarchSlope(chosen),
     hasTone: curveHasTone(chosen)
@@ -146,9 +162,10 @@ export function fieldHeightMetres(field, wx, wz) {
   return field.curve.heightMetres((wx + 0.5) * field.planck, (wz + 0.5) * field.planck);
 }
 
-/** Number of solid boxels stacked in a Planck column. Pure. */
+/** Number of solid boxels stacked from boxel row 0 in a Planck column. Pure. */
 export function fieldHeightBoxels(field, wx, wz) {
-  return Math.floor(fieldHeightMetres(field, wx, wz) / field.planck + 0.5);
+  const floor = field.floorMetres ?? 0;
+  return Math.max(0, Math.floor((fieldHeightMetres(field, wx, wz) - floor) / field.planck + 0.5));
 }
 
 /** Highest solid boxel index of a column (heightBoxels - 1), or -1 if empty. Pure. */
@@ -156,9 +173,28 @@ export function fieldColumnTop(field, wx, wz) {
   return fieldHeightBoxels(field, wx, wz) - 1;
 }
 
-/** Top surface height in metres of a column. Pure. */
+/** Top surface elevation in metres of a column. Pure. */
 export function fieldColumnTopMetres(field, wx, wz) {
-  return fieldHeightBoxels(field, wx, wz) * field.planck;
+  return fieldHeightBoxels(field, wx, wz) * field.planck + (field.floorMetres ?? 0);
+}
+
+/** Boxel row of the sea surface: the first row above sea level. Pure. */
+export function fieldSeaLevelBoxels(field) {
+  return Math.max(0, Math.round((SEA_LEVEL_METRES - (field.floorMetres ?? 0)) / field.planck));
+}
+
+/**
+ * True when boxel (wx, wy, wz) is sea water: below sea level and above the
+ * terrain. Pure; edits are not read.
+ */
+export function fieldSeaAt(field, wx, wy, wz) {
+  if (wy < 0 || wy >= fieldSeaLevelBoxels(field)) return false;
+  return wy >= fieldHeightBoxels(field, wx, wz);
+}
+
+/** Sea water depth in metres at Planck column (wx, wz); 0 on land. Pure. */
+export function fieldSeaDepthMetres(field, wx, wz) {
+  return Math.max(0, SEA_LEVEL_METRES - fieldColumnTopMetres(field, wx, wz));
 }
 
 /**
@@ -221,6 +257,9 @@ const int SAND_COLOR = ${SAND_COLOR};
 const int SNOW_COLOR = ${SNOW_COLOR};
 const int SOIL_DEPTH = ${SOIL_DEPTH};
 const int ROCK_DEPTH = ${ROCK_DEPTH};
+const float FLOOR = ${glFloat(field.floorMetres ?? 0)}; // elevation of boxel row 0
+const float SEA = ${glFloat(SEA_LEVEL_METRES)}; // sea surface elevation
+const int SEA_BOXELS = ${fieldSeaLevelBoxels(field)}; // first boxel row above sea level
 
 // Gradient of the smooth curve at p (metres per metre), forward differences.
 // h0 is terrainHeight(p) when the caller already has it.
@@ -260,12 +299,12 @@ int layerColor(int surface, int depth, int level) {
   return depth <= (SOIL_DEPTH >> level) ? SOIL_COLOR : STONE_COLOR;
 }
 
-// Color (0xRRGGBB) of a fine boxel (y = 0 is the world floor of the terrain); 0 is air.
+// Color (0xRRGGBB) of a fine boxel at elevation FLOOR + c.y * P; 0 is air.
 int baseColor(ivec3 c) {
   if (c.y < 0) return STONE_COLOR;
   vec2 ctr = (vec2(c.xz) + 0.5) * P;
   float hm = terrainHeight(ctr);
-  int h = int(floor(hm / P + 0.5));
+  int h = int(floor((hm - FLOOR) / P + 0.5));
   int depth = h - 1 - c.y;
   if (depth < 0) return 0;
   vec2 grad = terrainGrad(ctr, hm);

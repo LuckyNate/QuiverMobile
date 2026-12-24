@@ -6,19 +6,20 @@ The rest of the engine (the older atom ring, the passive Mixel path and the lega
 
 ## 1. World model
 
-- A **Planck** is the atomic volumetric spatial unit: one 1 cm cube (`PLANCK_METRES = 0.01`). A world boxel is addressed by integer `(wx, wy, wz)`; `wx` and `wz` are the fine column, `wy` stacks from the world floor `y = 0`.
+- A **Planck** is the atomic volumetric spatial unit: one 1 cm cube (`PLANCK_METRES = 0.01`). A world boxel is addressed by integer `(wx, wy, wz)`; `wx` and `wz` are the fine column and `wy` stacks up from boxel row 0. Elevation is in metres with sea level at `SEA_LEVEL_METRES` (0 m): boxel row `wy` covers elevations `[floorMetres + wy * P, floorMetres + (wy + 1) * P)`. The seeded curve floor is `WORLD_FLOOR_METRES` (-30 m), so row 3000 starts at sea level, and `WORLD_TOP_METRES` (40 m) is the top for edits and flight. A custom curve without `floorMetres` uses 0.
 - A solid **boxel** fills one Planck and has a `color` property: an sRGB hex colour `0xRRGGBB`. Color `0` means air: there is no boxel and no color.
 - A **Mixel** is a greedy box of solid boxels of one color: `{x, y, z, w, h, l, color}` in fine Planck coordinates.
 - A **level of detail** cell at level `k` has edge `2^k` fine Plancks. Level 0 cells are true 1 x 1 x 1 Plancks; higher levels are boxel-averaged cells. The renderer uses the finest level where one cell still covers at least `SCREEN_PIXEL_SIZE` (1) screen pixel.
 - **Solidity comes from a curve.** For each fine column `(wx, wz)` the curve gives a height in metres. Whatever lies below the curve is solid:
 
   ```
-  heightBoxels(wx, wz) = max(0, floor(heightMetres(column centre) / P + 0.5))
+  heightBoxels(wx, wz) = max(0, floor((heightMetres(column centre) - floorMetres) / P + 0.5))
   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
   ```
 
   No 3D array of boxels is ever filled. The CPU and the GPU evaluate the same height and material rules on demand.
-- **Terrain is a landscape.** The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground or sand in low valley floors. Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
+- **Terrain is a landscape around sea level.** Far from the home rise the seeded curve lifts regions up to about +30 m and pulls sea regions down to about -30 m; near home the hills keep the earlier shape. The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground or sand in low ground. Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
+- **Water fills every column below sea level down to the terrain.** A boxel is sea water when `0 <= wy < seaLevelBoxels` and `wy >= heightBoxels` (`fieldSeaAt`); land above sea level holds no sea water, and the water depth is `max(0, SEA_LEVEL_METRES - columnTopMetres)`. The sea is analytic: it is not stored in `BoxelWater`, and the renderer draws it from the field (section 4.2).
 
 All numbers live in one module, `web/src/engine/boxel/boxel-spec.js` (stage 0). No other boxel module holds a magic number for the terrain, the view or the streamer.
 
@@ -83,7 +84,7 @@ If a change breaks R1 to R8, it is in the wrong layer. Put the data and the rule
 | Stage | Module | Kind | Input | Output |
 | --- | --- | --- | --- | --- |
 | 0 Spec | `web/src/engine/boxel/boxel-spec.js` | constants | none | numbers, material ids, colors, `materialColor`, `colorRgb` |
-| 1 Curve | `web/src/engine/boxel/terrain-curve.js` | pure data pipeline | seed text, octaves, ridges, tone settings | curve record; `heightMetres`, `tone`, `glsl`; pure seeded functions |
+| 1 Curve | `web/src/engine/boxel/terrain-curve.js` | pure data pipeline | seed text, octaves, ridges, shelf, floor, tone settings | curve record; `heightMetres`, `tone`, `glsl`; pure seeded functions |
 | 2 Field | `web/src/engine/boxel/terrain-field.js` | pure data pipeline | curve record, Planck edge | field record; pure height, surface, layer, color and GLSL functions |
 | 3 Tile | `web/src/engine/boxel/boxel-tile.js` | pure data pipeline | field record, tile coordinates, level, cells | tile record; pure surface, color, column and Mixel functions |
 | 4 Streamer | `web/src/engine/boxel/boxel-streamer.js` | pure reducer | streamer record, focus `(x, z)` | next streamer record + events; pure query functions |
@@ -109,6 +110,7 @@ Pure constants and two pure helpers. Groups:
 | Layers | `SOIL_DEPTH` 2, `ROCK_DEPTH` 4 | boxels under a soft top / under a rock top before stone |
 | Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `SAND_HEIGHT` 5.9, `SNOW_HEIGHT` 12.0, `TONE_DRY` 0.15, `TONE_LUSH` -0.25 | thresholds of the surface material rule |
 | Terrain | `TERRAIN_SEED` `'QuiverGL-64'` | default seed text |
+| Datum | `SEA_LEVEL_METRES` 0, `WORLD_FLOOR_METRES` -30, `WORLD_TOP_METRES` 40 | sea surface elevation, elevation of boxel row 0 for the seeded world, highest elevation for edits and flight |
 | Streamer | `TILE_CELLS` 64, `STREAM_WINDOW` 8, `STREAM_BUDGET` 8, `STREAM_CACHE` 512, `STREAM_PREFETCH` 4 | tile edge in cells, window edge, builds per step, cache size, prefetch ring depth |
 | Edits | `EDIT_BOX_CAPACITY` 2048, `BRUSH_MAX` 32 | GPU Mixel capacity and largest block edge for the engine edit tools |
 | Player | `EYE` 1.65, `FOOT_RADIUS` 0.25, `HEAD` 0.15, `WALK_SPEED` 6, `FLY_SPEED` 14, `GRAVITY` 9.81, `JUMP_SPEED` 5.2, `STEP_UP` 0.45 | movement numbers in metres and seconds |
@@ -127,23 +129,27 @@ Helpers: `materialColor(material)` maps a material id to its boxel color (0 for 
 | `glsl()` | function -> string | GLSL defining `float terrainHeight(vec2 p)` and, when `tone` exists, `float curveTone(vec2 p)` |
 | `slopeBound` | number >= 0 | proven upper bound of `|grad height|` in metres per metre |
 | `marchSlope` | optional number | slope the ray marcher steps with; defaults to `slopeBound` |
+| `floorMetres` | optional number | elevation in metres of boxel row 0; defaults to 0 |
 | `hasTone` | optional boolean | true when `tone` exists (helpers read `typeof tone === 'function'`) |
 
 `normalizeCurve(curve)` validates the three required members and returns the record unchanged. `curveMarchSlope(curve)` returns `marchSlope` when finite, else `slopeBound`. `curveHasTone(curve)` tests for a tone function.
 
-**Seeded curve.** `createSeededCurve(options)` validates its numbers and returns a frozen record with these data fields: `kind: 'seeded-curve'`, `seed`, `hash` (FNV-1a of the seed text), `octaves`, `ridges`, `base`, `toneFrequency`, `toneOffsetX`, `toneOffsetZ`, `slopeBound`, `marchSlope`, `hasTone: true`. Its methods delegate to the pure functions `curveHeightMetres`, `curveTone`, `curveLattice`, `curveNoise` and `curveGlsl`, which read only that data:
+**Seeded curve.** `createSeededCurve(options)` validates its numbers and returns a frozen record with these data fields: `kind: 'seeded-curve'`, `seed`, `hash` (FNV-1a of the seed text), `octaves`, `ridges`, `shelf` (wave data `{weight, phase, kx, kz}`), `shelfMetres`, `shelfNear`, `shelfFar`, `shelfAnchorX`, `shelfAnchorZ`, `shelfHome`, `floorMetres`, `base`, `toneFrequency`, `toneOffsetX`, `toneOffsetZ`, `slopeBound`, `marchSlope`, `hasTone: true`. Its methods delegate to the pure functions `curveHeightMetres`, `curveShelf`, `curveShelfMetres`, `curveTone`, `curveLattice`, `curveNoise` and `curveGlsl`, which read only that data:
 
 ```
 height(x, z) = base + sum over octaves  amplitude * noise(x * frequency, z * frequency)
                     + sum over ridges   amplitude * (1 - |noise(x * frequency + offsetX, z * frequency + offsetZ)|)
+                    + shelfMetres * smoothstep(shelfNear, shelfFar, dist((x, z), anchor))
+                                  * (shelf(x, z) - shelf(anchor))
+shelf(x, z)  = sum over shelf waves  weight * cos(x * kx + z * kz + phase)
 tone(x, z)   = noise(x * toneFrequency + toneOffsetX, z * toneFrequency + toneOffsetZ)
 noise(x, z)  = smoothstep-interpolated value noise on the integer lattice from the seed hash
 lattice(ix, iz) in [-1, 1)
 ```
 
-Defaults (`DEFAULT_CURVE`): base 7.22 m; octaves `(0.014, 5.6) (0.036, 3.2) (0.095, 1.6) (0.26, 0.5)` (frequency cycles/m, amplitude m) for 70 m landforms, 28 m hills, 10 m hills and 4 m bumps; one ridge `(0.04, 3.6)` at offset `(13.7, 5.1)` for 25 m sharp crests; tone frequency 0.085 with offset `(31.4, -17.2)`; heights about 0 to 19 m.
+Defaults (`DEFAULT_CURVE`): base 7.22 m; octaves `(0.014, 5.6) (0.036, 3.2) (0.095, 1.6) (0.26, 0.5)` (frequency cycles/m, amplitude m) for 70 m landforms, 28 m hills, 10 m hills and 4 m bumps; one ridge `(0.04, 3.6)` at offset `(13.7, 5.1)` for 25 m sharp crests; tone frequency 0.085 with offset `(31.4, -17.2)`; floor -30 m. The **shelf** adds three smooth cosine swells (`CURVE_SHELF`: wavelength 420/250/140 m, angle 0.42/1.95/2.85 rad, weight 0.55/0.30/0.15, phase 0/1.7/4.1) with `CURVE_SHELF_METRES` 21 m, anchored at home (`HOME_X`, `HOME_Z`) and faded in from `CURVE_SHELF_NEAR_METRES` (60 m) to `CURVE_SHELF_FAR_METRES` (200 m). Because the shelf is 0 within 60 m of home and subtracts its home value, the hills near home keep the earlier height and shape (home rise 8.05 m). Far from home the terrain spans about -30 m to +30 m: about half the world is sea below 0 m and half is land above 0 m.
 
-**Slope bounds.** Value noise changes by at most 2 per cell and smoothstep has slope at most 1.5 per axis, so `|d noise / dx| <= 3` per octave and a ridge `1 - |noise|` has the same bound. `slopeBound = 3 * sqrt(2) * sum(amplitude * frequency) * 1.02 + 0.002` (about 2.68 m/m for the default). `marchSlope = slopeBound * 0.5` (about 1.34 m/m) is the tighter step slope for the ray marcher; measured slopes stay below 1.04, so the bound is proven and the step slope has a wide margin.
+**Slope bounds.** Value noise changes by at most 2 per cell and smoothstep has slope at most 1.5 per axis, so `|d noise / dx| <= 3` per octave and a ridge `1 - |noise|` has the same bound. The shelf adds its swell slopes `shelfMetres * sum(weight * |k|)` and the fade-in window (`|shelf - shelfHome| <= 2`, smoothstep slope at most `1.5 / (far - near)`). `slopeBound = (3 * sqrt(2) * sum(amplitude * frequency) + shelfMetres * (sum(weight * |k|) + 3 / (far - near))) * 1.02 + 0.002` (about 3.62 m/m for the default). `marchSlope = slopeBound * 0.5` (about 1.81 m/m) is the tighter step slope for the ray marcher; measured slopes over the seeded world stay below 1.2, so the bound is proven and the step slope has a wide margin.
 
 **GLSL twin.** `curveGlsl(curve)` emits the integer lattice hash with the same 32-bit seed hash, `curveNoise`, `terrainHeight` and `curveTone` as GLSL source, so the GPU evaluates the same numbers as the CPU.
 
@@ -162,9 +168,11 @@ A curve without `tone` gets a flat tone in the surface rule and in GLSL.
 
 ### 3.3 Stage 2 — Field (`terrain-field.js`)
 
-**Field record.** `createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE)` returns a frozen record `{kind: 'terrain-field', planck, curve, slopeBound, marchSlope, hasTone}`. `DEFAULT_FIELD` is the shared 1 cm record with the seeded curve. `isTerrainField(value)` tests the record. The field contains no boxels and no caches.
+**Field record.** `createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE)` returns a frozen record `{kind: 'terrain-field', planck, curve, floorMetres, slopeBound, marchSlope, hasTone}`. `DEFAULT_FIELD` is the shared 1 cm record with the seeded curve (floor -30 m). `isTerrainField(value)` tests the record. The field contains no boxels and no caches.
 
-**Height rule.** `fieldHeightMetres(field, wx, wz)` evaluates the curve at the fine column centre `((wx + 0.5) * P, (wz + 0.5) * P)`. `fieldHeightBoxels` rounds `height / P` with `floor(x + 0.5)`; `fieldColumnTop` is `heightBoxels - 1`; `fieldColumnTopMetres` is `heightBoxels * P`.
+**Height rule.** `fieldHeightMetres(field, wx, wz)` evaluates the curve at the fine column centre `((wx + 0.5) * P, (wz + 0.5) * P)`. `fieldHeightBoxels` rounds `(height - floorMetres) / P` with `floor(x + 0.5)` and clamps at 0; `fieldColumnTop` is `heightBoxels - 1`; `fieldColumnTopMetres` is `heightBoxels * P + floorMetres`.
+
+**Sea rule.** `fieldSeaLevelBoxels(field)` is `round((SEA_LEVEL_METRES - floorMetres) / P)` (3000 for the seeded field; 0 for custom curves with floor 0, so they have no sea). `fieldSeaAt(field, wx, wy, wz)` is true when `0 <= wy < seaLevelBoxels` and `wy >= heightBoxels`: the sea fills every boxel row from the terrain top up to the row below sea level, in every column under water. `fieldSeaDepthMetres(field, wx, wz)` is `max(0, SEA_LEVEL_METRES - fieldColumnTopMetres)` (0 on land). These rules are pure and do not read edits or `BoxelWater`.
 
 **Surface rule.** `fieldSurfaceMaterial(field, x, z)`:
 
@@ -192,7 +200,7 @@ At coarse levels the thin bands average away: the soil band is gone from level 2
 
 **Color rule.** `fieldMaterialAt(field, wx, wy, wz)` computes `depth = fieldColumnTop - wy`; negative depth is air, depth 0 is the surface material, deeper is the layer rule. `fieldColorAt` maps that to the boxel color (`0` for air) through `materialColor`. `fieldSolidAt` is `color !== 0`. `fieldSurfaceAt(field, wx, wz)` is the surface rule at a fine column centre. `fieldGradient(field, x, z, h0)` returns `[d h / dx, d h / dz]`.
 
-**GLSL twin.** `fieldGlsl(field)` returns the curve GLSL (plus a flat `curveTone` for a curve without a tone), the color and depth constants, `terrainGrad`, `surfaceMaterial`, `layerColor(surface, depth, level)` and `baseColor(ivec3 c)`. The shader must define `P` (the Planck edge) and include the field GLSL after its uniforms. `baseColor` returns the color of a fine boxel (0 for air, stone below `y = 0`).
+**GLSL twin.** `fieldGlsl(field)` returns the curve GLSL (plus a flat `curveTone` for a curve without a tone), the color and depth constants, `terrainGrad`, `surfaceMaterial`, `layerColor(surface, depth, level)` and `baseColor(ivec3 c)`. The shader must define `P` (the Planck edge) and include the field GLSL after its uniforms. `baseColor` returns the color of a fine boxel at elevation `FLOOR + c.y * P` (0 for air, stone below boxel row 0). The constants `FLOOR`, `SEA` and `SEA_BOXELS` carry the floor datum, sea level and the first boxel row above sea level to the shader.
 
 ### 3.4 Stage 3 — Tile (`boxel-tile.js`)
 
@@ -209,7 +217,7 @@ At coarse levels the thin bands average away: the soil band is gone from level 2
 | `solidCells`, `solidBoxels` | sum of `heights`; times `cellBoxels^3` |
 | `soilCells`, `rockCells` | `SOIL_DEPTH >> level`, `ROCK_DEPTH >> level` |
 
-**Build rule.** Column `(lx, lz)` has its centre at `((origin + (lx + 0.5) * S) * P)` and gets `max(0, floor(curveHeight(centre) / cellMetres + 0.5))` solid coarse cells. The same field curve that answers `fieldHeightBoxels` answers the tile, at the tile's level.
+**Build rule.** Column `(lx, lz)` has its centre at `((origin + (lx + 0.5) * S) * P)` and gets `max(0, floor((curveHeight(centre) - floorMetres) / cellMetres + 0.5))` solid coarse cells stacked from boxel row 0. The tile record carries `floorMetres` and `tileColumnTopMetres` adds it, so heights are elevations. The same field curve that answers `fieldHeightBoxels` answers the tile, at the tile's level.
 
 **Pure derivations.** All take the field record first; the tile holds no derived data:
 
@@ -282,9 +290,9 @@ At coarse levels the thin bands average away: the soil band is gone from level 2
 
 | Class | Module | Owns | Reads | Main members |
 | --- | --- | --- | --- | --- |
-| `BoxelWorld` | `engine/boxel/boxel-world.js` | `planck`, `field`, `edits`, `streamer` state, `maxBoxelY` | field and streamer records through pure functions | `colorAt`, `solidAt`, `columnTop`, `columnTopMetres`, `setVoxel`, `setBlock`, `raycast`, `setStreamer`, `editCount` |
+| `BoxelWorld` | `engine/boxel/boxel-world.js` | `planck`, `field`, `edits`, `streamer` state, `floorMetres`, `topMetres`, `maxBoxelY` | field and streamer records through pure functions | `colorAt`, `solidAt`, `columnTop`, `columnTopMetres`, `setVoxel`, `setBlock`, `raycast`, `setStreamer`, `editCount` |
 | `BoxelEdits`, `Mixel` | `engine/boxel/boxel-edits.js` | per-column edit map, capacity, revision | none | `set`, `colorAt`, `column`, `mixels`, `pack`, `count` |
-| `BoxelPlayer` | `engine/boxel/boxel-player.js` | position, feet, yaw, pitch, velocity, mode | `world.columnTopMetres` | `home`, `floor`, `look`, `jump`, `flight`, `step`, `advance` |
+| `BoxelPlayer` | `engine/boxel/boxel-player.js` | position, feet, yaw, pitch, velocity, mode | `world.columnTopMetres`, `world.floorMetres`, `world.topMetres` | `home`, `floor`, `look`, `jump`, `flight`, `step`, `advance`, `minFeet`, `maxFeet` |
 | `Controls` | `engine/play/controls.js` | bound listeners, keys, joystick, drag state | DOM events | `attach`, `dispose`, `input` |
 | `BoxelRenderer` | `game/boxel-renderer.js` | WebGL2 context, program, uniforms, quality, water uniform staging | field record and `fieldGlsl(field)`; optional frozen water render snapshot | `resize`, `render` |
 | `BoxelSandbox` | `game/boxel-sandbox.js` | DOM elements, world, streamer state, water state (static `DEMO_POND`), renderer, player, controls, timing | all of the above | `start`, `mount`, `advance`, `frame`, `updateHud`, `goHome`, `updateFly`, `message` |
@@ -300,16 +308,17 @@ colorAt(wx, wy, wz):
   3. fieldColorAt(field, wx, wy, wz)               field rule for every other column
 ```
 
-`columnTop(wx, wz)` starts from the streamed tile top or the field top, raises it for any placed edit in the column, then lowers it past dug boxels. `setVoxel` compares with the field color and stores the edit only when it differs; `setBlock` calls `setVoxel` for an `n x n x n` cube; `raycast` walks the fine 1 cm grid with a boxel DDA and reads `colorAt`.
+`columnTop(wx, wz)` starts from the streamed tile top or the field top, raises it for any placed edit in the column, then lowers it past dug boxels. `columnTopMetres(wx, wz)` is `(columnTop + 1) * planck + floorMetres`. `setVoxel` compares with the field color and stores the edit only when it differs; `setBlock` calls `setVoxel` for an `n x n x n` cube; `raycast` walks the fine 1 cm grid with a boxel DDA (converting origin y with `floorMetres` first) and reads `colorAt`. Edits reach from boxel row 0 (the floor) up to `maxBoxelY` (40 m). `BoxelPlayer.minFeet` is the floor and `maxFeet` is the top.
 
 ### 4.2 Renderer
 
 `new BoxelRenderer({canvas, world})` accepts a `BoxelWorld` (it reads `world.field`) or a field record. The fragment shader is built once: `boxelFragmentSource(field)` injects `fieldGlsl(field)` (the GLSL twin of stages 1 and 2) and uses `field.marchSlope`; the renderer never reads streamed tiles, edits or any CPU boxel array. `render(pose, water)` also reads one frozen water render snapshot (docs/WATER.md, W1): up to `WATER_RENDER_BOXES` water boxes, tested with a slab test before the terrain hit; with no snapshot the shader is unchanged. One ray per screen pixel:
 
 1. `marchBase`: step the smooth curve with clearance-sized steps `clear / (SLOPE - rd.y)`, at least half a level cell. When the ray is within 1.5 cells of the smooth surface, `probeBoxels` walks the coarse columns of the current level. If the ray skims along a hillside until the 192-step cap, a catch-all hits the closest column when it is still within the boxel band, so no sky leaks through in thin seams.
-2. The hit column gets its surface material and color from the GLSL twin (`surfaceMaterial`, `layerColor`), hill light from the gradient, blotchy tone on rock and stone, and a gentle per-cell grain near the camera.
-3. Inside `CLEAR_METRES` the view gets a per-boxel grain; from `CLEAR_METRES` to `BLUR_METRES` it blends to smooth low-poly-free hills of the same material color; haze takes over to `HAZE_METRES`.
-4. `resize` caps the internal buffer at `MAX_PIXELS` (700 000); `render` adapts `quality` between `MIN_QUALITY` (0.5) and 1 from frame time (drops by 0.8 after two frames slower than 110 ms, rises by 1.05 after 20 frames faster than 45 ms).
+2. The hit column gets its surface material and color from the GLSL twin (`surfaceMaterial`, `layerColor`), hill light from the gradient, blotchy tone on rock and stone, and a gentle per-cell grain near the camera. Boxel rows and coarse cells use the `FLOOR` datum (`-30 m` for the seeded field) exactly like the CPU field.
+3. **Sea:** from above sea level a downward ray meets the plane `y = SEA` (0 m) where the terrain column is below sea level (`seaHit`); the sea then fills the column down to the terrain, so the depth (`SEA - terrain top`) mixes the surface color from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` (`0x2a8fb0`). A sea hit limits the water box list like a terrain hit does. Below sea level (`ro.y < SEA`) the sea plane is skipped, the sea floor shows, and the color is tinted toward `(0.06, 0.26, 0.34)` by 0.55 so the view reads as under water. Water boxes from the snapshot are converted to world metres with `FLOOR` on y.
+4. Inside `CLEAR_METRES` the view gets a per-boxel grain; from `CLEAR_METRES` to `BLUR_METRES` it blends to smooth low-poly-free hills of the same material color; haze takes over to `HAZE_METRES`.
+5. `resize` caps the internal buffer at `MAX_PIXELS` (700 000); `render` adapts `quality` between `MIN_QUALITY` (0.5) and 1 from frame time (drops by 0.8 after two frames slower than 110 ms, rises by 1.05 after 20 frames faster than 45 ms).
 
 ### 4.3 App shell and frame sequence
 
@@ -329,7 +338,7 @@ BoxelSandbox.frame(now)
   BoxelSandbox.updateHud(now)                          4 Hz HUD plate
 ```
 
-HUD strings: `XYZ x feet z` (two decimals, metres), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix). The app shows terrain and one demo pond (`DEMO_POND`, W1–W2 of docs/WATER.md) that falls and spreads under the W2 baseline: no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
+HUD strings: `XYZ x feet z` (two decimals, elevation in metres; sea level is 0), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix) or billions (`B` suffix). The app shows terrain with its sea, plus one demo pond (`DEMO_POND`, W1–W2 of docs/WATER.md) about 6 m ahead of the home rise that falls and spreads under the W2 baseline: no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
 
 ## 5. End-to-end data flow example
 
@@ -337,11 +346,11 @@ Focus at the home spot `(x, z) = (4, -4)` m with the default spec:
 
 1. **Spec** (`boxel-spec.js`): `TERRAIN_SEED = 'QuiverGL-64'`, `PLANCK_METRES = 0.01`, `TILE_CELLS = 64`.
 2. **Curve** (`createSeededCurve()`): text seed -> FNV-1a hash -> octave and ridge data -> `heightMetres(0.5, 0.5)` etc. for the home column.
-3. **Field** (`createTerrainField()`): home column `(wx, wz) = (400, -400)` has centre `(4.005, -3.995)` m. `fieldHeightBoxels` gives 805 solid boxels (8.05 m). `fieldSurfaceAt` gives material 8 (`GRASS_LUSH`), so `fieldColorAt(field, 400, 804, -400)` is `0x1f5a23`; below it come two soil boxels `0x634024` and then stone `0x707378`.
-4. **Tile** (`buildTile(field, {tx: 6, tz: -7})`): tile edge 64 fine boxels = 0.64 m; `originX = 384`, `originZ = -448`; the home column is local `(16, 48)`. `tileColumnTop(tile, 400, -400) = 804`; `tileSurface` and `tileMixels` derive the material grid and greedy Mixels on demand.
-5. **Streamer** (`createStreamer(field)` then `stepStreamer(streamer, 4, -4)`): the focus tile is `(6, -7)`. Ten steps load the full 8 x 8 window: 64 tiles, 0 pending, 16 tiles prefetched into the cache, about 210.6 million solid boxels; each step returned events with the tile keys it added. `streamerColumnTop(streamer, 400, -400)` returns 804, the same value as the field.
-6. **World** (`new BoxelWorld()`): `world.columnTop(400, -400)` after `world.setStreamer(streamer)` reads the streamed tile (804); `world.setVoxel(400, 804, -400, 0)` stores an edit and `world.colorAt` returns 0 there.
-7. **Renderer**: the camera at the home rise is `(4, 9.73, -4)` (feet 8.08 m + eye 1.65 m). Its shader was built from `fieldGlsl(field)`; a ray toward the rocky, snow-capped hill evaluates `terrainHeight`, `surfaceMaterial` and `layerColor` on the GPU and draws the same landscape without reading any tile.
+3. **Field** (`createTerrainField()`): home column `(wx, wz) = (400, -400)` has centre `(4.005, -3.995)` m. `fieldHeightBoxels` gives 3805 solid boxels (elevation 8.05 m on the -30 m floor; row 3000 is sea level). `fieldSurfaceAt` gives material 8 (`GRASS_LUSH`), so `fieldColorAt(field, 400, 3804, -400)` is `0x1f5a23`; below it come two soil boxels `0x634024` and then stone `0x707378`.
+4. **Tile** (`buildTile(field, {tx: 6, tz: -7})`): tile edge 64 fine boxels = 0.64 m; `originX = 384`, `originZ = -448`; the home column is local `(16, 48)`. `tileColumnTop(tile, 400, -400) = 3804`; `tileSurface` and `tileMixels` derive the material grid and greedy Mixels on demand.
+5. **Streamer** (`createStreamer(field)` then `stepStreamer(streamer, 4, -4)`): the focus tile is `(6, -7)`. Ten steps load the full 8 x 8 window: 64 tiles, 0 pending, 16 tiles prefetched into the cache, about 997.0 million solid boxels; each step returned events with the tile keys it added. `streamerColumnTop(streamer, 400, -400)` returns 3804, the same value as the field.
+6. **World** (`new BoxelWorld()`): `world.columnTop(400, -400)` after `world.setStreamer(streamer)` reads the streamed tile (3804); `world.setVoxel(400, 3804, -400, 0)` stores an edit and `world.colorAt` returns 0 there.
+7. **Renderer**: the camera at the home rise is `(4, 9.73, -4)` (feet 8.08 m + eye 1.65 m). Its shader was built from `fieldGlsl(field)`; a ray toward the rocky, snow-capped hill evaluates `terrainHeight`, `surfaceMaterial` and `layerColor` on the GPU and draws the same landscape without reading any tile. Rays that cross the sea plane at 0 m over columns under sea level draw the sea, and a camera below 0 m sees the sea floor with the underwater tint.
 
 ## 6. Invariants and tests
 
@@ -350,6 +359,7 @@ Focus at the home spot `(x, z) = (4, -4)` m with the default spec:
 | 1 cm Planck, LOD levels, clear/blur distances | `web/test/boxel/boxel-world.test.js` | "one Planck is a 1 cm atomic volume" |
 | Material -> color table, layers, air 0, CPU/GLSL twin | world test | "terrain layers give solid boxels a color property..." |
 | Surface rule matches slope, height and tone over the seeded world; all six surfaces appear | world test | "terrain surface materials vary with height, slope and grass tone..." |
+| +/-30 m relief around sea level 0, sea water in every row below sea level down to the terrain, floor datum, sea shader | world test | "terrain spans about -30 m to +30 m around sea level 0..." |
 | World edits, base restore, `setBlock`, `Mixel` merge and GPU pack, DDA raycast, player on column tops | world test | the five `BoxelWorld` / `BoxelEdits` / `BoxelPlayer` tests |
 | Seeded curve determinism, slope bound, step slope, GLSL twin, custom curve validation | `web/test/boxel/boxel-streamer.test.js` | "SeededCurve gives seeded random hills and ridges..." |
 | Any curve record defines solidity; custom curve gets flat tone; field validation | streamer test | "TerrainField takes any curve as solidity..." |
@@ -372,7 +382,8 @@ node --test test/boxel/boxel-world.test.js test/boxel/boxel-streamer.test.js
 
 | Change | Where | Do not |
 | --- | --- | --- |
-| Retune terrain height, ridges, seed, tone | `terrain-curve.js` constants or `createSeededCurve` options | hard-code a height in the field, tile or shader |
+| Retune terrain height, ridges, shelf, seed, tone | `terrain-curve.js` constants or `createSeededCurve` options | hard-code a height in the field, tile or shader |
+| Retune sea level, floor or top datum | `SEA_LEVEL_METRES`, `WORLD_FLOOR_METRES`, `WORLD_TOP_METRES` in `boxel-spec.js` | assume boxel row 0 is elevation 0 in new code |
 | Add or retune a surface material | `boxel-spec.js` (id, color, thresholds), `surfaceMaterialFor` and `fieldGlsl` in `terrain-field.js`, the tests | add a second copy of the rule in the renderer |
 | Change the layer bands | `boxel-spec.js` (`SOIL_DEPTH`, `ROCK_DEPTH`), `layerMaterial`, `layerColor` in `fieldGlsl` | touch tile packing for depth changes (it uses `soilCells` / `rockCells`) |
 | Add a new curve | any record with `heightMetres`, `glsl`, `slopeBound`; see section 3.2 | subclass or extend a stage record |
@@ -402,5 +413,7 @@ node --test test/boxel/boxel-world.test.js test/boxel/boxel-streamer.test.js
 - CPU curve math uses doubles; the GPU curve uses highp floats. A coarse or fine column may round one boxel differently on rare columns. Both use the same seed hash and formulas.
 - The streamed tiles are level 0 (1 cm); levels of detail happen in the renderer per distance. `createStreamer` supports `level > 0` and the stage-3 functions average layers and Mixels for it, but the app uses level 0.
 - `BoxelWorld` reads streamed tiles for column tops and colors, but the renderer does not draw edits or placed boxels; edit tools stay in the engine for later use.
-- Water (docs/WATER.md) is at W2: a sparse box store, the water shader block, one demo pond, and a fixed-step physics baseline (`BoxelWater.step`: gravity with a sub-Planck fall residual and free-surface side flow, exact integer count). There is no pressure solver, momentum or solid move yet; the player does not collide with water. The 64-box render cap draws only the nearest boxes of the fragmented pond.
+- Water (docs/WATER.md) is at W2: a sparse box store, the water shader block, one demo pond, and a fixed-step physics baseline (`BoxelWater.step`: gravity with a sub-Planck fall residual and free-surface side flow, exact integer count). There is no pressure solver, momentum or solid move yet; the player does not collide with water.
+- The sea (everything below 0 m down to the terrain) is analytic, not part of `BoxelWater`: it has no flow, no boxes in the store and no interaction with the player or the pond. The renderer draws it from the field curve within the 90 m view; it uses the curve height, not edits. The player has no swim mode: in flight it can descend onto the sea floor and then sees through the water with the underwater tint.
+- The 64-box render cap draws only the nearest boxes of the fragmented pond.
 - The older atom ring, passive Mixel path and legacy sandbox stay in the repository and are not loaded by the shipped entry.

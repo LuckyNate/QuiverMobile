@@ -48,7 +48,7 @@ Concrete shape for this repository:
 | Entry | `web/src/main.js` | starts `startBoxelSandbox(app)` | — |
 | Stage 0 Spec | `engine/boxel/boxel-spec.js` | all boxel numbers, material ids 0..8, colors, `PLANCK_METRES = 0.01` | no water constant |
 | Stage 1 Curve | `engine/boxel/terrain-curve.js` | frozen seeded curve record; height, tone, slope bounds, GLSL twin | — |
-| Stage 2 Field | `engine/boxel/terrain-field.js` | pure solidity from the curve: column `(wx, wz)` holds `fieldHeightBoxels` boxels; surface material; color; `fieldGlsl` | no stored boxels, no caches, no water |
+| Stage 2 Field | `engine/boxel/terrain-field.js` | pure solidity from the curve: column `(wx, wz)` holds `fieldHeightBoxels` boxels; surface material; color; `fieldGlsl`; sea rule `fieldSeaAt` below sea level | no stored boxels, no caches; the sea is analytic, not a box store |
 | Stage 3 Tile | `engine/boxel/boxel-tile.js` | frozen 64 x 64 fine-column tile record; pure derivations; `tileMixels` greedy render boxes | tiles are derived from the field and equal it at level 0 |
 | Stage 4 Streamer | `engine/boxel/boxel-streamer.js` | frozen streamer record, pure `stepStreamer` reducer, 8 x 8 tile window, 512 cache, prefetch, queries | window bookkeeping only; never changes the field |
 | World | `engine/boxel/boxel-world.js` | CPU mirror; lookup order edit, streamed tile, field; `setVoxel`, `setBlock`, `raycast`, `columnTop` | the renderer never reads it |
@@ -59,6 +59,8 @@ Concrete shape for this repository:
 | Legacy 10 cm path | `engine/core/*`, `engine/water/*`, `game/passive-sandbox.js` | hashed octree `Partition` with cross-chunk Mixels, columnar `SurfaceSolver`, `ColumnWaveSolver`, `WaterVolume`, `WaterView` | not loaded by `main.js`; 10 cm, height-column water only |
 
 The report's assumed structure — a stored occupancy world with a spatial index and a renderer that draws updated occupancy — exists only on the legacy 10 cm path, and that path is not shipped. The shipped world is analytic: a pure height field evaluated on demand on the CPU and in the GPU shader.
+
+The shipped terrain has a sea: sea level is 0 m, the shelf curve spans about -30 m to +30 m far from home, and every column below sea level is water from sea level down to the terrain (`fieldSeaAt`, `fieldSeaDepthMetres`). The sea is analytic and drawn by the renderer from the field; it is not part of `BoxelWater`, which holds dynamic water bodies on the 1 cm box grid (the demo pond `DEMO_POND` sits at boxel row 3701, elevation 7.01 m, over the -30 m floor).
 
 ### 2.2 Gaps in the original report
 
@@ -428,7 +430,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 | `BoxelWater` | `engine/boxel/boxel-water.js` (new) | OOP owner: box store, index, solid-contact cache, patches, momentum, pressure, residuals, `step(dt, input)`, `renderSnapshot(pose)` |
 | Pure geometry helpers | same module, exported | `boxUnits`, `boxesIntersect`, `cutBoxes`, `canMerge`, `waterAtInBoxes`; no state |
 | `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block (`boxelFragmentSource`), uniform upload, `waterHit` slab test |
-| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance and the static `DEMO_POND` body (W1); passes `renderSnapshot(pose)` to `render` |
+| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance and the static `DEMO_POND` body (W1, boxel row 3701 in the -30 m floor datum); passes `renderSnapshot(pose)` to `render` |
 | Tests | `web/test/boxel/boxel-water.test.js` (new) | Geometry, conservation, transport, solid contact, pressure, render snapshot |
 
 `BoxelWater` reads `world.field` and `world.edits` through `BoxelWorld` queries. It never calls the streamer and never reads renderer state. `BoxelRenderer` gains no knowledge of the world or the edits.

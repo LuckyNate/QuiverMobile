@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, WORLD_FLOOR_METRES, HOME_X, HOME_Z,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, ROCK, TERRAIN_SEED, materialColor
 } from '../../src/engine/boxel/boxel-spec.js';
@@ -66,6 +66,8 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
   const glsl = a.glsl();
   assert.match(glsl, /float terrainHeight\(vec2 p\)/);
   assert.match(glsl, /float curveTone\(vec2 p\)/);
+  assert.equal((glsl.match(/float curveLattice\(ivec2 p\) \{/g) || []).length, 1, 'curveLattice is defined once');
+  assert.equal((glsl.match(/float terrainHeight\(vec2 p\) \{/g) || []).length, 1, 'terrainHeight is defined once');
   assert.ok(glsl.includes(`${a.hash}u`), 'GLSL carries the 32-bit seed hash');
   for (const o of a.octaves) assert.ok(glsl.includes(String(o.frequency)), 'octave frequency in GLSL');
   for (const r of a.ridges) assert.ok(glsl.includes(String(r.frequency)), 'ridge frequency in GLSL');
@@ -76,8 +78,28 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
   assert.ok(Math.abs(a.tone(2.5, -1.5)) <= 1);
   assert.ok(Math.abs(b.tone(2.5, -1.5) - a.tone(2.5, -1.5)) < 1e-12);
   // Custom octaves and ridges work, and bad ones throw.
-  const custom = createSeededCurve({seed: 'x', octaves: [{frequency: 1, amplitude: 0}], ridges: [], base: 2});
+  // The seeded curve carries the large +/-30 m shelf and the -30 m floor datum;
+  // near home the shelf weight is 0, so the hills stay as they were.
+  assert.equal(a.floorMetres, WORLD_FLOOR_METRES);
+  assert.ok(a.shelf.length >= 2 && a.shelfMetres > 0, 'the seeded curve has a shelf');
+  assert.ok(Math.abs(a.heightMetres(HOME_X, HOME_Z) - 8.05) < 0.05, 'home elevation stays about 8 m');
+  let slam = Infinity, sham = -Infinity, sea = 0, land = 0;
+  for (let z = -2500; z <= 2500; z += 25) for (let x = -2500; x <= 2500; x += 25) {
+    const h = a.heightMetres(x, z);
+    slam = Math.min(slam, h); sham = Math.max(sham, h);
+    if (h < 0) sea++; else land++;
+  }
+  assert.ok(slam <= -26 && slam >= -31, `the sea floor reaches about -30 m (${slam.toFixed(1)})`);
+  assert.ok(sham >= 26 && sham <= 31, `land rises to about +30 m (${sham.toFixed(1)})`);
+  assert.ok(sea > 0.3 * (sea + land) && land > 0.3 * (sea + land), 'the world has both sea and land');
+  assert.ok(a.glsl().includes('float terrainShelf(vec2 p)'), 'the shelf has a GLSL twin');
+  assert.ok(a.glsl().includes('shelfW'), 'the GLSL shelf fades in from home');
+  assert.throws(() => createSeededCurve({shelf: [{wavelength: 0, angle: 0, weight: 1}]}), RangeError);
+  assert.throws(() => createSeededCurve({shelf: [], shelfFarMetres: 10, shelfNearMetres: 20}), RangeError);
+  // Custom octaves and ridges work, and bad ones throw. No shelf means no shift.
+  const custom = createSeededCurve({seed: 'x', octaves: [{frequency: 1, amplitude: 0}], ridges: [], shelf: [], base: 2});
   assert.equal(custom.heightMetres(0.3, 0.7), 2);
+  assert.equal(custom.shelf.length, 0);
   assert.throws(() => createSeededCurve({octaves: []}), TypeError);
   assert.throws(() => createSeededCurve({ridges: [{frequency: 0, amplitude: 1}]}), RangeError);
 });
@@ -145,7 +167,8 @@ test('BoxelTile gives exact boxel columns and colored greedy Mixels for one tile
     const surface = fieldSurfaceAt(field, wx, wz);
     assert.equal(surf[lx + 8 * lz], surface);
     assert.equal(tileColumnTop(tile, wx, wz), h - 1);
-    assert.equal(tileColumnTopMetres(tile, wx, wz), h * PLANCK_METRES);
+    assert.equal(tile.floorMetres, WORLD_FLOOR_METRES);
+    assert.equal(tileColumnTopMetres(tile, wx, wz), h * PLANCK_METRES + tile.floorMetres);
     assert.equal(tileColorAt(field, tile, wx, h - 1, wz), materialColor(surface), 'top boxel has the surface material color');
     assert.equal(tileColorAt(field, tile, wx, h, wz), 0, 'air has color 0');
     const band = surface === ROCK ? ROCK_DEPTH : SOIL_DEPTH;
@@ -199,11 +222,11 @@ test('Coarse tiles average boxels into 2^k cells with averaged color', () => {
   for (let lz = 0; lz < 8; lz++) for (let lx = 0; lx < 8; lx++) {
     const wx = tile.originX + lx * S, wz = tile.originZ + lz * S;
     const cx = (wx + S * 0.5) * PLANCK_METRES, cz = (wz + S * 0.5) * PLANCK_METRES;
-    const h = Math.floor(field.curve.heightMetres(cx, cz) / (S * PLANCK_METRES) + 0.5);
+    const h = Math.max(0, Math.floor((field.curve.heightMetres(cx, cz) - field.floorMetres) / (S * PLANCK_METRES) + 0.5));
     const surface = fieldSurfaceMaterial(field, cx, cz);
     assert.equal(surf[lx + 8 * lz], surface);
     assert.equal(tileColumnTop(tile, wx + 1, wz + 2), h * S - 1);
-    assert.equal(tileColumnTopMetres(tile, wx, wz), h * S * PLANCK_METRES);
+    assert.equal(tileColumnTopMetres(tile, wx, wz), h * S * PLANCK_METRES + field.floorMetres);
     assert.equal(tileColorAt(field, tile, wx, (h - 1) * S + 3, wz), materialColor(surface), 'top coarse cell color');
     assert.equal(tileColorAt(field, tile, wx, (h - 2) * S + 1, wz),
       surface === ROCK ? ROCK_COLOR : STONE_COLOR,
@@ -333,7 +356,7 @@ test('BoxelWorld uses streamed colored boxel tiles and falls back to the field o
   const topColor = fieldColorAt(world.field, wx, top, wz);
   assert.ok(streamerTileAt(world.streamer, wx, wz), 'column is inside a streamed tile');
   assert.equal(world.columnTop(wx, wz), top);
-  assert.equal(world.columnTopMetres(wx, wz), (top + 1) * PLANCK_METRES);
+  assert.equal(world.columnTopMetres(wx, wz), (top + 1) * PLANCK_METRES + world.floorMetres);
   assert.equal(world.colorAt(wx, top, wz), topColor);
   // An edit overrides the streamed tile.
   assert.equal(world.setVoxel(wx, top, wz, 0), true);
@@ -344,7 +367,7 @@ test('BoxelWorld uses streamed colored boxel tiles and falls back to the field o
   const farTop = fieldColumnTop(world.field, 5000, 5000);
   assert.equal(world.colorAt(5000, farTop, 5000), fieldColorAt(world.field, 5000, farTop, 5000));
   // A raycast through the streamed window resolves against the tile boxels.
-  const hit = world.raycast({x: (wx + 0.5) * PLANCK_METRES, y: 12, z: (wz + 0.5) * PLANCK_METRES}, {x: 0, y: -1, z: 0}, 8);
+  const hit = world.raycast({x: (wx + 0.5) * PLANCK_METRES, y: world.columnTopMetres(wx, wz) + 3, z: (wz + 0.5) * PLANCK_METRES}, {x: 0, y: -1, z: 0}, 8);
   assert.ok(hit);
   assert.equal(hit.wy, top - 1, 'dug pixel is skipped');
   assert.equal(hit.color, fieldColorAt(world.field, wx, top - 1, wz));
