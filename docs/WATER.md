@@ -1,0 +1,632 @@
+# Plancks — volumetric water simulation (proposal)
+
+**Status: design proposal. No water code exists yet.** Nothing in this document is implemented.
+
+This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
+
+The governing separation of the report stays:
+
+> Physics decides the direction, rate and magnitude of fluid motion.
+> Occupancy transport decides exactly which integer addresses become empty and which become occupied.
+> Local cutting and merging update the rectangular representation of that result.
+> The existing volumetric renderer consumes the updated occupancy.
+
+## 1. Recommendation
+
+Add water to the shipped boxel world as a **separate, sparse set of integer rectangular boxes** on the 1 cm Planck grid, rendered inside the existing fragment shader, and moved by a **conservative integer transport** driven by a **sparse pressure and momentum model**.
+
+The recommended solution is a synthesis. No published solver already meets Plancks' rules: volume-of-fluid solvers allow fractional cells, particle solvers carry auxiliary state, and level-set methods lose volume. Plancks requires binary occupancy and an exactly conserved integer count.
+
+Concrete shape for this repository:
+
+1. **Terrain does not change.** The stage 0–4 generator and streamer pipeline stays exactly as [BOXEL.md](BOXEL.md) defines it. The terrain height field and `BoxelEdits` stay the only source of solid matter. Water never writes to them.
+2. **Water is one OOP consumer subsystem.** A new `BoxelWater` class owns the water boxes, a coarse-cell index, the contact patches, the momentum and pressure data and the sub-Planck residuals. It is not a stage of the data pipeline. Pure geometry helpers can be module-level functions; the state lives in the class. This keeps rules R1 to R8 of [BOXEL.md](BOXEL.md) intact and keeps "data-oriented generator and streamer, OOP for the rest" true.
+3. **Rendering is one shader extension.** `BoxelRenderer` gets a small water block: a uniform list of up to `WATER_RENDER_BOXES` (64) boxes and a slab test in the ray marcher. No second renderer, no depth buffer, no textures, no copy of the world.
+4. **Solid contact is analytic, not a second occupancy.** Because the shipped solid world is a column height field plus sparse edits, water-solid contact areas come from column tops over a box footprint. They are far cheaper than a general 3D solid contact graph.
+5. **Physics is built in the order that proves the hard invariant first:** integer geometry and rendering (W1), gravity and free-surface integer transport with residual accumulation (W2), sparse pressure and momentum with moving-solid displacement (W3), cohesion and detached drops (W4), then measured affine interior reduction and device profiling (W5).
+6. **Every phase has tests that run on the CPU with no GPU and no app.** Custom terrain curves (`createTerrainField(planck, curve)`) make analytic test tanks, ramps and basins cheap.
+
+### 1.1 What is better than the original report
+
+| Area | Original report | This revision |
+| --- | --- | --- |
+| Landing zone | Assumes a stored volumetric occupancy world and a renderer that reads it | Uses the shipped height-field boxel world as is; adds one sparse water store and one shader block |
+| Solid boundary | A general solid contact graph beside water patches | Analytic from column tops and edits over a box footprint, cached and run-compressed |
+| Water material | Assumed to exist | Water boxes are implicitly water; `WATER_COLOR` is one spec constant |
+| Renderer | "The existing renderer consumes the updated occupancy" | Concrete contract: frozen render snapshot, uniform AABB list, nearest 64 boxes, ray test in front of the terrain hit |
+| Architecture | Abstract pseudocode with no class or module boundary | OOP `BoxelWater` consumer, pipeline untouched, one frozen snapshot record for the renderer |
+| Pressure for tall boxes | Warns that one pressure per mixel is wrong but leaves it open | One pressure unknown per box first; split pressure layers inside a box (geometry stays whole) when a box is taller than `WATER_PRESSURE_LAYER_BOXELS` |
+| Moving solids | Stone scene assumes a solid dynamics system | Step input `{solidMoves}` for tests and scenes; the player stays out of water in W1–W3 |
+| Cross-chunk | Assumes an existing index that lets mixels span chunks | Water's own coarse-cell index; streamer tiles and the 8 x 8 window never affect physics |
+
+## 2. Fit to the shipped boxel world
+
+### 2.1 What exists today
+
+| Subsystem | Module | What it does | What it does not do |
+| --- | --- | --- | --- |
+| Entry | `web/src/main.js` | starts `startBoxelSandbox(app)` | — |
+| Stage 0 Spec | `engine/boxel/boxel-spec.js` | all boxel numbers, material ids 0..8, colors, `PLANCK_METRES = 0.01` | no water constant |
+| Stage 1 Curve | `engine/boxel/terrain-curve.js` | frozen seeded curve record; height, tone, slope bounds, GLSL twin | — |
+| Stage 2 Field | `engine/boxel/terrain-field.js` | pure solidity from the curve: column `(wx, wz)` holds `fieldHeightBoxels` boxels; surface material; color; `fieldGlsl` | no stored boxels, no caches, no water |
+| Stage 3 Tile | `engine/boxel/boxel-tile.js` | frozen 64 x 64 fine-column tile record; pure derivations; `tileMixels` greedy render boxes | tiles are derived from the field and equal it at level 0 |
+| Stage 4 Streamer | `engine/boxel/boxel-streamer.js` | frozen streamer record, pure `stepStreamer` reducer, 8 x 8 tile window, 512 cache, prefetch, queries | window bookkeeping only; never changes the field |
+| World | `engine/boxel/boxel-world.js` | CPU mirror; lookup order edit, streamed tile, field; `setVoxel`, `setBlock`, `raycast`, `columnTop` | the renderer never reads it |
+| Edits | `engine/boxel/boxel-edits.js` | sparse per-column `Map(y -> color)`; greedy `Mixel` merge; 2048-box GPU pack | not a volume store; merges every edit from scratch per call |
+| Player | `engine/boxel/boxel-player.js` | walk and fly on `world.columnTopMetres` | no solid body, no water interaction |
+| Renderer | `game/boxel-renderer.js` | one full-screen WebGL2 ray march of `fieldGlsl(field)` | reads no tiles, edits, Mixels or world; no textures; no depth buffer; no occupancy uniforms |
+| Sandbox | `game/boxel-sandbox.js` | frame loop: player, streamer, renderer, HUD | no water step |
+| Legacy 10 cm path | `engine/core/*`, `engine/water/*`, `game/passive-sandbox.js` | hashed octree `Partition` with cross-chunk Mixels, columnar `SurfaceSolver`, `ColumnWaveSolver`, `WaterVolume`, `WaterView` | not loaded by `main.js`; 10 cm, height-column water only |
+
+The report's assumed structure — a stored occupancy world with a spatial index and a renderer that draws updated occupancy — exists only on the legacy 10 cm path, and that path is not shipped. The shipped world is analytic: a pure height field evaluated on demand on the CPU and in the GPU shader.
+
+### 2.2 Gaps in the original report
+
+| # | Report assumption | What the code actually has | Decision in this revision |
+| --- | --- | --- | --- |
+| G1 | The shipped world has an authoritative volumetric occupancy structure | Shipped entry is the analytic height field; no 3D array, no chunk voxel index; `Mixel` is a derived render box | Terrain stays analytic and read-only; water is a new sparse box set (D2, D3) |
+| G2 | "The existing volumetric renderer consumes the updated occupancy" | `BoxelRenderer` builds its shader from `fieldGlsl(field)` and reads no tiles, edits, Mixels or world | Add one water ray test inside the same fragment shader from a frozen snapshot (D6) |
+| G3 | Chunk ownership of water mixels must be verified | Shipped path has no chunk ledger; streamer tiles are a 0.64 m visual window and stay equal to the field | Water has its own coarse-cell index; boxes span cells; the streamer window never affects physics (D4) |
+| G4 | Water material fits the existing material storage | Solid boxels carry only an sRGB color; material ids are terrain ids 0..8 | Water boxes are implicitly water; add `WATER_COLOR` to the spec (D3) |
+| G5 | A mixel store can hold water geometry | `BoxelEdits` is a per-boxel per-column `Map`; `mixels()` re-merges everything and caps at 2048 boxes; a 100 x 100 x 100 box would be 1,000,000 entries | New dynamic sparse box store with local cut and merge; `BoxelEdits` unchanged (D3) |
+| G6 | A moving stone can displace water | No moving solids in the shipped path; `BoxelPlayer` collides with column tops only; no dig or place UI | Step input `{solidMoves}` for tests and scenes; player-water interaction stays out of scope (D8) |
+| G7 | Architecture is open ("abstract pseudocode") | `BOXEL.md` fixes frozen records and pure functions for stages 0–4, OOP consumers, rules R1–R8 | Water is an OOP consumer, not a stage; one frozen render snapshot record (D5, D10) |
+| G8 | Performance unmeasured; device unknown | Software-WebGL VM settles at quality 0.5 and about 5–6 fps; 64 tiles; about 210.6 million boxels counted; on-device APK unverified | Measure W1 and W2 geometry cost before any pressure tuning; 5–10 ms is a target, not a result |
+
+### 2.3 Decisions
+
+| Id | Decision |
+| --- | --- |
+| D1 | Base is the shipped 1 cm boxel path only. The legacy 10 cm path and `engine/water/*` stay untouched and unloaded. |
+| D2 | Terrain is read-only for water. Solids are the field height plus `BoxelEdits`. A water Planck may only exist where `world.colorAt(wx, wy, wz) === 0` is air. |
+| D3 | Water is a sparse set of disjoint integer boxes in fine Planck coordinates with half-open ranges. All boxes are water. `WATER_COLOR = 0x2a8fb0` goes in `boxel-spec.js` (same value as the legacy water material in `engine/core/material.js`). |
+| D4 | The water store has its own coarse-cell index, `WATER_CELL_BOXELS = 100` (1 m). Boxes may span cells and are never split at a cell, tile or window edge. |
+| D5 | `BoxelWater` in `engine/boxel/boxel-water.js` is the OOP owner of all mutable water state. It reads the world and the spec. It never writes to the field, tiles, streamer or edits. It exposes one frozen render snapshot record. |
+| D6 | `BoxelRenderer` gets a water block in its existing fragment shader: up to `WATER_RENDER_BOXES = 64` boxes in uniforms, nearest first, slab test before the terrain hit. No second renderer, no depth buffer, no textures. |
+| D7 | Water-solid contact comes from column tops over a box footprint (field plus edits), run-compressed and cached per box. The cache drops when the box geometry changes or `BoxelEdits.revision` moves. |
+| D8 | Moving solids enter only as `solidMoves` in the water step input, used by tests and scripted scenes. The player is not a water solid in W1–W3. |
+| D9 | Physics order: W1 store and render, W2 gravity and free-surface integer transport, W3 sparse pressure and momentum with solid moves, W4 cohesion and detached drops, W5 affine interior reduction and profiling. |
+| D10 | Stages 0–4 and rules R1–R8 do not change. The only stage-0 change is the water constants needed by the consumers and the shader. |
+
+## 3. Research and why it fits
+
+### 3.1 Goldade, Aanjaneya and Batty (2020): affine fluid regions
+
+The interior of a coarsened liquid region is described by an analytically divergence-free affine velocity field. A 3D affine region needs eleven velocity degrees of freedom, whatever the number of underlying cells. The formulation couples those reduced velocities to the surrounding pressure solution.
+
+This is the strongest match for large water boxes. A box can move, rotate, shear and strain internally without changing any occupied address. Plancks stores the box extent separately from its motion parameters. More complex motion triggers local refinement, not an occupancy edit. The paper's Houdini implementation does not show direct coupling of arbitrary rectangular regions in real time; adopt the mathematics, not the application.
+
+- Paper: https://uwspace.uwaterloo.ca/items/ce37c9ad-5b74-4a98-be01-b200381c0f21
+- Full paper: https://cs.uwaterloo.ca/~c2batty/papers/Goldade2020/reduced_fluids.pdf
+- Reference source (MIT): https://github.com/rgoldade/ReducedFluids
+
+### 3.2 Ando and Batty (2020): adaptive octree liquid pressure
+
+An adaptive pressure discretization handles unequal-sized neighbors and finer resolution near the moving interface. Pressure work can follow a sparse, face-connected hierarchy and need not scale with the smallest unit everywhere.
+
+Plancks adopts sparse stencils and coarse-to-fine coupling. A water box is any rectangular prism, not an octree cube, so the paper's coefficients are not assumed valid. A face-area over distance stencil is the first experiment; a variational or interpolated stencil is the upgrade for high aspect ratios and off-center faces. The paper's examples are offline and its surface tracking is not needed here.
+
+- Paper: https://uwspace.uwaterloo.ca/items/30e1ddf8-fb83-450b-a5ce-6a1339e72133
+- Full paper: https://cs.uwaterloo.ca/~c2batty/papers/Ando2020/Ando2020.pdf
+- Framework: https://ryichando.graphics/shiokaze/ and https://github.com/ryichando/shiokaze
+
+### 3.3 Chentanez and Müller (2012): mass-conserving Eulerian liquid
+
+Conservative free-surface liquid advection without Lagrangian particles, including moving solid boundaries, with interactive examples. The conserved scalar can deviate from physical volume and needs a correction step. Plancks goes further: never store a partial Planck of liquid, and conserve the integer count at every committed step. Borrow the conservative transport idea, not the density field.
+
+- Paper: https://matthias-research.github.io/pages/publications/masscon_sca.pdf
+- Record: https://diglib.cgv.tugraz.at/items/d0199e87-1f0d-4230-8a0c-657d2fb9914e
+
+### 3.4 Weymouth and Yue (2010); Popinet (2009)
+
+Weymouth and Yue identify directional-splitting errors in conservative Cartesian volume-of-fluid transport. Independent axis operations can look correct locally and still break global conservation when combined. Integer equality alone is not enough if momentum and continuity are wrong. Popinet combines adaptive discretization, conservative phase transport and pressure-balanced surface tension; Basilisk is a readable reference for momentum and capillary terms. Use the principles; do not adopt fractional cells or interface reconstruction.
+
+- Conservative VOF: https://www.sciencedirect.com/science/article/pii/S0021999109006974
+- Adaptive surface tension: https://doi.org/10.1016/j.jcp.2009.04.042
+- Basilisk: https://www.basilisk.fr/src/vof.h , https://basilisk.dalembert.upmc.fr/src/momentum.h , https://www.basilisk.fr/src/tension.h
+
+### 3.5 Bridson and Müller-Fischer (2007): practical pressure solver
+
+The standard course notes on incompressibility, pressure projection, boundary conditions, advection and stability. The public-domain preconditioned conjugate-gradient code is a good numerical reference for the first sparse pressure solver.
+
+- Notes and solver: https://www.cs.ubc.ca/~rbridson/fluidsimulation/
+
+### 3.6 Method selection
+
+| Method | Volume behavior | Suitability |
+| --- | --- | --- |
+| Dense voxel or MAC simulation | Expensive per fine cell | Reference only; poor scaling at 1 cm |
+| Heightfield or shallow water | Cannot show arbitrary submerged geometry, overhangs or detached drops | Reject as the authoritative solver. The legacy 10 cm columnar water is this kind |
+| SPH, PIC/FLIP, MPM | Particle or hybrid state; a different representation | Do not adopt as authoritative geometry |
+| Binary cellular automaton | Easy exact volume accounting; weak momentum and wave behavior | Useful first baseline for integer transport (W2) |
+| Adaptive finite volume and pressure projection | Supports conservative flux and variable-sized regions | Best initial mathematical foundation (W3) |
+| Affine / reduced interior flow | Very compact incompressible interior motion | Best advanced interior optimization (W5) |
+
+The solution is the last two combined with Plancks' integer occupancy transport, after the W1–W2 baseline is measured.
+
+## 4. Authoritative representation and invariants
+
+### 4.1 The three sets
+
+| Set | Owner | Representation | May water change it? |
+| --- | --- | --- | --- |
+| Terrain solid | `terrain-field.js` (pure) | Column top `top(wx, wz) = fieldColumnTop(field, wx, wz)`; a boxel is solid when `wy <= top` | No |
+| Edited solid or hole | `BoxelEdits` (`boxel-world.js`) | Per-column `Map(y -> color)`; color 0 is a dug hole; other colors are placed solid boxels | No |
+| Water | `BoxelWater` (new) | Sparse set of disjoint integer boxes in fine Planck coordinates | Yes, this is the water store |
+
+A solid query for water is `world.colorAt(wx, wy, wz) !== 0` (edit wins, then field at streamer level 0; the streamed tiles equal the field there). A committed water Planck is always in air: it never overlaps terrain, an edit or another water box.
+
+A **water box** is `{id, x, y, z, w, h, l}` and covers the half-open range `[x, x+w) x [y, y+h) x [z, z+l)` in fine 1 cm Plancks. `w`, `h`, `l` are positive integers. All water boxes carry the material water. There is no per-box color field; `WATER_COLOR` is drawn by the renderer.
+
+The coarse index is `WATER_CELL_BOXELS = 100` (a 1 m cube). It maps a coarse cell key to the ids of boxes that intersect the cell. A box may span many cells and is never split. Water boxes are not tied to streamer tiles (64 x 64 cm) or the 8 x 8 window.
+
+### 4.2 Units
+
+`h = PLANCK_METRES = 0.01` m. With water density `rho = 1000` kg/m^3:
+
+```
+N = w * h_extent * l            occupied Plancks in a box
+V = N * h^3                     cubic metres
+m = rho * V                     kilograms
+```
+
+One 1 cm Planck holds 1 mL and about 1 g of water. A 100 x 100 x 100 Planck box holds 1,000 L, about 1,000 kg. Volume counts are kept exact in safe integers (`<= Number.MAX_SAFE_INTEGER`); a check rejects any box or total that would pass that limit.
+
+### 4.3 Invariants
+
+| Id | Invariant | Enforced by |
+| --- | --- | --- |
+| I1 | Each Planck is empty, solid terrain or edited solid, or water. No overlaps. | `addBox` and commit validation against `world.colorAt` and the water index |
+| I2 | Water boxes are pairwise disjoint in committed state. | Commit validation on the proposal snapshot; tests over random operations |
+| I3 | In a closed system with no authorized source or sink, the total water Planck count is exactly constant. | Integer proposals; per-component removal and insertion balance; tests |
+| I4 | A converging water-water or water-solid contact is a collision. No penetration then correction. | Swept span validation before commit; solid moves reject impossible displacement |
+| I5 | Chunk, cell, tile and window boundaries have no physical meaning. | Water index and tests across cell and streamer-window edges |
+| I6 | Geometry changes only by local box add, cut, split and merge. | `BoxelWater` geometry operations; tests |
+| I7 | Advection inside occupied water changes no address. | Patches carry internal flux; only boundary transfers cut or add boxes |
+| I8 | No stored fraction. Pressure, velocity, momentum and pending residuals are float metadata, never occupancy. | Types: box extents are integers; residuals are separate float state |
+| I9 | Momentum changes only by gravity, pressure work, viscous exchange, wall reaction and explicit dissipation; numerical loss is reported. | Momentum ledger checked in tests |
+| I10 | Water is deterministically ordered: boxes by id, patches by canonical id. | Stable sort keys and snapshot proposals |
+
+## 5. Geometry, store and sparse contact graph
+
+### 5.1 Water box store
+
+`BoxelWater` keeps the boxes in a `Map(id -> box)` plus the coarse-cell index and a monotonic `id`. Operations:
+
+| Operation | Behavior |
+| --- | --- |
+| `addBox(box)` | Validate positive integer extents and non-overlap with solids and water; insert, index into the cells it intersects, bump `revision`. Returns the new id or a rejection reason; never applies partially |
+| `cutBox(id, prism)` | Subtract an axis-aligned prism from one box. The remainder is up to six disjoint boxes made by sequential orthogonal cuts (X, then Y, then Z). Exact; no enumeration of the box interior |
+| `mergeNeighbors(id)` | Merge two boxes when their union is itself a box and the result is still water and valid. Local only |
+| `waterAt(wx, wy, wz)` | Coarse cell lookup, then containment test on the listed ids |
+| `units` | Exact total Planck count, kept incrementally and asserted against the sum of boxes in tests |
+| `connected()` | Components over water-water patches, for transport balance |
+
+Subtracting a prism from a box by three sequential cuts:
+
+```
+cut X: [x, px) and [px + pw, x + w)           (when they overlap)
+cut Y: same on each remainder
+cut Z: same on each remainder
+```
+
+This gives at most 6 disjoint rectangular remainders with no interior work. There is no global maximal-repacking each step. Merge only when the union is a rectangle. A merge that loses a momentum description must first transfer the old momentum to the merged box; merging never silently drops opposing momentum (W3).
+
+### 5.2 Shared boundary patches
+
+A water box touches another box or the solid world along an axis when the faces meet and the ranges on the other two axes share a positive-length range. The shared patch uses those tangential intervals:
+
+```
+X patch between A and B:  xA + wA = xB  (or the reverse)
+tangential lengths:       Ly, Lz
+physical area:            A = Ly * Lz * h^2
+```
+
+A patch has one canonical owner, two endpoints, an axis, an area and one shared flux. The reverse direction is never stored as a separate transfer. Patch ids are built from the sorted endpoints so the order is stable:
+
+```
+axis|loPlane|lo1|lo2|hiPlane|hi1|hi2
+```
+
+Three kinds of patch:
+
+| Kind | Carries | Occupancy change |
+| --- | --- | --- |
+| Water-water | Pressure, momentum, viscous exchange | None inside the water; internal flux only |
+| Water-solid | Collision, impulse, solid boundary condition | None; flux is zero normal to a fixed solid |
+| Water-air | Free surface; gauge pressure 0 (plus optional capillary pressure) | Removal or insertion at this patch |
+
+One large boundary may touch many smaller boxes. Each contact is its own patch, so a large face against three small boxes is three canonical patches. Patches are created, updated or dropped only for boxes whose geometry changed or became newly adjacent; never by scanning all Plancks.
+
+### 5.3 Solid contact from the height field
+
+The shipped terrain is a column height field. For a water box `B` and a footprint column `(wx, wz)`:
+
+```
+top(wx, wz) = world.columnTop(wx, wz)      // edit or terrain top, integer boxel index
+```
+
+- **Bottom patch:** columns in the footprint where `top + 1 === B.y` are solid contact of area `1 * 1 * h^2` each. Columns where `top + 1 < B.y` have air below the box (free surface underneath).
+- **Side patch:** for the X face at `B.x - 1`, each column `(B.x - 1, wz)` with `top >= B.y` adds a solid contact over heights `[B.y, min(B.y + B.h - 1, top)]`. Runs of equal height are compressed into one patch. The +X face is symmetric, and Z faces use rows.
+- **Top patch:** free surface against air, never solid (the water box lies above the terrain top by I1).
+
+There are no water Plancks inside solids, so a box never cuts through terrain. A hollow under an overhang or an edited hole is open space; water there is legal and touches solid only where the column tops reach it.
+
+The solid contact for a box is cached. It is recomputed only when the box geometry changes or `BoxelEdits.revision` moves (an edit added or removed a solid boxel). A 1 m x 1 m footprint costs at most 10,000 column-top reads on a rebuild, and only for boxes that changed.
+
+### 5.4 Dirty lists
+
+Keep separate dirty lists for geometry and for physics. Only geometry changes need renderer updates and box recutting. Physics-only changes (velocity, pressure, residual) never touch the boxes.
+
+## 6. Physics: pressure and momentum
+
+### 6.1 Initial sparse pressure model
+
+Every active water box carries mass, linear momentum and per-patch normal velocity. The water boxes form a sparse graph through their shared patches. Every oriented patch has area `A` and normal velocity `u`. The swept volume over a step `dt` is:
+
+```
+Q = A * u * dt
+```
+
+The pressure projection corrects tentative patch velocities so a full liquid region does not gain or lose volume by divergence. For a first-order orthogonal connection between water boxes `i` and `j`:
+
+```
+u_ij = u*_ij + dt * (p_i - p_j) / (rho * d_ij)
+```
+
+`d_ij` is the normal distance between pressure samples: the sum of the two half-extents along the axis for a water-water patch; the distance to the free surface for a box at the surface; zero flux for a solid patch (prescribed velocity). The pressure solves the discrete volume balance:
+
+```
+sum over patches of (A_ij * u_ij) + prescribed_solid_flux = 0
+```
+
+The system is sparse: a matrix-free operator, cached adjacency, warm-started preconditioned conjugate gradients, and a pinned pressure or mean-zero gauge for a fully closed component.
+
+At the air interface the gauge pressure starts at zero, plus optional capillary pressure. Gravity must be balanced by pressure at hydrostatic equilibrium. A single pressure per tall box is wrong: the hydrostatic gradient over 1 m is 10 kPa. Fix in this revision: a box keeps its geometry whole, but its pressure unknown is split into horizontal layers of `WATER_PRESSURE_LAYER_BOXELS` (proposed 20 cm, 20 Plancks) when the box is taller than one layer. Pressure is sampled at each layer and interpolated on the patches. The first working version uses one layer per box and only claims pools that are shallow or split into several boxes; layered pressure is switched on before the W3 wave acceptance tests.
+
+The two-point stencil assumes suitable orthogonal geometry. Rectangular boxes can have tangentially offset centers and extreme aspect ratios. Benchmark the area over distance stencil first; replace it with a compatible face interpolation or a variational pressure operator if surface errors appear. The operator stays symmetric and positive semidefinite for CG, with nullspace handling.
+
+### 6.2 Collisions are not enough for water
+
+The engine's axial adjacency collision rule remains the geometric constraint. A liquid must answer a converging velocity by spreading pressure and momentum through its connected volume; independent elastic bounces of large water boxes would look like rigid blocks. Use normal contact constraints and pressure balance together. Internal contacts apply equal and opposite impulse. A moving solid gets the reaction. Mass flux carries the donor's momentum. Pressure does work and moves momentum; viscosity dissipates kinetic energy. Do not force kinetic energy to stay constant under viscous or inelastic processes.
+
+Viscosity is a conservative pairwise momentum exchange across water-water patches, limited by the step and relative velocity. Equal and opposite exchanges add no net momentum.
+
+### 6.3 Affordable interior dynamics: affine regions
+
+Advanced interior representation (W5):
+
+```
+u(r) = U + B * (r - c)
+```
+
+`c` is the center of mass, `U` a three-component translation velocity and `B` a 3 x 3 velocity gradient. Incompressibility needs `trace(B) = 0`; the matrix has eight independent entries, plus `U`, so eleven in total. The antisymmetric part of `B` is rotation, the symmetric trace-free part is stretch and shear. Occupancy stays the same until an occupancy boundary changes.
+
+For a rectangular patch, the integral of a linear normal velocity is its area times the value at the patch centroid. If the velocity changes sign inside a patch, subdivide the patch or integrate the positive and negative parts separately.
+
+Mass and inertia come analytically from box extents. For cell-center samples on an axis of length `n`, the mean squared offset is `(n^2 - 1) / 12 * h^2`. This avoids summing individual Plancks. Generalized impulses come from patch pressures and forces; solve the coupled constraints with a generalized mass operator, never by assigning each box an independent affine field. Refine the physics representation locally when contact residuals, flow gradient or surface motion need more detail; refinement is extra physics metadata on the same boxes, not a second occupancy world.
+
+Start with linear momentum and patch velocities. Add affine fields only after baseline water behavior is measured.
+
+## 7. Exact integer occupancy transport
+
+The pressure step produces continuous requested volumes. The occupancy step turns a physically feasible part into integer volumes. Rounding each patch on its own can disagree, drift or be locally infeasible.
+
+### 7.1 Proposal and commit
+
+Each step:
+
+1. From the snapshot of current boxes, build candidate fluxes and swept regions from the projected patch velocities and moving solid boundaries.
+2. Convert requested volume to Planck units: `Q_units = A * u * dt / h^3`. Add to the float residual of the patch. Sub-Planck motion stays in the residual until it reaches one Planck.
+3. Take the signed integer part `q = trunc(residual)` and keep `residual - q`. Clamp `q` to the feasible capacity: donor box extent at this patch, receiver air space, no overlap with solids or other pending insertions.
+4. Proposals include inward removals at wetted faces (cut a layer from the donor box) and outward insertions at free faces (add a layer box).
+5. Build connected components over water boxes linked by water-water patches and candidate internal paths. Inside one component, total removals must equal total insertions. Fix any mismatch with local augmenting paths along the component's water graph, or cancel the unmatched part back into residuals. Never solve a deficit by moving water to an unrelated boundary.
+6. Validate the whole proposal set against one snapshot before any change: donor capacity, non-overlap, air-only receivers, solid moves, component balance. Commit all paired removals and insertions atomically. Commit cannot fail after validation.
+7. Apply cuts, insertions and local merges. Any infeasible residual stays uncommitted for a later, smaller or corrected step.
+8. Move momentum with the committed units. Reconcile projected against realized flux. Large quantization gaps trigger a smaller step, not unchecked pressure drift.
+
+A phase can pass water through a fully occupied chain without changing internal occupancy: water-water flux carries the momentum, and only the upstream and downstream boundary boxes are cut or added. Flow balance still follows that connected path and its capacity.
+
+### 7.2 A stone entering water
+
+Suppose a moving solid's next valid position needs 500 Planck addresses now occupied by water. The proposed position is not committed and is not an overlap.
+
+1. The solid move and the pressure solution decide the reaction and the routes for the displaced water.
+2. The transaction must vacate those 500 water addresses and put the same 500 into free addresses. The free addresses may include space the solid just left. The pressure and momentum solution, local capacity and transport constraints choose the distribution.
+3. If there is no place for the water — for example a fully filled sealed container — the solid move is rejected. Apply the reaction impulse and retry a feasible, smaller motion. No water disappears and the solid does not penetrate.
+4. A splash is a set of actual detached water boxes created by the response. It is not a visual effect.
+
+In this repository, the step input is `{solidMoves: [{from, to}]}`. A solid move is a box transaction that is checked by the same validation. In W3 the tests use scripted stones. The app has no moving solid in the water until a later decision (D8).
+
+### 7.3 Avoiding holes and tunneling
+
+At 3 m/s a body covers 10 cm in one 30 FPS frame, 10 Plancks. A one-Planck move per frame is not enough. Use swept spans and adaptive substeps, and never let a transfer skip through a solid boundary. The simple explicit one-Planck boundary prototype needs `dt <= h / |u| = 3.3 ms` at 3 m/s before a safety factor, at least ten substeps per 33 ms frame. Swept conservative transport reduces this load but does not remove every stability or accuracy limit. The first version (W2) caps `dt` and substeps instead of assuming it is safe.
+
+## 8. Cohesion, droplets and surface tension
+
+### 8.1 Compactness for detached drops
+
+A detached drop of fixed volume seeks a compact shape. Corners of a nearly cubical group are candidates to vacate; nearby lower-radius addresses receive the same volume. For a small detached drop, the centered squared-distance sum is:
+
+```
+C = sum(|r_k - c|^2) = T - |S|^2 / N
+S = sum(r_k),  T = sum(|r_k|^2)
+```
+
+For a rectangular box on cell-center coordinates, `S` and `T` are analytic; no per-Planck enumeration is needed. An equal-volume removal and insertion candidate changes `S` and `T` analytically, so the exact change in `C` is cheap to score. This contracts the drop in all directions and avoids favoring long prisms. Never apply it to a whole lake: that would create unphysical forces and collapse real flows. Apply it only to small detached connected drops or local patches.
+
+### 8.2 Local surface energy for connected liquid
+
+Physical surface tension reduces interfacial area. A cheap local occupancy energy counts water-air transitions along axial, face-diagonal and body-diagonal directions. A 13-direction undirected stencil is less axis-biased than exposed axial faces alone. These extra directions estimate shape only; collisions stay axial. Score the change in this local energy when exchanging equal volumes of occupied and empty patches. Near a flat surface the term should be small; sharp protrusions pay more. Gravity, wetting and momentum still compete with surface tension: never let a minimizer erase a splash before its momentum has gone.
+
+Later, local curvature from the occupancy neighborhood gives capillary pressure at the free surface:
+
+```
+surface_pressure = atmospheric_pressure + sigma * curvature
+```
+
+A sphere of radius `R` has an ideal jump of `2 * sigma / R`, with the correct sign convention and a balanced pressure solve to avoid spurious currents.
+
+At 1 cm resolution, water's capillary length (about 2.7 mm) is below one Planck. The smallest detached drop holds 1 mL; fine mist, tiny beads and sub-centimeter capillary waves cannot exist as separate volumes. A stronger tunable cohesion coefficient can give rounder centimeter-scale drops, but it is an explicit stylized approximation.
+
+- Physical scale: https://web.mit.edu/nnf/education/wettability/gravity.html
+
+## 9. Rendering water
+
+### 9.1 Render contract
+
+`BoxelWater.renderSnapshot(pose, {range = VIEW_METRES, limit = WATER_RENDER_BOXES} = {})` returns a frozen record:
+
+```
+{
+  revision,                          water revision this snapshot describes
+  count,                             boxes in the list, <= limit
+  boxes: [{x, y, z, w, h, l}, ...]   fine Planck coordinates, nearest first
+}
+```
+
+Boxes are culled to `range` around the camera (distance from the camera to the closest point of the box), sorted by that distance, then by box id, and cut at `limit`. Boxes behind the camera are kept if their closest point is within range; the shader rejects them per ray. The snapshot is the only water data the renderer reads.
+
+### 9.2 Shader water block
+
+`BoxelRenderer` gets three new uniforms and a static block compiled from the spec:
+
+```glsl
+const int WATER_BOXES = 64;
+const int WATER_COLOR = 0x2a8fb0;
+uniform int uWaterCount;
+uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres
+uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres
+```
+
+Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. The face normal gives a simple sun and sky shade from `WATER_COLOR`, with the same distance haze as terrain. A camera inside a box gets no hit for that box (entry behind the near plane). The terrain code, LOD, clear and blur logic do not change.
+
+`render(pose, water = null)` stays backward compatible: with no snapshot the shader behaves exactly as before.
+
+Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uniforms (under 15 vec4). WebGL2 guarantees at least 224 fragment uniform vectors, so this fits. A texture-backed list is the upgrade if the cap becomes a limit.
+
+### 9.3 Why this render path
+
+- The shipped renderer is one fragment shader with no depth buffer, no textures and no CPU geometry upload. A water ray test in the same shader needs no new pipeline, keeps the existing depth and haze behavior, and cannot desynchronize from the terrain view.
+- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: inside `CLEAR_METRES` each box is still 1 cm accurate, and beyond `BLUR_METRES` it fades like terrain.
+- The cost is per pixel: the slab loop is skipped when `uWaterCount == 0`, and the CPU culls far and off-screen boxes before upload. Software WebGL is the worst case; measure W1 before raising the cap.
+
+### 9.4 Render limits and later options
+
+- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box.
+- The shader draws water opaque. Transparency through water to terrain is not drawn in W1; an alpha blend of the terrain result behind a water hit is a later visual step.
+- No underwater camera tint in W1.
+- A real GPU and the Android device are unverified; performance of the slab loop is unmeasured.
+
+## 10. Where water lives in the architecture
+
+### 10.1 Modules and classes
+
+| Item | Module | Role |
+| --- | --- | --- |
+| Water constants | `engine/boxel/boxel-spec.js` (stage 0) | `WATER_COLOR`, `WATER_CELL_BOXELS`, `WATER_RENDER_BOXES`, `WATER_DENSITY`, pressure layer size, proposed step limits |
+| `BoxelWater` | `engine/boxel/boxel-water.js` (new) | OOP owner: box store, index, solid-contact cache, patches, momentum, pressure, residuals, `step(dt, input)`, `renderSnapshot(pose)` |
+| Pure geometry helpers | same module, exported | `boxUnits`, `boxesIntersect`, `cutBoxes`, `canMerge`, `waterAtInBoxes`; no state |
+| `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block, uniform upload, slab test |
+| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance; calls `water.step(dt)` in `advance`; passes `renderSnapshot` to `render` |
+| Tests | `web/test/boxel/boxel-water.test.js` (new) | Geometry, conservation, transport, solid contact, pressure, render snapshot |
+
+`BoxelWater` reads `world.field` and `world.edits` through `BoxelWorld` queries. It never calls the streamer and never reads renderer state. `BoxelRenderer` gains no knowledge of the world or the edits.
+
+### 10.2 Class outline
+
+```
+class BoxelWater {
+  constructor({world, spec})       world for solid queries; spec numbers
+  boxes                            Map(id -> {id, x, y, z, w, h, l})
+  cells                            Map(cellKey -> Set/array of ids)
+  patches                          Map(canonicalId -> {a, b, axis, area, kind, ...})
+  physics                          per-box mass, velocity, pressure layers; per-patch residual and flux
+  units                            exact water Planck count
+  revision                         bumped on every geometry change (snapshot key)
+  waterAt(wx, wy, wz)              point query
+  addBox(box)                      validated insert
+  cutBox(id, prism)                local subtract, returns remainder ids
+  mergeNeighbors(id)               local merge when the union is a box
+  step(dt, input = {solidMoves: []})   one simulation step; returns events
+  renderSnapshot(pose, options)    frozen nearest-first render list
+}
+```
+
+### 10.3 Frame sequence
+
+```
+BoxelSandbox.frame(now)
+  dt = clamp((now - last) / 1000, 0, 0.05)
+  advance(dt)
+    BoxelPlayer.advance(dt, input)
+    {streamer, events} = stepStreamer(streamer, x, z)
+    BoxelWater.step(dt)                        fixed-step accumulator inside; no-op when no water
+  BoxelRenderer.render(pose, water.renderSnapshot(pose))
+  updateHud(now)
+```
+
+Water physics never reads the camera. The render snapshot is the only place the camera enters the water subsystem.
+
+### 10.4 Pipeline rules
+
+Water is not stage 5. Stages 0–4 stay the generator and streamer pipeline of [BOXEL.md](BOXEL.md). Water is a consumer like `BoxelWorld` and `BoxelPlayer`:
+
+- R1–R7 unchanged.
+- R8 (consumers own behavior): `BoxelWater` owns mutable state, hardware-free, with plain data and pure helpers inside.
+- The water step is deterministic: stable ids, stable patch order, snapshot proposals.
+- No water state is stored in the field, tile, streamer or `BoxelEdits`.
+
+## 11. Chunks, streamer window and LOD
+
+- Streamer tiles (0.64 m) and the 8 x 8 window are a visual window in the CPU mirror. Water physics does not use them. Solid queries at streamer level 0 equal the field; a future `level > 0` streamer must not feed water queries.
+- Water boxes span coarse cells freely (D4). A box that crosses a cell boundary stays one box and one water body.
+- No frustum, LOD or camera visibility rule may sleep water physics. Sleeping is based only on physics: a region sleeps when its velocities, pressure residual and residuals are below thresholds and no neighbor or solid move touches it. Wake it on a solid move, a pressure or velocity change at a neighbor, or a boundary change.
+- Rendering may cull water boxes per camera (snapshot range and limit). Culling never changes the water state.
+- Equivalent scenes placed on different sides of a cell or tile boundary must behave identically; this is a W1/W3 test.
+
+## 12. Simulation sequence
+
+`BoxelWater.step(dt, input)` in logical order. Pressure, gravity and capillary terms must be coupled consistently in the final solver; this is a decomposition, not a promise that each stage is one pass.
+
+```
+step(dt, input):
+  refreshSolidCacheIfEditsMoved()
+  wakeAffectedRegions()
+
+  applyGravityAndExternalImpulses(dt)
+  advectAndDiffuseMomentum(dt)
+  buildTentativePatchVelocities()
+  imposeSolidBoundaryConditions()
+  applySolidMoves(input.solidMoves, dt)     // checked with the water transaction
+
+  solveSparsePressureProjection(dt)         // W3; skip in W2
+  applyCapillaryPressureIfEnabled()         // W4
+
+  proposals = proposeIntegerTransfers(dt)   // W2; snapshot of boxes
+  proposals = balanceComponents(proposals)
+  changes = validateProposals(proposals)    // snapshot: capacity, overlap, solids, solid moves
+  commitChanges(changes)                    // cut, insert, local merge; move momentum
+  reconcileFlux(changes)
+
+  updateDirtyPatchesAndPhysics()
+  dropDeadPatches()
+  sleepEquilibratedRegions()
+  return events
+```
+
+W2 runs the same sequence with no pressure solve and a gravity and free-surface rule in place of projected patch velocities. In W2 the transport proposals come from simple head differences: a water box next to air or lower water at a side or the bottom proposes a one-layer transfer; a top free surface with air above does not rise. That baseline is deliberately not a wave model; its job is to prove the integer transaction, conservation and the box store. Measure geometry cost before adding pressure.
+
+## 13. Expected performance
+
+At 1 cm:
+
+| Water region | Occupied Plancks | Boxes if uniform |
+| --- | --- | --- |
+| 1 m cube | 1,000,000 | 1 |
+| 4 m cube | 64,000,000 | 1 |
+| 10 m cube | 1,000,000,000 | 1 |
+| 10 m x 10 m surface, 1 Planck deep | 1,000,000 | 1 if rectangular |
+
+A moving interface is more fragmented than a flat one. These are compression examples, not a promise of one pressure unknown or one operation for a big body.
+
+With `M` active boxes, `F` shared patches, `K` pressure iterations and `R` local recut operations, the work model is `O(K * (M + F))` for the sparse matrix-free solve, plus geometry work and neighbor index work for affected boxes. Real cost also depends on preconditioning, patch subdivision, routing, allocation and rendering synchronization.
+
+A 30 FPS frame is 33.3 ms. The provisional water CPU target is 5–10 ms per rendered frame, set after measuring the render budget. Use fixed-step simulation timing and bounded work. Never drop physics time, and never create or destroy water because the CPU is overloaded.
+
+Optimizations to keep:
+
+- Integer positions and extents; safe-width arithmetic for counts.
+- Typed arrays or pooled records for active box and patch state.
+- Cache adjacency and pressure coefficients until topology changes.
+- Warm-start pressure; add a coarse preconditioner if needed.
+- Refine dynamic physics locally when the current parameters cannot represent the flow.
+- Recut only real occupancy changes; defer non-essential recompression.
+- No global searches, whole-volume decompression or per-frame allocation churn.
+- Process detached drops with the same store and motion model.
+- Consider workers or WebAssembly only after W5 profiles name a bottleneck. Three.js is not used by the shipped boxel renderer.
+
+Worst case: a large turbulent or fragmented boundary layer; pressure and routing can dominate even when little geometry changes. Reduced interiors improve expected scaling but do not guarantee a frame rate.
+
+Measured basis today: the shipped page runs at about 5–6 fps in the VM's software WebGL at quality 0.5, with 64 loaded tiles and about 210.6 million solid boxels counted. On-device APK performance is not verified.
+
+## 14. Implementation and acceptance plan
+
+No water code exists yet. Each phase is a separate approved change.
+
+### W1 — Water store, index and render
+
+Files: `boxel-spec.js` (water constants), `boxel-water.js` (store, index, cut, merge, snapshot), `boxel-renderer.js` (water block), `boxel-sandbox.js` (one static demo body, optional), tests.
+
+Acceptance:
+
+- Random legal local transfers preserve the exact Planck count, never overlap and never touch solids.
+- Cut of a prism from a box gives at most 6 disjoint remainders; union equals the original minus the prism; no interior enumeration.
+- A box that spans coarse cells is found by `waterAt` everywhere and by the render snapshot; a box across a streamer-window edge behaves identically.
+- Snapshot returns at most `WATER_RENDER_BOXES` boxes, nearest first; no snapshot means the shader is unchanged.
+- A static water box draws in the fragment shader in front of terrain and behind nearer terrain. This is checked in the browser; software-WebGL frame time is recorded before and after.
+
+### W2 — Gravity, free-surface transport, residual accumulation
+
+Files: `boxel-water.js` physics baseline, tests.
+
+Acceptance:
+
+- A released water block falls onto terrain and spreads; the total count stays exact at every step.
+- A pool settles and stays still; no cells lose or gain water over 10,000 steps.
+- A full closed container rejects more water; a sealed container rejects impossible displacement.
+- Sub-Planck residual accumulates and releases exactly one Planck after enough steps.
+- Geometry cost per step is measured and reported on the target device.
+
+### W3 — Sparse pressure and momentum, solid moves
+
+Files: `boxel-water.js` pressure solve, layered pressure, solid-move transactions, momentum ledger, tests.
+
+Acceptance:
+
+- A level pool stays level at rest, with no numerical current or volume drift.
+- A released block forms a dam-break wave; waves travel and reflect instead of flattening at once.
+- A scripted stone displaces exactly the number of newly requested water addresses, with valid occupancy elsewhere.
+- Water flows around and under solid obstacles; a submerged cavity and detached water stay represented.
+- A fully sealed full container rejects impossible displacement.
+- Equal scenes on both sides of a water cell or streamer-window boundary give equal results.
+- Pressure residual, solver iteration count and mean/max velocity are recorded.
+
+### W4 — Waves, surface cohesion, detached drops
+
+Files: `boxel-water.js` surface energy, viscosity, drop handling, tests.
+
+Acceptance:
+
+- A disturbance makes waves that travel and reflect; a strong impact creates detached occupied water boxes.
+- Drops move ballistically, collide and rejoin; matter is exact and momentum is transferred.
+- A zero-gravity drop relaxes toward a compact shape without axis preference beyond the chosen tolerance.
+
+### W5 — Affine interior reduction, demo scene, device profiling
+
+Files: `boxel-water.js` affine fields, sandbox demo and controls for the demo body, profiling report.
+
+Acceptance:
+
+- Large-scale wave and displacement behavior stays comparable at a lower active-box count, without bad artificial viscosity, pressure seams or momentum loss.
+- The same benchmark runs at several water volumes and boundary complexities. Record the median and 95th percentile of physics step time and frame time, water count conservation error (must be exactly zero), box count, active region count, patch count, solver iterations, residual, max velocity, split/merge counts and time, routing time and infeasible transfer count, chunk/cell seam checks and camera-away behavior.
+- Any quality fallback keeps exact integer conservation and non-overlap.
+
+## 15. Open questions and known limits
+
+- No water code or benchmark exists. Every performance number above is a target or a target-device observation, not a water measurement.
+- Direct coupling of arbitrary affine rectangular regions is a Plancks-specific open problem. The papers are references, not a drop-in solver.
+- The pressure stencil for arbitrary rectangular boxes with offset centroids and extreme aspect ratios is unsettled; benchmark first, use a variational operator if needed.
+- Layered pressure keeps geometry boxes whole. The interface between layers of different boxes and the free-surface treatment need care in W3.
+- The render cap is 64 boxes per frame. Beyond that, only the nearest boxes draw. The upgrade path is a texture-backed box list or a 3D occupancy texture.
+- The app has no water source, sink, demo body or control yet. Where the demo water sits and how the user interacts with it is part of W1/W5 approval, not this proposal.
+- Player-water interaction (wading, swimming, the player displacing water, water pushing the player) is undecided. `BoxelPlayer` currently only stands on `columnTopMetres`, and water is not walkable or swimmable.
+- The legacy 10 cm columnar water (`engine/water/*`) is not reused. It is a different scale, a different path and a height-column solver.
+- One Planck is the resolution limit: drops are 1 mL, and capillary structures below the 2.7 mm capillary length do not exist separately.
+- Software WebGL in the VM is about 5–6 fps at quality 0.5; the Android target and a real GPU are not yet measured.
+
+## 16. Conclusion
+
+Plancks' advantage is that the geometry of contiguous incompressible water is a boolean occupancy set, compressed into rectangular boxes. Water can carry internal motion without changing those addresses. Occupancy changes only at a material boundary.
+
+In this repository the shortest true path is: keep the analytic 1 cm terrain field as the solid world, add one sparse integer water store with exact transport, draw it inside the existing ray-march shader, then add the sparse pressure and momentum model. Validate the integer transaction first, add pressure second, and measure whether affine interior reduction and local cohesion earn their complexity. No full-engine rewrite, second occupancy world, particle fluid or external water renderer is needed.

@@ -6,7 +6,7 @@ The design is in [docs/DESIGN.md](docs/DESIGN.md). It states the model, the addr
 
 ## Current build
 
-The shipped web and Android entry (`web/src/main.js`) starts the cubic-pixel atomic-volume world in `web/src/game/boxel-sandbox.js`. The full architecture spec is [docs/BOXEL.md](docs/BOXEL.md).
+The shipped web and Android entry (`web/src/main.js`) starts the cubic-pixel atomic-volume world in `web/src/game/boxel-sandbox.js`. The full architecture spec is [docs/BOXEL.md](docs/BOXEL.md). The water simulation proposal (design only, not implemented) is [docs/WATER.md](docs/WATER.md).
 The world basis is the cubic pixel. A Planck is the atomic volumetric spatial unit: one 1 cm cube. A solid boxel fills one Planck and has a `color` property (an sRGB hex colour `0xRRGGBB`); a Mixel is a greedy box of solid boxels of one colour. `PLANCK_METRES` in `web/src/engine/boxel/boxel-spec.js` is fixed at `0.01` m (1 cm).
 **Architecture.** The world generator and streamer are a single-direction, data-oriented pipeline: each stage is a frozen data record plus pure functions, each stage imports only the stages before it, and nothing downstream is referenced from upstream. The consumers are OOP classes that read the records and never change them.
 
