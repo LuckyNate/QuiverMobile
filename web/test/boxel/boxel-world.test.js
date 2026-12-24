@@ -192,7 +192,7 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
-  assert.ok(src.includes('return (c > P ? floor(r + 0.75) : floor(r + 0.5)) * c + FLOOR;'), 'coarse levels round up a scooch to overlap the finer cells at the level edge');
+  assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
 });
 
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {

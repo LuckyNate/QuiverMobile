@@ -29,9 +29,7 @@
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. Level 0 hits
  * are true 1x1x1 Plancks; higher levels are boxel-averaged cells: one cell
  * holds the averaged color of the boxels it covers and one grain per cell, so
- * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide. A coarse
- * level rounds its column tops up a scooch so the levels overlap at the ring
- * edge and show no step or seam of sky.
+ * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -138,16 +136,12 @@ float cellSize(int k) {
   return P * exp2(float(k));
 }
 
-// Top surface elevation in metres of a column at detail level k with cell
-// edge c. FLOOR is the elevation of boxel row 0, so boxel columns reach this
-// far up. The finest level rounds to the nearest Planck; coarser levels
-// overlap the finer cells below them by a scooch (the top rounds up from 0.75
-// of a cell), so a coarse column never sits under the finer top at the level
-// edge: no downward step and no seam of sky along the level ring.
+// Top surface elevation in metres of a coarse column (one boxel-averaged cell
+// per coarse column) at detail level k with cell edge c. FLOOR is the
+// elevation of boxel row 0, so boxel columns reach this far up.
 float coarseTop(ivec2 col, float c) {
   vec2 ctr = (vec2(col) + 0.5) * c;
-  float r = (terrainHeight(ctr) - FLOOR) / c;
-  return (c > P ? floor(r + 0.75) : floor(r + 0.5)) * c + FLOOR;
+  return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
 }
 
 // Walk coarse boxel columns from t0 at cell edge c and return the first boxel
