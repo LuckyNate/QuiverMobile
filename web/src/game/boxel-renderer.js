@@ -18,10 +18,12 @@
  *
  * Solid boxels and Mixels carry a `color` property (sRGB hex `0xRRGGBB`); the
  * curve's GLSL `baseColor` gives the boxel color and the shader draws that
- * color directly. Every hit is shaded as a flat cube face: top faces are
- * bright, side and bottom faces are darker, each boxel cell gets its own
- * grain and a darker seam at its edges, so the world reads as stacked cubes
- * and not as a flat 2D field. There is no albedo table.
+ * color directly. Near the camera (inside `CLEAR_METRES`) placed boxels and dug
+ * walls are shaded as clear cube faces (bright top, darker sides, grain and a
+ * dark seam per boxel cell); terrain boxels stay clean with a gentle grain and
+ * only a slight top/side difference, so no dark contour rings appear. Out to
+ * `BLUR_METRES` the view blends to smooth, soft hills (no steps, grain or
+ * seams); haze takes over beyond. There is no albedo table.
  *
  * Edits (dig and place) are greedy-merged into Mixel boxes on the CPU and
  * packed into a small integer texture (x, y, z, color). The shader tests
@@ -30,7 +32,7 @@
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  SOIL_DEPTH, EDIT_BOX_CAPACITY
+  CLEAR_METRES, BLUR_METRES, SOIL_DEPTH, EDIT_BOX_CAPACITY
 } from '../engine/boxel/boxel-spec.js';
 
 const MAX_PIXELS = 700000;
@@ -61,8 +63,11 @@ const float P = ${PLANCK_METRES.toPrecision(12)};
 const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
+const float CLEAR = ${CLEAR_METRES.toFixed(1)};
+const float BLUR = ${BLUR_METRES.toFixed(1)};
 const float SLOPE = ${field.slopeBound.toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
+const vec3 SUN = normalize(vec3(-0.45, 0.82, 0.36));
 ${field.glsl()}
 
 struct Hit {
@@ -72,6 +77,7 @@ struct Hit {
   int color;
   ivec3 cell;
   int level;
+  bool block;
 };
 
 float hashCell(ivec3 p, int level) {
@@ -120,7 +126,7 @@ float coarseTop(ivec2 col, float c) {
 Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   Hit h;
   h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
-  h.cell = ivec3(0); h.level = 0;
+  h.cell = ivec3(0); h.level = 0; h.block = false;
   int k = lodLevel(t0);
   vec3 q = ro + rd * t0;
   ivec2 col = ivec2(floor(q.xz / c));
@@ -185,7 +191,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
 Hit marchBase(vec3 ro, vec3 rd, float startT) {
   Hit h;
   h.got = false; h.t = startT; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
-  h.cell = ivec3(0); h.level = 0;
+  h.cell = ivec3(0); h.level = 0; h.block = false;
   if (rd.y >= -0.0005) return h;
   float t = startT;
   for (int i = 0; i < 128; i++) {
@@ -249,7 +255,7 @@ int editColorAt(ivec3 c, int count, out bool found) {
 Hit ddaEdits(vec3 ro, vec3 rd, float t0) {
   Hit h;
   h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0); h.color = 0;
-  h.cell = ivec3(0); h.level = 0;
+  h.cell = ivec3(0); h.level = 0; h.block = true;
   vec3 o = ro / P;
   vec3 d = mix(rd, vec3(1e-9), lessThan(abs(rd), vec3(1e-9)));
   float tV = t0 / P;
@@ -294,20 +300,40 @@ vec3 skyColour(vec3 dir) {
   return mix(HAZE, vec3(0.24, 0.46, 0.78), smoothstep(0.45, 0.95, t));
 }
 
-// Shade one hit as a flat cube face: top faces are bright, side and bottom
-// faces are darker. A per-cell grain and a dark seam at the cell edges show
-// each cube on its own.
-vec3 shade(int color, ivec3 cell, int level, vec3 wp, vec3 fn) {
-  vec3 c = colorRgb(color) * (0.86 + 0.28 * hashCell(cell, level));
-  float lit = fn.y > 0.5 ? 1.0 : fn.y < -0.5 ? 0.48 :
-    abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.84 : 0.66) : (fn.z > 0.0 ? 0.76 : 0.58);
-  c *= lit;
-  vec3 q = fract(wp / cellSize(level));
-  vec3 d = min(q, 1.0 - q);
-  float edge = abs(fn.y) > 0.5 ? min(d.x, d.z)
-    : abs(fn.x) > 0.5 ? min(d.y, d.z) : min(d.x, d.y);
-  c *= mix(0.66, 1.0, smoothstep(0.0, 0.09, edge));
-  return c;
+// Shade one hit. Placed boxels and dug walls (block hits) are clear cubes:
+// bright top, darker sides and bottom, a grain per boxel cell and a dark seam
+// at the cell edges. Terrain hits stay clean and crisp: a gentle grain per
+// boxel cell and only a slight top/side difference, so the height steps never
+// draw dark contour rings or a seam pattern around the camera.
+vec3 shade(int color, ivec3 cell, int level, vec3 wp, vec3 fn, bool block) {
+  vec3 c = colorRgb(color);
+  if (block) {
+    c *= 0.86 + 0.28 * hashCell(cell, level);
+    float lit = fn.y > 0.5 ? 1.0 : fn.y < -0.5 ? 0.48 :
+      abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.84 : 0.66) : (fn.z > 0.0 ? 0.76 : 0.58);
+    c *= lit;
+    vec3 q = fract(wp / cellSize(level));
+    vec3 d = min(q, 1.0 - q);
+    float edge = abs(fn.y) > 0.5 ? min(d.x, d.z)
+      : abs(fn.x) > 0.5 ? min(d.y, d.z) : min(d.x, d.y);
+    c *= mix(0.66, 1.0, smoothstep(0.0, 0.09, edge));
+    return c;
+  }
+  c *= 0.94 + 0.12 * hashCell(cell, level);
+  float lit = fn.y > 0.5 ? 1.0 : abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.97 : 0.94) : (fn.z > 0.0 ? 0.95 : 0.92);
+  return c * lit;
+}
+
+// Smooth far colour: soft green hills lit by the smooth heightfield normal.
+// No boxel steps, grain or seams; the view blends to this with distance so
+// the coarse levels never show a ring pattern.
+vec3 softColour(vec3 wp) {
+  float e = 0.12;
+  float hx = terrainHeight(wp.xz + vec2(e, 0.0)) - terrainHeight(wp.xz - vec2(e, 0.0));
+  float hz = terrainHeight(wp.xz + vec2(0.0, e)) - terrainHeight(wp.xz - vec2(0.0, e));
+  vec3 n = normalize(vec3(-hx, 2.0 * e, -hz));
+  float lit = 0.58 + 0.5 * max(dot(n, SUN), 0.0);
+  return colorRgb(GRASS_COLOR) * lit;
 }
 
 void main() {
@@ -333,6 +359,7 @@ void main() {
     if (placedIdx >= 0) {
       hit.got = true; hit.t = tBest; hit.n = placedN; hit.color = placedColor; hit.level = 0;
       hit.cell = ivec3(floor((ro + rd * tBest - placedN * (P * 0.01)) / P));
+      hit.block = true;
     }
     for (int pass = 0; pass < 3; pass++) {
       if (!hit.got) break;
@@ -362,7 +389,9 @@ void main() {
     }
   }
   if (hit.got) {
-    vec3 c = shade(hit.color, hit.cell, hit.level, ro + rd * hit.t, hit.n);
+    vec3 wp = ro + rd * hit.t;
+    vec3 c = shade(hit.color, hit.cell, hit.level, wp, hit.n, hit.block);
+    c = mix(c, softColour(wp), smoothstep(CLEAR, BLUR, hit.t));
     c = mix(c, HAZE, smoothstep(18.0, 70.0, hit.t));
     outColor = vec4(c, 1.0);
     return;

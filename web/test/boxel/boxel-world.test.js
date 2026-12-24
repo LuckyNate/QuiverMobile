@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SCREEN_PIXEL_SIZE, FOCUS_METRES, REFERENCE_VIEW_PIXELS, FOV_Y, PLANCK_METRES,
-  LOD_LEVELS, SOIL_DEPTH, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR,
+  LOD_LEVELS, CLEAR_METRES, BLUR_METRES, SOIL_DEPTH, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, MAX_COLOR, materialColor, colorRgb, BRUSH_MAX, EDIT_BOX_CAPACITY
 } from '../../src/engine/boxel/boxel-spec.js';
 import {TerrainField, heightAt} from '../../src/engine/boxel/terrain-field.js';
@@ -15,6 +15,7 @@ test('one cubic pixel is sized by the screen-space pixel constant', () => {
   assert.ok(Math.abs(PLANCK_METRES - expected) < 1e-12);
   assert.ok(PLANCK_METRES > 0.001 && PLANCK_METRES < 0.01, 'default pixel is about 2.5 mm');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
+  assert.ok(CLEAR_METRES > 0 && BLUR_METRES > CLEAR_METRES, 'clear near the camera, blurred far away');
   assert.equal(SCREEN_PIXEL_SIZE, 1);
 });
 

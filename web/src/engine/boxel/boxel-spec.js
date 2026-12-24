@@ -22,7 +22,10 @@
  * the next `SOIL_DEPTH` boxels are soil and deeper boxels are stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres. A cell
- * holds the boxel-averaged color of the boxels it covers.
+ * holds the boxel-averaged color of the boxels it covers. The renderer keeps
+ * boxels sharp inside `CLEAR_METRES` around the camera and blends the view to
+ * smooth, soft hills out to `BLUR_METRES`, so no coarse step pattern shows in
+ * the distance.
  */
 
 /** Tunable screen-space size: screen pixels per Planck at the focus. */
@@ -42,6 +45,10 @@ export const PLANCK_METRES = SCREEN_PIXEL_SIZE * 2 * FOCUS_METRES
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
 export const VIEW_METRES = 90;
+/** Radius in metres around the camera where boxels stay sharp and clear. */
+export const CLEAR_METRES = 4;
+/** Distance in metres where the far view is fully blurred into smooth colour. */
+export const BLUR_METRES = 18;
 
 /** Terrain layers: the rule that picks the color of a solid boxel. */
 export const AIR = 0;
