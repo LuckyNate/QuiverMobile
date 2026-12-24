@@ -9,8 +9,19 @@
  * `0xRRGGBB`):
  *
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
- *   colorAt(wx, wy, wz): grass color on the top boxel, soil color on the next
- *                        SOIL_DEPTH boxels, stone color below, 0 for air.
+ *
+ * The material of the top boxel of a column comes from its centre height h,
+ * its slope and the curve's grass-tone noise:
+ *
+ *   slope >= ROCK_SLOPE          -> rock (steep faces and ridges)
+ *   h >= SNOW_HEIGHT             -> snow (high gentle ground)
+ *   h <= SAND_HEIGHT             -> sand (low valley floors)
+ *   tone > TONE_DRY              -> dry grass
+ *   tone < TONE_LUSH             -> lush grass
+ *   else                         -> grass
+ *
+ * Below the top boxel: depth 1..SOIL_DEPTH is soil, then stone; under a rock
+ * top: depth 1..ROCK_DEPTH is rock, then stone. Air has color 0.
  *
  * That rule populates every Planck in O(1) from one curve sample, so no 3D
  * array is ever filled: the GPU evaluates the curve's GLSL twin inside the
@@ -19,8 +30,12 @@
  */
 
 import {
-  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE,
-  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, materialColor
+  PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW,
+  GRASS_DRY, GRASS_LUSH, GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
+  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR,
+  SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
+  ROCK_EDGE_SHIFT_Z, SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
+  materialColor
 } from './boxel-spec.js';
 import {DEFAULT_CURVE} from './terrain-curve.js';
 
@@ -31,6 +46,41 @@ export function heightAt(x, z) {
 
 /** Largest possible slope of the default curve (metres per metre). */
 export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
+
+/**
+ * Surface material of a column at world metres (x, z) from its height,
+ * slope and the curve's grass-tone noise.
+ */
+export function surfaceMaterialFor(curve, h, slope, x, z) {
+  const hasTone = typeof curve.tone === 'function';
+  // Rock edges are broken up with the tone noise at a higher frequency.
+  const rough = hasTone ?
+    curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z) : 0;
+  if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) return ROCK;
+  if (h >= SNOW_HEIGHT) return SNOW;
+  if (h <= SAND_HEIGHT) return SAND;
+  const tone = hasTone ? curve.tone(x, z) : 0;
+  if (tone > TONE_DRY) return GRASS_DRY;
+  if (tone < TONE_LUSH) return GRASS_LUSH;
+  return GRASS;
+}
+
+/**
+ * Material of a boxel `depth` cells below the top of a column with surface
+ * material `surface`, at detail level `level` (level 0 = 1 cm boxels).
+ * The soil and rock bands average away at coarse levels (SOIL_DEPTH >> level).
+ */
+export function layerMaterial(surface, depth, level = 0) {
+  if (depth <= 0) return surface;
+  if (surface === ROCK) return depth <= (ROCK_DEPTH >> level) ? ROCK : STONE;
+  return depth <= (SOIL_DEPTH >> level) ? SOIL : STONE;
+}
+
+/** GLSL float literal of a number (12 -> 12.0). */
+const glFloat = value => {
+  const s = String(value);
+  return /[.eE]/.test(s) ? s : s + '.0';
+};
 
 export class TerrainField {
   /**
@@ -72,13 +122,34 @@ export class TerrainField {
     return this.heightBoxels(wx, wz) * this.planck;
   }
 
-  /** Terrain layer of the boxel at world boxel (wx, wy, wz). */
+  /**
+   * Terrain gradient (d height / dx, d height / dz) in metres per metre at
+   * world metres (x, z), as forward differences over `SLOPE_SAMPLE_METRES`.
+   * @param {number} [h0] height at (x, z) when the caller already has it
+   */
+  gradient(x, z, h0 = this.curve.heightMetres(x, z)) {
+    const e = SLOPE_SAMPLE_METRES, c = this.curve;
+    return [(c.heightMetres(x + e, z) - h0) / e, (c.heightMetres(x, z + e) - h0) / e];
+  }
+
+  /** Surface material of the column at world metres (x, z). */
+  surfaceMaterial(x, z) {
+    const h = this.curve.heightMetres(x, z);
+    const [gx, gz] = this.gradient(x, z, h);
+    return surfaceMaterialFor(this.curve, h, Math.hypot(gx, gz), x, z);
+  }
+
+  /** Surface material of Planck column (wx, wz). */
+  surfaceMaterialAt(wx, wz) {
+    return this.surfaceMaterial((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
+  }
+
+  /** Terrain material of the boxel at world boxel (wx, wy, wz). */
   materialAt(wx, wy, wz) {
     const depth = this.columnTop(wx, wz) - wy;
     if (depth < 0) return AIR;
-    if (depth === 0) return GRASS;
-    if (depth <= SOIL_DEPTH) return SOIL;
-    return STONE;
+    const surface = this.surfaceMaterialAt(wx, wz);
+    return depth === 0 ? surface : layerMaterial(surface, depth, 0);
   }
 
   /** Color (`0xRRGGBB`) of the boxel at world boxel (wx, wy, wz); 0 for air. */
@@ -93,26 +164,74 @@ export class TerrainField {
 
   /**
    * GLSL for this field: the curve's `float terrainHeight(vec2 p)`, the boxel
-   * color constants and `int baseColor(ivec3 c)` (`0` is air). `P` must
-   * already be defined in the shader.
+   * color constants, the slope and surface material rule and
+   * `int baseColor(ivec3 c)` (`0` is air). `P` must already be defined in the
+   * shader.
    */
   glsl() {
+    const tone = this.curve.hasTone ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
     return `${this.curve.glsl()}
-
+${tone}
 const int GRASS_COLOR = ${GRASS_COLOR};
+const int GRASS_DRY_COLOR = ${GRASS_DRY_COLOR};
+const int GRASS_LUSH_COLOR = ${GRASS_LUSH_COLOR};
 const int SOIL_COLOR = ${SOIL_COLOR};
 const int STONE_COLOR = ${STONE_COLOR};
+const int ROCK_COLOR = ${ROCK_COLOR};
+const int SAND_COLOR = ${SAND_COLOR};
+const int SNOW_COLOR = ${SNOW_COLOR};
+const int SOIL_DEPTH = ${SOIL_DEPTH};
+const int ROCK_DEPTH = ${ROCK_DEPTH};
+
+// Gradient of the smooth curve at p (metres per metre), forward differences.
+// h0 is terrainHeight(p) when the caller already has it.
+vec2 terrainGrad(vec2 p, float h0) {
+  float e = ${glFloat(SLOPE_SAMPLE_METRES)};
+  return vec2(terrainHeight(p + vec2(e, 0.0)) - h0, terrainHeight(p + vec2(0.0, e)) - h0) / e;
+}
+
+// Surface material id of a column centred at p from height (metres), slope
+// (metres per metre) and the grass-tone noise.
+int surfaceMaterial(vec2 p, float h, float slope) {
+  float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
+  if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(ROCK_SLOPE)}) return ${ROCK};
+  if (h >= ${glFloat(SNOW_HEIGHT)}) return ${SNOW};
+  if (h <= ${glFloat(SAND_HEIGHT)}) return ${SAND};
+  float tone = curveTone(p);
+  if (tone > ${glFloat(TONE_DRY)}) return ${GRASS_DRY};
+  if (tone < ${glFloat(TONE_LUSH)}) return ${GRASS_LUSH};
+  return ${GRASS};
+}
+
+// Color (0xRRGGBB) of a terrain boxel at depth cells below the column top
+// of detail level; 0 is air.
+int layerColor(int surface, int depth, int level) {
+  if (depth < 0) return 0;
+  if (depth == 0) {
+    if (surface == ${GRASS}) return GRASS_COLOR;
+    if (surface == ${GRASS_DRY}) return GRASS_DRY_COLOR;
+    if (surface == ${GRASS_LUSH}) return GRASS_LUSH_COLOR;
+    if (surface == ${SOIL}) return SOIL_COLOR;
+    if (surface == ${STONE}) return STONE_COLOR;
+    if (surface == ${ROCK}) return ROCK_COLOR;
+    if (surface == ${SAND}) return SAND_COLOR;
+    return SNOW_COLOR;
+  }
+  if (surface == ${ROCK}) return depth <= (ROCK_DEPTH >> level) ? ROCK_COLOR : STONE_COLOR;
+  return depth <= (SOIL_DEPTH >> level) ? SOIL_COLOR : STONE_COLOR;
+}
 
 // Color (0xRRGGBB) of a fine boxel (y = 0 is the world floor of the terrain); 0 is air.
 int baseColor(ivec3 c) {
   if (c.y < 0) return STONE_COLOR;
   vec2 ctr = (vec2(c.xz) + 0.5) * P;
-  int h = int(floor(terrainHeight(ctr) / P + 0.5));
+  float hm = terrainHeight(ctr);
+  int h = int(floor(hm / P + 0.5));
   int depth = h - 1 - c.y;
   if (depth < 0) return 0;
-  if (depth == 0) return GRASS_COLOR;
-  if (depth <= ${SOIL_DEPTH}) return SOIL_COLOR;
-  return STONE_COLOR;
+  vec2 grad = terrainGrad(ctr, hm);
+  int surf = surfaceMaterial(ctr, hm, length(grad));
+  return layerColor(surf, depth, 0);
 }`;
   }
 

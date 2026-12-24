@@ -1,14 +1,14 @@
 /**
  * BoxelPlayer — first-person movement on the cubic-pixel world.
  *
- * Feet stand on the highest solid boxel under the 0.25 m footprint, so digging
- * lowers the ground and placing raises it. Movement numbers are the simple
- * sandbox numbers; position is in metres. Edits made by the player change the
- * same BoxelWorld columns that the renderer shows.
+ * Feet stand on the highest solid boxel under the 0.25 m footprint, so the
+ * player walks over the hills and ridges of the terrain curve. Movement
+ * numbers are the simple sandbox numbers; position is in metres.
  */
 
 import {
-  EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP
+  EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP,
+  HOME_X, HOME_Z, HOME_YAW, HOME_PITCH
 } from './boxel-spec.js';
 
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
@@ -16,15 +16,15 @@ const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
 const FOOT_STEP = 0.02;
 
 export class BoxelPlayer {
-  constructor({world, x = 0, z = 0} = {}) {
+  constructor({world, x = HOME_X, z = HOME_Z} = {}) {
     if (!world || typeof world.columnTopMetres !== 'function')
       throw new TypeError('BoxelPlayer needs a BoxelWorld');
     this.world = world;
     this.x = x;
     this.z = z;
     this.feet = 0;
-    this.yaw = 0.6;
-    this.pitch = -0.28;
+    this.yaw = HOME_YAW;
+    this.pitch = HOME_PITCH;
     this.vy = 0;
     this.flying = false;
     this.grounded = true;
@@ -38,12 +38,12 @@ export class BoxelPlayer {
   get minFeet() { return 0; }
   get maxFeet() { return 30; }
 
-  /** Return to the origin and the home look. */
+  /** Return to the home spot and the home look (facing the rocky hill). */
   home() {
-    this.x = 0;
-    this.z = 0;
-    this.yaw = 0.6;
-    this.pitch = -0.28;
+    this.x = HOME_X;
+    this.z = HOME_Z;
+    this.yaw = HOME_YAW;
+    this.pitch = HOME_PITCH;
     this.flying = false;
     this.vy = 0;
     this.feet = this.floor(this.x, this.z);
@@ -53,9 +53,8 @@ export class BoxelPlayer {
 
   /**
    * Highest solid column top under the footprint circle, in metres. Samples
-   * the circle on a 2 cm grid: the terrain slope is below 0.75, so the top
-   * found is within about one 1 cm cube of the highest boxel touching the
-   * footprint.
+   * the circle on a 2 cm grid: the terrain slope is below 1.1, so the top
+   * found is within about 2 cm of the highest boxel touching the footprint.
    */
   floor(x, z) {
     const P = this.world.planck;

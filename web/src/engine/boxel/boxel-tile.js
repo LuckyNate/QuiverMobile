@@ -8,21 +8,23 @@
  * (lx, lz) has its centre at `((origin + (lx + 0.5) * S) * P)` and holds
  * `heights[lx + cells * lz] = floor(curveHeight(centre) / cellMetres + 0.5)`
  * solid coarse cells stacked from y = 0. Level 0 cells are true 1 x 1 x 1
- * Plancks; higher levels are boxel-averaged cells (top cell has the grass
- * color, `floor(SOIL_DEPTH / 2^k)` cells the soil color, the rest the stone
- * color).
+ * Plancks; higher levels are boxel-averaged cells (the top cell has the
+ * surface material color of the column centre, `floor(SOIL_DEPTH / 2^k)` cells
+ * the soil color and the rest the stone color; a rock surface keeps
+ * `floor(ROCK_DEPTH / 2^k)` rock cells instead of soil).
  *
  * Every solid boxel has a `color` property (sRGB hex `0xRRGGBB`); `colorAt`
  * and `colorAtCell` answer it and 0 means air. `mixels()` turns the tile's
  * boxels into greedy disjoint Mixel boxes in fine Planck coordinates: the
  * stone body is packed with a heightfield greedy merge (X runs, then Y, then
- * Z) and the grass and soil layers with X then Z runs. Each Mixel carries its
- * `color`.
+ * Z), the surface, soil and rock layers with X then Z runs. Each Mixel carries
+ * its `color`.
  */
 import {
-  PLANCK_METRES, SOIL_DEPTH, AIR, SOIL, GRASS, STONE,
-  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, TILE_CELLS, materialColor
+  PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK,
+  TILE_CELLS, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR, materialColor
 } from './boxel-spec.js';
+import {layerMaterial} from './terrain-field.js';
 import {Mixel} from './boxel-edits.js';
 
 export class BoxelTile {
@@ -34,15 +36,18 @@ export class BoxelTile {
    * @param {number} [options.cells=TILE_CELLS] columns per tile edge
    * @param {number} [options.planck] fine Planck edge in metres
    * @param {Int32Array} [options.heights] solid coarse cells per column
+   * @param {Uint8Array} [options.surface] surface material per column
    */
   constructor({level = 0, tx = 0, tz = 0, cells = TILE_CELLS,
-    planck = PLANCK_METRES, heights = new Int32Array(cells * cells)} = {}) {
+    planck = PLANCK_METRES, heights = new Int32Array(cells * cells), surface = null} = {}) {
     if (!Number.isInteger(level) || level < 0 || level > 30)
       throw new RangeError('BoxelTile level must be an integer 0..30');
     if (!Number.isInteger(cells) || cells < 1)
       throw new RangeError('BoxelTile cells must be a positive integer');
     if (heights.length !== cells * cells)
       throw new RangeError('BoxelTile heights must hold cells * cells columns');
+    if (surface && surface.length !== cells * cells)
+      throw new RangeError('BoxelTile surface must hold cells * cells columns');
     this.level = level;
     this.tx = tx;
     this.tz = tz;
@@ -59,6 +64,10 @@ export class BoxelTile {
     this.sizeMetres = this.sizeBoxels * planck;
     /** Solid coarse cells per column, index lx + cells * lz. */
     this.heights = heights;
+    /** Surface material per column; built from the field on first use. */
+    this.surface = surface ?? new Uint8Array(cells * cells).fill(GRASS);
+    this._surfaceReady = Boolean(surface);
+    this._field = null;
     let solid = 0;
     for (let i = 0; i < heights.length; i++) solid += heights[i];
     /** Solid coarse cells in the tile and the fine boxels they cover. */
@@ -88,14 +97,39 @@ export class BoxelTile {
         heights[lx + cells * lz] = Math.max(0, Math.floor(curve.heightMetres(cx, cz) / cellMetres + 0.5));
       }
     }
-    return new BoxelTile({level, tx, tz, cells, planck: P, heights});
+    const tile = new BoxelTile({level, tx, tz, cells, planck: P, heights});
+    tile._field = field;
+    return tile;
+  }
+
+  /**
+   * Surface material per column (lazy: built from the field on first use, so
+   * height streaming does not pay for the slope and tone samples).
+   */
+  getSurface() {
+    if (this._surfaceReady) return this.surface;
+    const N = this.cells, S = this.cellBoxels, P = this.planck, field = this._field;
+    const surface = new Uint8Array(N * N);
+    for (let lz = 0; lz < N; lz++) {
+      const cz = (this.originZ + lz * S + S * 0.5) * P;
+      for (let lx = 0; lx < N; lx++) {
+        const cx = (this.originX + lx * S + S * 0.5) * P;
+        surface[lx + N * lz] = field.surfaceMaterial(cx, cz);
+      }
+    }
+    this.surface = surface;
+    this._surfaceReady = true;
+    return surface;
   }
 
   /** Streamer key of this tile. */
   get key() { return this.tx + ',' + this.tz; }
 
-  /** Soil cells under the grass top cell (boxel-averaged for coarse cells). */
+  /** Soil cells under a grass top cell (boxel-averaged for coarse cells). */
   get soilCells() { return SOIL_DEPTH >> this.level; }
+
+  /** Rock cells under a rock top cell (boxel-averaged for coarse cells). */
+  get rockCells() { return ROCK_DEPTH >> this.level; }
 
   /** True when fine Planck column (wx, wz) lies inside this tile. */
   contains(wx, wz) {
@@ -120,15 +154,15 @@ export class BoxelTile {
     return h * this.cellMetres;
   }
 
-  /** Terrain layer of coarse cell (lx, cy, lz). */
+  /** Terrain material of coarse cell (lx, cy, lz). */
   materialAtCell(lx, cy, lz) {
     if (cy < 0) return STONE;
-    const h = this.heights[lx + this.cells * lz];
+    const i = lx + this.cells * lz;
+    const h = this.heights[i];
     if (cy >= h) return AIR;
     const depth = h - 1 - cy;
-    if (depth === 0) return GRASS;
-    if (depth <= this.soilCells) return SOIL;
-    return STONE;
+    const surface = this.getSurface()[i];
+    return depth === 0 ? surface : layerMaterial(surface, depth, this.level);
   }
 
   /** Color (`0xRRGGBB`) of coarse cell (lx, cy, lz); 0 for air. */
@@ -136,7 +170,7 @@ export class BoxelTile {
     return materialColor(this.materialAtCell(lx, cy, lz));
   }
 
-  /** Terrain layer of fine boxel (wx, wy, wz) inside the tile. */
+  /** Terrain material of fine boxel (wx, wy, wz) inside the tile. */
   materialAt(wx, wy, wz) {
     const S = this.cellBoxels;
     return this.materialAtCell(
@@ -159,14 +193,14 @@ export class BoxelTile {
    */
   mixels() {
     if (this._mixels) return this._mixels;
-    const N = this.cells, S = this.cellBoxels, H = this.heights;
+    const N = this.cells, S = this.cellBoxels, H = this.heights, surf = this.getSurface();
     const ox = this.originX, oz = this.originZ;
-    const soil = this.soilCells;
+    const soil = this.soilCells, rock = this.rockCells;
     const out = [];
 
-    // Stone body: every column is stone below its stone top. Grow X, then Y, then Z.
+    // Stone body: every column is stone below its soil or rock band. Grow X, then Y, then Z.
     const tops = new Int32Array(N * N);
-    for (let i = 0; i < H.length; i++) tops[i] = Math.max(0, H[i] - 1 - soil);
+    for (let i = 0; i < H.length; i++) tops[i] = Math.max(0, H[i] - 1 - (surf[i] === ROCK ? rock : soil));
     const filled = new Int32Array(N * N);
     const order = Array.from({length: N * N}, (_, i) => i).sort((a, b) => tops[a] - tops[b] || a - b);
     for (const i of order) {
@@ -196,29 +230,54 @@ export class BoxelTile {
       out.push(new Mixel(ox + x * S, y * S, oz + z * S, w * S, h * S, l * S, STONE_COLOR));
     }
 
-    // Grass top cell, then each soil cell under it: runs along X, then Z.
+    // Surface cell of every column: runs along X then Z where height and material match.
     const covered = new Uint8Array(N * N);
-    for (let d = 0; d <= soil; d++) {
-      covered.fill(0);
-      const color = d === 0 ? GRASS_COLOR : SOIL_COLOR;
-      for (let z = 0; z < N; z++) {
-        for (let x = 0; x < N; x++) {
-          const i = x + z * N;
-          if (covered[i]) continue;
-          const h = H[i];
-          if (h <= d) continue;
-          let w = 1;
-          while (x + w < N && !covered[i + w] && H[i + w] === h) w++;
-          let l = 1;
-          grow: while (z + l < N) {
-            const row = i + l * N;
-            for (let k = 0; k < w; k++) {
-              if (covered[row + k] || H[row + k] !== h) break grow;
-            }
-            l++;
+    for (let z = 0; z < N; z++) {
+      for (let x = 0; x < N; x++) {
+        const i = x + z * N;
+        if (covered[i]) continue;
+        const h = H[i];
+        if (h <= 0) continue;
+        const m = surf[i], color = materialColor(m);
+        let w = 1;
+        while (x + w < N && !covered[i + w] && H[i + w] === h && surf[i + w] === m) w++;
+        let l = 1;
+        grow: while (z + l < N) {
+          const row = i + l * N;
+          for (let k = 0; k < w; k++) {
+            if (covered[row + k] || H[row + k] !== h || surf[row + k] !== m) break grow;
           }
-          for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) covered[i + j * N + k] = 1;
-          out.push(new Mixel(ox + x * S, (h - 1 - d) * S, oz + z * S, w * S, S, l * S, color));
+          l++;
+        }
+        for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) covered[i + j * N + k] = 1;
+        out.push(new Mixel(ox + x * S, (h - 1) * S, oz + z * S, w * S, S, l * S, color));
+      }
+    }
+
+    // Soil band under non-rock surfaces, then rock band under rock surfaces: X then Z runs.
+    for (const band of [{material: SOIL, color: SOIL_COLOR, depth: soil, rock: false},
+                        {material: ROCK, color: ROCK_COLOR, depth: rock, rock: true}]) {
+      if (band.depth <= 0) continue;
+      for (let d = 1; d <= band.depth; d++) {
+        covered.fill(0);
+        for (let z = 0; z < N; z++) {
+          for (let x = 0; x < N; x++) {
+            const i = x + z * N;
+            if (covered[i] || H[i] <= d || (surf[i] === ROCK) !== band.rock) continue;
+            const h = H[i];
+            let w = 1;
+            while (x + w < N && !covered[i + w] && H[i + w] === h && (surf[i + w] === ROCK) === band.rock) w++;
+            let l = 1;
+            grow: while (z + l < N) {
+              const row = i + l * N;
+              for (let k = 0; k < w; k++) {
+                if (covered[row + k] || H[row + k] !== h || (surf[row + k] === ROCK) !== band.rock) break grow;
+              }
+              l++;
+            }
+            for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) covered[i + j * N + k] = 1;
+            out.push(new Mixel(ox + x * S, (h - 1 - d) * S, oz + z * S, w * S, S, l * S, band.color));
+          }
         }
       }
     }

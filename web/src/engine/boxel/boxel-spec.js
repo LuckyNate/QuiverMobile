@@ -5,8 +5,14 @@
  * world, one 1 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
- * means air. Terrain layers set the color: the top boxel of a column is grass,
- * the next `SOIL_DEPTH` boxels are soil and deeper boxels are stone.
+ * means air.
+ *
+ * The world is a landscape of hills, ridges and peaks. One color rule picks
+ * the material of the top boxel of a column from its height, slope and a
+ * grass-tone noise: steep ground is rock, high gentle ground is snow, low
+ * ground is sand, and the other ground is grass in three tones (plain, dry,
+ * lush). Under the top boxel come `SOIL_DEPTH` soil boxels and then stone;
+ * under a rock top come `ROCK_DEPTH` rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
  * 2 cm, 4 cm ...). A cell holds the boxel-averaged color of the boxels it
@@ -28,31 +34,68 @@ export const VIEW_METRES = 90;
 export const CLEAR_METRES = 5;
 /** Distance in metres where the far view is fully blurred into smooth colour. */
 export const BLUR_METRES = 22;
+/** Distance in metres where haze swallows the far hills. */
+export const HAZE_METRES = 55;
 
-/** Terrain layers: the rule that picks the color of a solid boxel. */
+/** Terrain materials: the rule that picks the material of a solid boxel. */
 export const AIR = 0;
 export const SOIL = 1;
 export const GRASS = 2;
 export const STONE = 3;
+export const ROCK = 4;
+export const SAND = 5;
+export const SNOW = 6;
+export const GRASS_DRY = 7;
+export const GRASS_LUSH = 8;
 
 /** sRGB hex colors of solid terrain boxels (`0xRRGGBB`). */
 export const GRASS_COLOR = 0x307829;
+export const GRASS_DRY_COLOR = 0x5f8a36;
+export const GRASS_LUSH_COLOR = 0x1f5a23;
 export const SOIL_COLOR = 0x634024;
 export const STONE_COLOR = 0x707378;
+export const ROCK_COLOR = 0x716b61;
+export const SAND_COLOR = 0xd8c48f;
+export const SNOW_COLOR = 0xe8eef4;
 /** Color of the boxel placed by a place edit: a warm sandstone, so placed
  * cubes stand apart from the green ground and the grey stone. */
 export const PLACE_COLOR = 0xc98a4b;
 /** Highest boxel color value (white). Color 0 means air. */
 export const MAX_COLOR = 0xffffff;
-/** Number of soil boxels under the grass top boxel. */
+/** Number of soil boxels under a grass top boxel. */
 export const SOIL_DEPTH = 2;
+/** Number of rock boxels under a rock top boxel. */
+export const ROCK_DEPTH = 4;
+
+/** Surface material thresholds of the terrain color rule. */
+/** Step in metres of the forward difference that measures the terrain slope. */
+export const SLOPE_SAMPLE_METRES = 0.35;
+/** Slope (metres per metre) at or above which the surface is rock. */
+export const ROCK_SLOPE = 0.46;
+/**
+ * Rock edges are broken up with the grass-tone noise sampled at a higher
+ * frequency: rock where slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE.
+ */
+export const ROCK_EDGE_AMOUNT = 0.10;
+export const ROCK_EDGE_SCALE = 4.5;
+export const ROCK_EDGE_SHIFT_X = 100;
+export const ROCK_EDGE_SHIFT_Z = -60;
+/** Height in metres at or below which low ground is sand. */
+export const SAND_HEIGHT = 5.9;
+/** Height in metres at or above which gentle ground is snow. */
+export const SNOW_HEIGHT = 12.0;
+/** Grass-tone noise above this value is dry grass. */
+export const TONE_DRY = 0.15;
+/** Grass-tone noise below this value is lush grass. */
+export const TONE_LUSH = -0.25;
+
 /** Maximum number of greedy-merged edit boxes the renderer holds. */
 export const EDIT_BOX_CAPACITY = 2048;
 /** Maximum block edge in boxels for the dig and place size slider (32^3 = 32768 boxels). */
 export const BRUSH_MAX = 32;
 
 /** Seed for the default seeded terrain curve. */
-export const TERRAIN_SEED = 'QuiverGL';
+export const TERRAIN_SEED = 'QuiverGL-64';
 /** Streamed boxel tile edge in cells (64 columns = 0.64 m at 1 cm). */
 export const TILE_CELLS = 64;
 /** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
@@ -73,12 +116,22 @@ export const FLY_SPEED = 14;
 export const GRAVITY = 9.81;
 export const JUMP_SPEED = 5.2;
 export const STEP_UP = 0.45;
+/** Home position and look: a lush grassy rise that faces a rocky, snow-capped hill. */
+export const HOME_X = 4;
+export const HOME_Z = -4;
+export const HOME_YAW = 3.67;
+export const HOME_PITCH = -0.16;
 
-/** Color of a solid boxel of a terrain layer; 0 (air) when there is none. */
+/** Color of a solid boxel of a terrain material; 0 (air) when there is none. */
 export function materialColor(material) {
   if (material === GRASS) return GRASS_COLOR;
+  if (material === GRASS_DRY) return GRASS_DRY_COLOR;
+  if (material === GRASS_LUSH) return GRASS_LUSH_COLOR;
   if (material === SOIL) return SOIL_COLOR;
   if (material === STONE) return STONE_COLOR;
+  if (material === ROCK) return ROCK_COLOR;
+  if (material === SAND) return SAND_COLOR;
+  if (material === SNOW) return SNOW_COLOR;
   return 0;
 }
 
