@@ -26,7 +26,7 @@
  *   level k cell edge = PLANCK_METRES * 2^k
  *   level k is used while one cell covers at least SCREEN_PIXEL_SIZE pixels
  *
- * A Planck is the atomic volumetric spatial unit: one 1 cm cube. Level 0 hits
+ * A Planck is the atomic volumetric spatial unit: one 2 cm cube. Level 0 hits
  * are true 1x1x1 Plancks; higher levels are boxel-averaged cells: one cell
  * holds the averaged color of the boxels it covers and one grain per cell, so
  * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.

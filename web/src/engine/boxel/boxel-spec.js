@@ -16,7 +16,7 @@
  * docs/BOXEL.md is the full architecture spec.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
- * world, one 1 cm cube. A solid boxel fills a Planck and has a `color`
+ * world, one 2 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air.
@@ -25,7 +25,7 @@
  * level: the sea surface is elevation 0 m, the land rises to about +100 m far
  * inland and the sea floor drops to about -100 m far from shore. Boxel row 0
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
- * boxel row 10000. Water fills every column below sea level down to the
+ * boxel row 5000 at 2 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
  * high gentle ground is snow, low ground is sand, and the other ground is
@@ -33,16 +33,16 @@
  * `SOIL_DEPTH` soil boxels and then stone; under a rock top come `ROCK_DEPTH`
  * rock boxels and then stone.
  *
- * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
- * 2 cm, 4 cm ...). A cell holds the boxel-averaged color of the boxels it
+ * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (2 cm,
+ * 4 cm, 8 cm ...). A cell holds the boxel-averaged color of the boxels it
  * covers; the renderer uses the finest level where one cell still covers at
  * least `SCREEN_PIXEL_SIZE` screen pixels. Every cell keeps a gentle grain
  * and side faces keep their layer color, so the boxel mosaic stays visible
  * to the view edge; haze fades the view from `BLUR_METRES` to `HAZE_METRES`.
  */
 
-/** Edge of one Planck (one atomic volume) in metres: 1 cm. */
-export const PLANCK_METRES = 0.01;
+/** Edge of one Planck (one atomic volume) in metres: 2 cm. */
+export const PLANCK_METRES = 0.02;
 /** Screen pixels one cell must cover before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
@@ -161,7 +161,7 @@ export const SEA_CELL_BOXELS = 2400;
 export const SEA_BUILD_METRES = 55;
 export const SEA_REBUILD_METRES = 12;
 
-/** Dynamic ocean surface patch: coarse grid cell edge in boxels (0.64 m) and the
+/** Dynamic ocean surface patch: coarse grid cell edge in boxels (0.48 m at 2 cm) and the
  * top sea layers (boxels) that are simulated while the player is in the water.
  * The patch stays active while the feet are below sea level or at most
  * `SEA_PATCH_ABOVE_METRES` above it and the body reaches into the patch. */
@@ -193,7 +193,7 @@ export const WORLD_TOP_METRES = 100;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';
-/** Streamed boxel tile edge in cells (64 columns = 0.64 m at 1 cm). */
+/** Streamed boxel tile edge in cells (64 columns = 1.28 m at 2 cm). */
 export const TILE_CELLS = 64;
 /** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
 export const STREAM_WINDOW = 8;

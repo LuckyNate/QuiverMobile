@@ -17,6 +17,8 @@ const flatCurve = {
   glsl: () => 'float terrainHeight(vec2 p) { return 1.0; }'
 };
 const flatWorld = () => new BoxelWorld({field: createTerrainField(PLANCK_METRES, flatCurve)});
+/** First air boxel row of the flat 1 m terrain, from the world planck. */
+const AIR_Y = Math.round(1 / PLANCK_METRES);
 
 test('water constants and geometry helpers: units, overlap, merge and exact prism cut', () => {
   assert.equal(WATER_COLOR, 0x2a8fb0);
@@ -90,101 +92,101 @@ test('BoxelWater stores, indexes, queries and rejects overlapping water or solid
   assert.throws(() => new BoxelWater({world, cellBoxels: 0}), RangeError);
 
   // Spans several coarse cells (4 boxels each) and negative coordinates.
-  const id = water.addBox({x: -2, y: 100, z: -3, w: 9, h: 3, l: 5});
+  const id = water.addBox({x: -2, y: AIR_Y, z: -3, w: 9, h: 3, l: 5});
   assert.equal(id, 1);
   assert.equal(water.count, 1);
   assert.equal(water.units, 9 * 3 * 5);
   assert.equal(water.revision, 1);
   for (const [wx, wy, wz, want] of [
-    [-2, 100, -3, true], [6, 102, 1, true], [6, 102, 2, false], [-3, 100, -3, false],
-    [0, 103, 0, false], [0, 99, 0, false], [0, 100, 1, true], [0, 100, 2, false], [-1, 101, -2, true],
-    [0.5, 100, 0, false]
+    [-2, AIR_Y, -3, true], [6, AIR_Y + 2, 1, true], [6, AIR_Y + 2, 2, false], [-3, AIR_Y, -3, false],
+    [0, AIR_Y + 3, 0, false], [0, AIR_Y - 1, 0, false], [0, AIR_Y, 1, true], [0, AIR_Y, 2, false],
+    [-1, AIR_Y + 1, -2, true], [0.5, AIR_Y, 0, false]
   ]) assert.equal(water.waterAt(wx, wy, wz), want, `waterAt(${wx},${wy},${wz})`);
   assert.equal(Object.isFrozen(water.boxes.get(id)), true, 'stored boxes are frozen records');
 
   // A water box overlapping water is rejected and changes nothing.
-  assert.throws(() => water.addBox({x: 6, y: 102, z: 1, w: 1, h: 1, l: 1}), /overlaps water/);
+  assert.throws(() => water.addBox({x: 6, y: AIR_Y + 2, z: 1, w: 1, h: 1, l: 1}), /overlaps water/);
   assert.equal(water.count, 1);
   assert.equal(water.units, 135);
   assert.equal(water.revision, 1);
 
   // A box in solid terrain is rejected; a placed solid edit above ground is solid too.
-  assert.throws(() => water.addBox({x: 0, y: 99, z: 0, w: 1, h: 1, l: 1}), /overlaps solid/);
-  world.setVoxel(3, 104, 2, STONE_COLOR);
-  assert.throws(() => water.addBox({x: 2, y: 103, z: 1, w: 3, h: 3, l: 3}), /overlaps solid/);
+  assert.throws(() => water.addBox({x: 0, y: AIR_Y - 1, z: 0, w: 1, h: 1, l: 1}), /overlaps solid/);
+  world.setVoxel(3, AIR_Y + 4, 2, STONE_COLOR);
+  assert.throws(() => water.addBox({x: 2, y: AIR_Y + 3, z: 1, w: 3, h: 3, l: 3}), /overlaps solid/);
   assert.equal(water.count, 1);
   assert.equal(water.units, 135);
   assert.equal(water.revision, 1);
 
   // Degenerate geometry is rejected.
-  assert.throws(() => water.addBox({x: 0, y: 100, z: 0, w: 0, h: 1, l: 1}), RangeError);
-  assert.throws(() => water.addBox({x: 0.5, y: 100, z: 0, w: 1, h: 1, l: 1}), TypeError);
+  assert.throws(() => water.addBox({x: 0, y: AIR_Y, z: 0, w: 0, h: 1, l: 1}), RangeError);
+  assert.throws(() => water.addBox({x: 0.5, y: AIR_Y, z: 0, w: 1, h: 1, l: 1}), TypeError);
   assert.throws(() => water.addBox(null), TypeError);
 });
 
 test('BoxelWater cuts a prism locally and merges compatible neighbors', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  const id = water.addBox({x: 0, y: 100, z: 0, w: 6, h: 3, l: 2});   // 36 units
-  const parts = water.cutBox(id, {x: 1, y: 100, z: 0, w: 2, h: 2, l: 1});
+  const id = water.addBox({x: 0, y: AIR_Y, z: 0, w: 6, h: 3, l: 2});   // 36 units
+  const parts = water.cutBox(id, {x: 1, y: AIR_Y, z: 0, w: 2, h: 2, l: 1});
   assert.equal(parts.length, 4);
   assert.equal(water.units, 36 - 2 * 2 * 1);
   assert.equal(water.count, 4);
   assert.equal(water.boxes.has(id), false);
-  assert.equal(water.waterAt(1, 100, 0), false);
-  assert.equal(water.waterAt(2, 101, 0), false);
-  assert.equal(water.waterAt(1, 102, 0), true, 'top remainder');
-  assert.equal(water.waterAt(1, 100, 1), true, 'back remainder');
-  assert.equal(water.waterAt(0, 100, 0), true, 'left remainder');
-  assert.equal(water.waterAt(5, 102, 1), true, 'right remainder');
+  assert.equal(water.waterAt(1, AIR_Y, 0), false);
+  assert.equal(water.waterAt(2, AIR_Y + 1, 0), false);
+  assert.equal(water.waterAt(1, AIR_Y + 2, 0), true, 'top remainder');
+  assert.equal(water.waterAt(1, AIR_Y, 1), true, 'back remainder');
+  assert.equal(water.waterAt(0, AIR_Y, 0), true, 'left remainder');
+  assert.equal(water.waterAt(5, AIR_Y + 2, 1), true, 'right remainder');
 
   const before = water.revision;
-  assert.deepEqual(water.cutBox(parts[0], {x: 100, y: 100, z: 100, w: 1, h: 1, l: 1}), []);
+  assert.deepEqual(water.cutBox(parts[0], {x: 100, y: AIR_Y, z: 100, w: 1, h: 1, l: 1}), []);
   assert.equal(water.revision, before, 'a cut with no overlap changes nothing');
-  assert.throws(() => water.cutBox(9999, {x: 0, y: 100, z: 0, w: 1, h: 1, l: 1}), RangeError);
+  assert.throws(() => water.cutBox(9999, {x: 0, y: AIR_Y, z: 0, w: 1, h: 1, l: 1}), RangeError);
 
   // Cutting the whole box removes it.
-  const id2 = water.addBox({x: -8, y: 100, z: -8, w: 2, h: 2, l: 2});
-  assert.deepEqual(water.cutBox(id2, {x: -8, y: 100, z: -8, w: 2, h: 2, l: 2}), []);
-  assert.equal(water.waterAt(-8, 100, -8), false);
+  const id2 = water.addBox({x: -8, y: AIR_Y, z: -8, w: 2, h: 2, l: 2});
+  assert.deepEqual(water.cutBox(id2, {x: -8, y: AIR_Y, z: -8, w: 2, h: 2, l: 2}), []);
+  assert.equal(water.waterAt(-8, AIR_Y, -8), false);
   assert.equal(water.boxes.has(id2), false);
 
   // Merge two boxes that form one rectangle.
-  const a = water.addBox({x: 10, y: 100, z: 0, w: 3, h: 2, l: 2});
-  const b = water.addBox({x: 13, y: 100, z: 0, w: 2, h: 2, l: 2});
+  const a = water.addBox({x: 10, y: AIR_Y, z: 0, w: 3, h: 2, l: 2});
+  const b = water.addBox({x: 13, y: AIR_Y, z: 0, w: 2, h: 2, l: 2});
   const units = water.units;
   const merged = water.mergeNeighbors(a);
   assert.notEqual(merged, a);
   assert.equal(water.boxes.has(a), false);
   assert.equal(water.boxes.has(b), false);
   assert.equal(water.units, units, 'a merge keeps the exact count');
-  assert.equal(water.waterAt(14, 101, 1), true);
-  assert.equal(water.waterAt(10, 100, 0), true);
+  assert.equal(water.waterAt(14, AIR_Y + 1, 1), true);
+  assert.equal(water.waterAt(10, AIR_Y, 0), true);
   const box = water.boxes.get(merged);
-  assert.deepEqual([box.x, box.y, box.z, box.w, box.h, box.l], [10, 100, 0, 5, 2, 2]);
+  assert.deepEqual([box.x, box.y, box.z, box.w, box.h, box.l], [10, AIR_Y, 0, 5, 2, 2]);
 
   // A neighbor with a different cross-section does not merge and does not bump its own revision.
-  water.addBox({x: 15, y: 100, z: 0, w: 2, h: 1, l: 2});
+  water.addBox({x: 15, y: AIR_Y, z: 0, w: 2, h: 1, l: 2});
   const was = water.revision;
   assert.equal(water.mergeNeighbors(merged), merged);
   assert.equal(water.revision, was, 'no merge, no revision');
 
   // Vertical and Z merges chain into one box.
-  const c = water.addBox({x: 20, y: 100, z: 0, w: 2, h: 2, l: 2});
-  const d = water.addBox({x: 20, y: 102, z: 0, w: 2, h: 1, l: 2});
-  const e = water.addBox({x: 20, y: 100, z: 2, w: 2, h: 3, l: 2});
+  const c = water.addBox({x: 20, y: AIR_Y, z: 0, w: 2, h: 2, l: 2});
+  const d = water.addBox({x: 20, y: AIR_Y + 2, z: 0, w: 2, h: 1, l: 2});
+  const e = water.addBox({x: 20, y: AIR_Y, z: 2, w: 2, h: 3, l: 2});
   const chained = water.mergeNeighbors(c);
   assert.notEqual(chained, c);
   assert.equal(water.boxes.has(d), false);
   assert.equal(water.boxes.has(e), false);
   const chainBox = water.boxes.get(chained);
-  assert.deepEqual([chainBox.x, chainBox.y, chainBox.z, chainBox.w, chainBox.h, chainBox.l], [20, 100, 0, 2, 3, 4]);
+  assert.deepEqual([chainBox.x, chainBox.y, chainBox.z, chainBox.w, chainBox.h, chainBox.l], [20, AIR_Y, 0, 2, 3, 4]);
 });
 
 test('random legal local transfers keep the exact count and never overlap', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 6});
-  const X0 = -9, Y0 = 100, Z0 = -9, NX = 18, NY = 6, NZ = 18;
+  const X0 = -9, Y0 = AIR_Y, Z0 = -9, NX = 18, NY = 6, NZ = 18;
   const START = 8 * 4 * 8;
   const mirror = new Uint8Array(NX * NY * NZ);
   const idx = (x, y, z) => (x - X0) + NX * ((z - Z0) + NZ * (y - Y0));
@@ -271,10 +273,11 @@ test('BoxelWater render snapshot is frozen, nearest-first, capped and range-cull
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 100});
   // Add far to near: the snapshot must sort by distance, not by id.
-  const far = water.addBox({x: 60, y: 100, z: 0, w: 10, h: 10, l: 10});    // 0.60..0.70 m
-  const near = water.addBox({x: 10, y: 100, z: 0, w: 10, h: 10, l: 10});   // 0.10..0.20 m
-  const middle = water.addBox({x: 30, y: 100, z: 0, w: 10, h: 10, l: 10}); // 0.30..0.40 m
-  const pose = {x: 0.05, y: 1.2, z: 0.05};
+  const P = world.planck;
+  const far = water.addBox({x: 60, y: AIR_Y, z: 0, w: 10, h: 10, l: 10});
+  const near = water.addBox({x: 10, y: AIR_Y, z: 0, w: 10, h: 10, l: 10});
+  const middle = water.addBox({x: 30, y: AIR_Y, z: 0, w: 10, h: 10, l: 10});
+  const pose = {x: 2.5 * P, y: (AIR_Y + 20) * P, z: 2.5 * P};
 
   const snap = water.renderSnapshot(pose);
   assert.equal(snap.revision, 3);
@@ -289,13 +292,13 @@ test('BoxelWater render snapshot is frozen, nearest-first, capped and range-cull
   assert.equal(snap.underwater, false, 'camera above the water is not underwater');
 
   assert.deepEqual(water.renderSnapshot(pose, {limit: 2}).boxes.map(b => b.x), [10, 30], 'limit caps the list');
-  assert.deepEqual(water.renderSnapshot(pose, {range: 0.3}).boxes.map(b => b.x), [10, 30], 'range culls far boxes');
-  assert.deepEqual(water.renderSnapshot(pose, {range: 0.15}).boxes.map(b => b.x), [10]);
+  assert.deepEqual(water.renderSnapshot(pose, {range: 30 * P}).boxes.map(b => b.x), [10, 30], 'range culls far boxes');
+  assert.deepEqual(water.renderSnapshot(pose, {range: 15 * P}).boxes.map(b => b.x), [10]);
   assert.equal(water.renderSnapshot(pose, {limit: 0}).count, 0);
   assert.equal(water.renderSnapshot(pose, {range: 0}).count, 0);
 
   // A camera inside a box is at distance zero; that box sorts first (the shader skips it).
-  assert.deepEqual(water.renderSnapshot({x: 0.15, y: 1.05, z: 0.05}, {limit: 1}).boxes.map(b => b.x), [10]);
+  assert.deepEqual(water.renderSnapshot({x: 15 * P, y: (AIR_Y + 5) * P, z: 5 * P}, {limit: 1}).boxes.map(b => b.x), [10]);
 
   assert.throws(() => water.renderSnapshot(null), TypeError);
   assert.throws(() => water.renderSnapshot({x: NaN, y: 1, z: 0}), TypeError);
@@ -303,12 +306,12 @@ test('BoxelWater render snapshot is frozen, nearest-first, capped and range-cull
   assert.throws(() => water.renderSnapshot(pose, {limit: 1.5}), RangeError);
 
   // The snapshot carries the current revision and follows geometry changes.
-  water.cutBox(far, {x: 60, y: 100, z: 0, w: 5, h: 10, l: 10});
+  water.cutBox(far, {x: 60, y: AIR_Y, z: 0, w: 5, h: 10, l: 10});
   const after = water.renderSnapshot(pose);
   assert.equal(after.revision, water.revision);
   assert.equal(after.count, 3, 'the cut leaves one far remainder plus the near and middle boxes');
   assert.deepEqual(after.boxes.map(b => b.x), [10, 30, 65]);
-  assert.equal(water.waterAt(60, 100, 0), false);
+  assert.equal(water.waterAt(60, AIR_Y, 0), false);
   assert.ok(near !== middle && middle !== far && near !== far);
 });
 

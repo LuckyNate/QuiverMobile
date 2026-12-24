@@ -9,7 +9,7 @@
  *
  * A Planck is the atomic volumetric spatial unit; it answers the color of the
  * solid boxel that fills a Planck (0 is air), solidity, column tops, boxel
- * edits and a fine boxel DDA raycast for digging and placing one 1 cm cube or
+ * edits and a fine boxel DDA raycast for digging and placing one 2 cm cube or
  * an n x n x n cube of boxels.
  *
  * Lookup order: a stored edit wins, then a loaded streamed tile, then the

@@ -390,7 +390,7 @@ export class BoxelStore {
    * merge so the owner of simulation payload (water motion) can transfer it.
    * @returns {{id: number, merged: boolean}}
    */
-  mergeNeighbors(id, onMerge = null) {
+  mergeNeighbors(id, onMerge = null, within = null) {
     const first = this.boxels.get(id);
     if (!first) throw new RangeError(`Unknown box ${id}`);
     if (first.kind === SOLID || first.anchored) return {id, merged: false};
@@ -408,7 +408,8 @@ export class BoxelStore {
       let pick = -1, union = null;
       for (const other of [...candidates].sort((a, b) => a - b)) {
         const b = this.boxels.get(other);
-        if (!b || b.kind !== box.kind || b.color !== box.color || b.anchored !== box.anchored) continue;
+        if (!b || (within && !within.has(b.id))) continue;
+        if (b.kind !== box.kind || b.color !== box.color || b.anchored !== box.anchored) continue;
         const candidate = canMerge(box, b);
         if (candidate) { pick = other; union = candidate; break; }
       }

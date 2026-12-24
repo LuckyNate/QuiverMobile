@@ -47,7 +47,7 @@
  * patch water and restores the anchored sea.
  *
  * A water box is `{id, x, y, z, w, h, l}` and covers the half-open range
- * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 1 cm Planck coordinates. All water
+ * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 2 cm Planck coordinates. All water
  * boxes carry the material water (`WATER_COLOR` is drawn by the renderer).
  * Water never overlaps solid terrain, an edit (`BoxelWorld.colorAt` is 0 for
  * air) or another water box. The box store validates both on every add.
@@ -376,7 +376,7 @@ export class BoxelWater {
    * one boxel are tested. Units never change.
    * @returns {number} id of the final box (the same id when nothing merged)
    */
-  mergeNeighbors(id) {
+  mergeNeighbors(id, within = null) {
     if (!this.boxes.has(id)) throw new RangeError(`Unknown water box ${id}`);
     const {id: mergedId, merged} = this.store.mergeNeighbors(id, (a, b, unionBox) => {
       const ma = this._mass(a), mb = this._mass(b);
@@ -389,7 +389,7 @@ export class BoxelWater {
         vy: (ma * va.vy + mb * vb.vy) / (ma + mb),
         vz: (ma * va.vz + mb * vb.vz) / (ma + mb)
       });
-    });
+    }, within);
     if (merged) this.revision++;
     return mergedId;
   }
@@ -681,9 +681,31 @@ export class BoxelWater {
       else if (this._reformOcean()) this.oceanRest = 0;
     }
     const motion = this.motion;
-    const boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
+    let boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
     // W4: small water bodies that touch no solid move as ballistic drops.
     const drops = this._findDrops();
+    // Touching boxes of one detached drop rejoin into one box before the
+    // pressure solve sees their shared face.
+    for (const drop of drops) {
+      if (drop.ids.length < 2) continue;
+      const own = new Set(drop.ids);
+      const residuals = [];
+      for (const id of drop.ids) if (this.dropRes.has(id)) residuals.push(this.dropRes.get(id));
+      const alive = [];
+      for (const id of drop.ids) {
+        if (!this.boxes.has(id)) continue;
+        const out = this.mergeNeighbors(id, own);
+        if (!alive.includes(out)) alive.push(out);
+      }
+      alive.sort((a, b) => a - b);
+      if (alive.length === 1 && residuals.length) {
+        for (const id of drop.ids) this.dropRes.delete(id);
+        this.dropRes.set(alive[0], residuals[0]);
+      }
+      drop.ids = alive;
+      drop.boxes = alive.map(id => this.boxes.get(id));
+    }
+    boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
     const dropCols = new Set();
     for (const drop of drops) {
       for (const b of drop.boxes) for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++)

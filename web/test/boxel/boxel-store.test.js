@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, WATER_COLOR, WORLD_FLOOR_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
+import {fieldSeaLevelBoxels} from '../../src/engine/boxel/terrain-field.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelStore, Boxel, Mixel, boxesIntersect} from '../../src/engine/boxel/boxel-store.js';
@@ -91,21 +92,24 @@ test('BoxelWater boxes, sea, ocean patch and render snapshot all read the one st
   assert.ok([...deep.store.sea.values()].every(b => b.kind === 'water' && b.anchored === true));
   assert.equal(deep.store.waterAt(0, 0, 0), false);
   // A water box that would overlap an anchored sea box is rejected by the store.
-  const s = [...deep.store.sea.values()].find(b => deep.columnTop(b.x + 1200, b.z + 1200) < 4000);
+  const seaRow = fieldSeaLevelBoxels(deep.field);
+  const deepRow = seaRow - 1000;
+  const s = [...deep.store.sea.values()].find(b => deep.columnTop(b.x + 1200, b.z + 1200) < deepRow);
   assert.ok(s);
-  assert.throws(() => sea.addBox({x: s.x + 1200, y: 5000, z: s.z + 1200, w: 2, h: 2, l: 2}), /anchored sea/);
+  assert.throws(() => sea.addBox({x: s.x + 1200, y: deepRow, z: s.z + 1200, w: 2, h: 2, l: 2}), /anchored sea/);
 });
 
 test('store boxels never overlap and every size conversion uses world.planck', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: 110, z: 0, w: 3, h: 2, l: 2});
-  water.addBox({x: 10, y: 110, z: 0, w: 2, h: 2, l: 2});
+  const y = Math.round(1 / PLANCK_METRES) + 10;
+  water.addBox({x: 0, y, z: 0, w: 3, h: 2, l: 2});
+  water.addBox({x: 10, y, z: 0, w: 2, h: 2, l: 2});
   const boxes = [...world.store.activeWater.values()];
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++)
     assert.equal(boxesIntersect(boxes[i], boxes[j]), false);
   assert.equal(world.planck, PLANCK_METRES);
   assert.equal(new BoxelWorld().floorMetres, WORLD_FLOOR_METRES);
-  assert.throws(() => world.store.addWater({x: 0, y: 110, z: 0, w: 1, h: 1, l: 1}), /overlaps water/);
+  assert.throws(() => world.store.addWater({x: 0, y, z: 0, w: 1, h: 1, l: 1}), /overlaps water/);
   assert.throws(() => world.store.addWater({x: 0, y: 0, z: 0, w: 1, h: 1, l: 1}), /overlaps solid/);
 });

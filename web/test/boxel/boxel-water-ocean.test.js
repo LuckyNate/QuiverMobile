@@ -11,8 +11,10 @@ import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
 /** Deep open water ~139 m from home (74 m deep, 38 sea boxes around it). */
 const DEEP = {x: 179.5, y: 1.7, z: 91.9};
 const DT = WATER_FIXED_STEP;
-const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS, ROW = 10000;
+const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS;
 const P = new BoxelWorld().planck;
+/** Sea level boxel row from the world floor datum and planck. */
+const ROW = Math.round((0 - new BoxelWorld().floorMetres) / P);
 
 function ledgerError(water) {
   const m = water.momentum(), l = water.ledger;

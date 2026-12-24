@@ -21,8 +21,8 @@ import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
 import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 
-test('one Planck is a 1 cm atomic volume', () => {
-  assert.equal(PLANCK_METRES, 0.01, 'the Planck cube is 1 cm on each edge');
+test('one Planck is a 2 cm atomic volume', () => {
+  assert.equal(PLANCK_METRES, 0.02, 'the Planck cube is 2 cm on each edge');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
   assert.ok(BLUR_METRES > 0, 'haze starts at a positive distance');
   assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
@@ -136,7 +136,8 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.equal(WORLD_FLOOR_METRES, -100, 'boxel row 0 sits at -100 m');
   assert.equal(WORLD_TOP_METRES, 100);
   assert.equal(f.floorMetres, WORLD_FLOOR_METRES);
-  assert.equal(fieldSeaLevelBoxels(f), 10000, 'sea level is the top of boxel row 9999');
+  const seaRow = Math.round((SEA_LEVEL_METRES - WORLD_FLOOR_METRES) / PLANCK_METRES);
+  assert.equal(fieldSeaLevelBoxels(f), seaRow, 'sea level is the first boxel row above sea level');
   assert.ok(Math.abs(heightAt(HOME_X, HOME_Z) - 8.05) < 0.05, 'the home rise keeps its elevation of about 8 m');
   // Far from home the shelf lifts regions above sea level and pulls others below it.
   let lo = Infinity, hi = -Infinity, sea = 0, land = 0;
@@ -157,25 +158,25 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   // A deep sea column: every row from the terrain top up to sea level is water.
   const swx = Math.round(deepSea.x / PLANCK_METRES), swz = Math.round(deepSea.z / PLANCK_METRES);
   const top = fieldHeightBoxels(f, swx, swz) - 1;
-  assert.ok(top < 9999, 'terrain top is under sea level');
+  assert.ok(top < seaRow - 1, 'terrain top is under sea level');
   assert.equal(fieldSeaAt(f, swx, top, swz), false, 'terrain top is solid, not water');
-  for (let wy = top + 1; wy < 10000; wy++) assert.equal(fieldSeaAt(f, swx, wy, swz), true, 'water row ' + wy);
-  assert.equal(fieldSeaAt(f, swx, 10000, swz), false, 'above sea level is air');
+  for (let wy = top + 1; wy < seaRow; wy++) assert.equal(fieldSeaAt(f, swx, wy, swz), true, 'water row ' + wy);
+  assert.equal(fieldSeaAt(f, swx, seaRow, swz), false, 'above sea level is air');
   assert.ok(Math.abs(fieldSeaDepthMetres(f, swx, swz) - (SEA_LEVEL_METRES - fieldColumnTopMetres(f, swx, swz))) < 1e-9);
   assert.ok(fieldSeaDepthMetres(f, swx, swz) > 60, 'deep sea at least 60 m deep');
   // A land column: no sea water at all.
   const lwx = Math.round(highLand.x / PLANCK_METRES), lwz = Math.round(highLand.z / PLANCK_METRES);
   const ltop = fieldHeightBoxels(f, lwx, lwz) - 1;
-  assert.ok(ltop > 10000, 'high land is above sea level');
+  assert.ok(ltop > seaRow, 'high land is above sea level');
   assert.equal(fieldSeaAt(f, lwx, ltop + 1, lwz), false);
-  assert.equal(fieldSeaAt(f, lwx, 9999, lwz), false);
+  assert.equal(fieldSeaAt(f, lwx, seaRow - 1, lwz), false);
   assert.equal(fieldSeaAt(f, lwx, ltop, lwz), false);
   assert.equal(fieldSeaDepthMetres(f, lwx, lwz), 0);
   // The world and the player use the floor datum: boxel row 0 is -100 m, flight ceiling 100 m.
   const w = new BoxelWorld();
   assert.equal(w.floorMetres, WORLD_FLOOR_METRES);
   assert.equal(w.topMetres, WORLD_TOP_METRES);
-  assert.equal(w.maxBoxelY, 20000, 'edits reach from -100 m up to 100 m');
+  assert.equal(w.maxBoxelY, Math.round((WORLD_TOP_METRES - WORLD_FLOOR_METRES) / PLANCK_METRES), 'edits reach from -100 m up to 100 m');
   const p = new BoxelPlayer({world: w});
   assert.equal(p.minFeet, WORLD_FLOOR_METRES);
   assert.equal(p.maxFeet, WORLD_TOP_METRES);
