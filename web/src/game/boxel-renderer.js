@@ -100,9 +100,19 @@ struct Hit {
   int level;
 };
 
+// Per-cell grain in [0, 1). A 32-bit integer hash: no sin() and no float
+// precision dependence, so mobile GPUs keep the grain at large world
+// coordinates just like desktop.
 float hashCell(ivec3 p, int level) {
-  vec3 v = vec3(p) + vec3(float(level) * 31.7, float(level) * 17.3, float(level) * 11.1);
-  return fract(sin(dot(v, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+  uint h = 0x9e3779b9u;
+  h = (h ^ uint(p.x)) * 0x85ebca6bu;
+  h = (h ^ uint(p.y)) * 0xc2b2ae35u;
+  h = (h ^ uint(p.z)) * 0x7feb352du;
+  h = (h ^ uint(level)) * 0x846ca68bu;
+  h = (h ^ (h >> 16u)) * 0x7feb352du;
+  h = (h ^ (h >> 15u)) * 0x846ca68bu;
+  h = h ^ (h >> 16u);
+  return float(h & 0xffffu) / 65536.0;
 }
 
 // RGB of a boxel color int (0xRRGGBB).

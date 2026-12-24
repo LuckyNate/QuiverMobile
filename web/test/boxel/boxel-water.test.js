@@ -325,6 +325,8 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'));
   assert.ok(src.includes('cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);'), 'per-cell grain at every distance');
   assert.ok(!src.includes('farCol'), 'terrain never blends to a smooth far color');
+  assert.ok(src.includes('h = (h ^ uint(p.x)) * 0x85ebca6bu;'), 'grain uses the integer hash');
+  assert.ok(!src.includes('43758'), 'grain hash never calls sin() on large coordinates');
 });
 
 test('the static demo pond is a valid water box on the default world', () => {
