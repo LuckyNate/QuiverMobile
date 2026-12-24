@@ -45,9 +45,8 @@
  * every level of detail. Haze fades the view from `BLUR_METRES` to
  * `HAZE_METRES`.
  *
- * The internal resolution adapts to the frame rate (quality 0.4..1, at most
- * MAX_PIXELS internal pixels) so the view stays usable on slow GPUs: two
- * frames slower than 50 ms lower it by 20 % each time.
+ * The internal resolution adapts to the frame rate (quality 0.5..1) so the
+ * view stays usable on slow GPUs.
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
@@ -55,8 +54,8 @@ import {
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 
-const MAX_PIXELS = 480000;
-const MIN_QUALITY = 0.4;
+const MAX_PIXELS = 700000;
+const MIN_QUALITY = 0.5;
 
 const VERTEX = `#version 300 es
 void main(){
@@ -484,10 +483,10 @@ export class BoxelRenderer {
     const gap = now - this.lastFrame;
     this.lastFrame = now;
     if (gap > 0 && gap < 1200) {
-      if (gap > 50) {
+      if (gap > 110) {
         this.slowFrames++;
         this.fastFrames = 0;
-      } else if (gap < 40) {
+      } else if (gap < 45) {
         this.fastFrames++;
         this.slowFrames = 0;
       } else {
