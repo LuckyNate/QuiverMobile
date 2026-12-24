@@ -81,7 +81,8 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   for (int i = 0; i < 24; i++) {
     float top = coarseTop(col, c);
     int hc = int(floor((top - FLOOR) / c + 0.5));
-    if (q.y > top + c) break; // the ray is clear of the terrain here
+    // Do not stop at a column whose top is below the ray: on the far side
+    // of a crest the next columns stand up above the ray again.
     if (hc > 0 && q.y < top) {
       float tHit = tEnter;
       vec3 nHit = nEnter;
