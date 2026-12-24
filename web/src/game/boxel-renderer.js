@@ -13,7 +13,7 @@
  * draws the sea analytically from the field: sea level is elevation 0 m, and
  * every column whose terrain is below sea level is water from sea level down
  * to the terrain (tinted by depth). From below sea level the view gets an
- * underwater tint and the sea floor shows.
+ * underwater colour filter and the sea floor shows with its boxel grain.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
  * boxel the shader evaluates the field curve (any curve record supplies the
@@ -363,8 +363,10 @@ void main() {
     vec3 wc = colorRgb(WATER_COLOR) * litW;
     c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));
   }
-  // Below sea level: tint the sea floor and the sky seen through the surface.
-  if (ro.y < SEA) c = mix(c, vec3(0.06, 0.26, 0.34), 0.55);
+  // Below sea level: filter the view blue-green so it reads as under water.
+  // Multiply instead of mixing to a flat colour, so the boxel grain and the
+  // material colours keep their contrast and never smooth out.
+  if (ro.y < SEA) c *= vec3(0.30, 0.62, 0.78);
   outColor = vec4(c, 1.0);
 }`;
 };

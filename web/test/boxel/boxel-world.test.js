@@ -179,7 +179,7 @@ test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills ev
   const p = new BoxelPlayer({world: w});
   assert.equal(p.minFeet, WORLD_FLOOR_METRES);
   assert.equal(p.maxFeet, WORLD_TOP_METRES);
-  // The renderer shader carries the floor datum, the sea plane and the underwater tint.
+  // The renderer shader carries the floor datum, the sea plane and the underwater filter.
   const src = boxelFragmentSource(f);
   assert.ok(src.includes(`const float FLOOR = ${WORLD_FLOOR_METRES}.0;`));
   assert.ok(src.includes(`const float SEA = ${SEA_LEVEL_METRES}.0;`));
@@ -187,7 +187,8 @@ test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills ev
   assert.ok(src.includes('bool seaHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out float depth)'));
   assert.ok(src.includes('if (seaHit(ro, rd, tW, tSea, seaDepth)) {'));
   assert.ok(src.includes('vec3 wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
-  assert.ok(src.includes('if (ro.y < SEA) c = mix(c, vec3(0.06, 0.26, 0.34), 0.55);'));
+  assert.ok(src.includes('if (ro.y < SEA) c *= vec3(0.30, 0.62, 0.78);'));
+  assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
 });
 
