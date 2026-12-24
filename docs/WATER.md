@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation), W3 (sparse layered pressure, momentum ledger, solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes, the boxel sea and the dynamic ocean patch that reacts to the player) are implemented. W5 is design only. The sea is boxel water too: anchored coarse sea boxels (water boxels with `anchored: true`) live in the world's one `BoxelStore` and are drawn from the same render snapshot (section 9.5). `BoxelWater` is the solver over the water boxels of that store; sea, ocean patch, wake and splash are all water boxels there.**
+**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation), W3 (sparse layered pressure, momentum ledger, solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes, the boxel sea and the dynamic ocean patch that reacts to the player) are implemented. W5 is design only. The sea is boxel water too: anchored coarse sea boxels (water boxels with `anchored: true`) live in the world's one `BoxelStore` and are drawn from the same render snapshot (section 9.5). `BoxelWater` is the solver over the water boxels of that store; sea, ocean patch, wake and splash are all water boxels there. The same store and snapshot carry `sand` boxels as a third kind: `BoxelSand` steps them (fall, slide to 45 degrees, mound, sleep/wake, sink in water by displacing water boxels) and the snapshot carries each sand box's own colour for the opaque sand shader branch.**
 
 This document is the revised water simulation specification for the shipped 2 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -156,8 +156,9 @@ The solution is the last two combined with Plancks' integer occupancy transport,
 | Terrain solid | `terrain-field.js` (pure) | Column top `top(wx, wz) = fieldColumnTop(field, wx, wz)`; a boxel is solid when `wy <= top` | No |
 | Edited solid or hole | `BoxelEdits` (`boxel-world.js`) | Per-column `Map(y -> color)`; color 0 is a dug hole; other colors are placed solid boxels | No |
 | Water | `BoxelWater` over `BoxelStore` | Store water boxels in fine Planck coordinates; `anchored: true` for sea, `kind: 'water'`, `color: WATER_COLOR` | Yes, the solver changes its water boxels |
+| Sand | `BoxelSand` over `BoxelStore` | Store sand boxels in fine Planck coordinates; `kind: 'sand'`, own `color` (default `SAND_COLOR`), `anchored: false` | Yes, the solver cuts and inserts its sand boxels and swaps with water boxels |
 
-A solid query for water is `world.colorAt(wx, wy, wz) !== 0` (edit wins, then field at streamer level 0; the streamed tiles equal the field there). A committed water Planck is always in air: it never overlaps terrain, an edit or another water box.
+A solid query for water is `world.colorAt(wx, wy, wz) !== 0` (edit wins, then field at streamer level 0; the streamed tiles equal the field there). A committed water Planck is always in air: it never overlaps terrain, an edit, another water box or a sand box. A committed sand Planck likewise never overlaps terrain, an edit, water, sea or another sand box.
 
 A **water box** is a `Boxel` record with extents `x, y, z, w, h, l`, `kind: 'water'`, `color: WATER_COLOR` and `anchored` (true for sea boxes). It covers the half-open range `[x, x+w) x [y, y+h) x [z, z+l)` in fine 2 cm Plancks. `w`, `h`, `l` are positive integers. The store owns its id, add, cut, merge and overlap rules.
 
@@ -179,7 +180,7 @@ One 2 cm Planck holds 8 mL and about 8 g of water. A 100 x 100 x 100 Planck box 
 
 | Id | Invariant | Enforced by |
 | --- | --- | --- |
-| I1 | Each Planck is empty, solid terrain or edited solid, or water. No overlaps. | `addBox` and commit validation against `world.colorAt` and the water index |
+| I1 | Each Planck is empty, solid terrain or edited solid, water or sand. No overlaps. | `addBox`/`addSand` and commit validation against `world.colorAt` and the water/sand indexes |
 | I2 | Water boxes are pairwise disjoint in committed state. | Commit validation on the proposal snapshot; tests over random operations |
 | I3 | In a closed system with no authorized source or sink, the total water Planck count is exactly constant. | Integer proposals; per-component removal and insertion balance; tests |
 | I4 | A converging water-water or water-solid contact is a collision. No penetration then correction. | Swept span validation before commit; solid moves reject impossible displacement |
@@ -194,7 +195,7 @@ One 2 cm Planck holds 8 mL and about 8 g of water. A 100 x 100 x 100 Planck box 
 
 ### 5.1 Water box store
 
-`BoxelWater` reads and updates the water boxels of the world's one `BoxelStore` (`engine/boxel/boxel-store.js`). `BoxelWater.boxes` is the store's dynamic water view, `BoxelWater.sea` its anchored water view (the `anchored` flag is a boxel property) and `units` the store's exact dynamic water boxel count. The store owns add, remove, cut, merge, overlap and identity; operations:
+`BoxelWater` reads and updates the water boxels of the world's one `BoxelStore` (`engine/boxel/boxel-store.js`). `BoxelWater.boxes` is the store's dynamic water view, `BoxelWater.sea` its anchored water view (the `anchored` flag is a boxel property) and `units` the store's exact dynamic water boxel count. The same store also holds the sand boxels (`kind: 'sand'`, `BoxelSand.boxes`, `sandUnits`); the store owns add, remove, cut, merge, overlap and identity for every kind. A sand boxel that rests above a water cell swaps with it in `BoxelSand`: the sand moves down one cell, the displaced water boxel is inserted into the sand's old cell, and both exact counts stay constant. Store operations for water:
 
 | Operation | Behavior |
 | --- | --- |
@@ -382,14 +383,14 @@ At 2 cm resolution, water's capillary length (about 2.7 mm) is well below one Pl
 
 ```
 {
-  revision,                                water revision this snapshot describes
-  count,                                   boxes in the list, <= limit
-  boxes: [{x, y, z, w, h, l, sea}, ...],   fine Planck coordinates, nearest first
-  underwater                               true when the camera is inside water
+  revision,                                       water revision + store sand revision this snapshot describes
+  count,                                          boxes in the list, <= limit
+  boxes: [{x, y, z, w, h, l, kind, color, sea}],  fine Planck coordinates, nearest first
+  underwater                                      true when the camera is inside water
 }
 ```
 
-Each box is either a dynamic water box (`sea: false`) or an anchored sea box (`sea: true`, section 9.5). Boxes are culled to `range` around the camera (distance from the camera to the closest point of the box), sorted by that distance, then dynamic before sea, then by box id, and cut at `limit`. Boxes behind the camera are kept if their closest point is within range; the shader rejects them per ray. `underwater` is true when the camera pose is inside a dynamic box, or inside the sea volume (below the sea surface boxel row and above the terrain top of the camera column). The snapshot is the only water data the renderer reads.
+Each box is a dynamic water box (`kind: 'water'`, `sea: false`), an anchored sea box (`kind: 'water'`, `sea: true`, section 9.5), or a sand box (`kind: 'sand'`, `sea: false`, its own `color`). Boxes are culled to `range` around the camera (distance from the camera to the closest point of the box), sorted by that distance, then dynamic before sea, then by box id, and cut at `limit`. Boxes behind the camera are kept if their closest point is within range; the shader rejects them per ray. `underwater` is true when the camera pose is inside a dynamic water box, or inside the sea volume (below the sea surface boxel row and above the terrain top of the camera column); sand boxes are not water. The snapshot is the only water, sea and sand data the renderer reads.
 
 ### 9.2 Shader water block
 
@@ -400,11 +401,11 @@ const int WATER_BOXES = 64;
 const int WATER_COLOR = 0x2a8fb0;
 uniform int uWaterCount;
 uniform int uUnderwater;               // 1 inside water, 0 above it
-uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres, w: 1 sea box, 0 dynamic
-uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres
+uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres, w: 1 sea box, 0 dynamic water or sand
+uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres, w: sand colour, 0 for water and sea
 ```
 
-Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. A dynamic box gets a simple sun and sky shade from `WATER_COLOR`; a sea box (`uWaterMin.w > 0.5`) fills the cell from sea level down to the terrain, so its hit is tinted by `seaDepth = wTop - terrainHeight(p.xz)` from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` with the same sun factor as before. Both get the distance haze of terrain. A camera inside a box gets no hit for that box (entry behind the near plane); when the snapshot says `underwater`, the shader skips sea boxes so the sea volume shows the seabed, and multiplies the final colour by `(0.30, 0.62, 0.78)`. The terrain code, LOD and haze logic do not change. The shader has no analytic sea plane or `SEA`/`SEA_BOXELS` constants.
+Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest entry `tW < tT` wins. A dynamic water box gets a simple sun and sky shade from `WATER_COLOR`; a sea box (`uWaterMin.w > 0.5`) fills the cell from sea level down to the terrain, so its hit is tinted by `seaDepth = wTop - terrainHeight(p.xz)` from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` with the same sun factor as before. A sand box (`uWaterMax.w > 0.5`, `sea: false`) carries its colour as `-color` in `topY` and draws as an opaque face-shaded box using `colorRgb(int(-wTop + 0.5))`; it is not skipped underwater. All get the distance haze of terrain. A camera inside a box gets no hit for that box (entry behind the near plane); when the snapshot says `underwater`, the shader skips sea boxes so the sea volume shows the seabed, and multiplies the final colour by `(0.30, 0.62, 0.78)`. The terrain code, LOD and haze logic do not change. The shader has no analytic sea plane or `SEA`/`SEA_BOXELS` constants.
 
 `render(pose, water = null)` stays backward compatible: with no snapshot the shader behaves exactly as before.
 

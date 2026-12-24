@@ -241,6 +241,7 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out
     got = true;
     seaBox = uWaterMin[i].w > 0.5;
     topY = uWaterMax[i].y;
+    if (uWaterMax[i].w > 0.5) topY = -uWaterMax[i].w;
     if (tmin.x >= tmin.y && tmin.x >= tmin.z) nHit = vec3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
     else if (tmin.y >= tmin.z) nHit = vec3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
     else nHit = vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
@@ -316,6 +317,10 @@ export class BoxelMainSource {
       vec3 deep = colorRgb(WATER_COLOR);
       vec3 shallow = vec3(0.33, 0.70, 0.70);
       wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
+    } else if (wTop < -0.5) {
+      // Sand box: an opaque coloured box using its own boxel colour.
+      float litSand = 0.64 + 0.44 * max(dot(nW, SUN), 0.0);
+      wc = colorRgb(int(-wTop + 0.5)) * litSand;
     } else {
       float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;

@@ -42,6 +42,7 @@ export class Boxel {
     if (!KINDS.has(kind)) throw new RangeError(`Boxel kind must be solid, water or sand`);
     if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
       throw new RangeError(`Boxel color must be an integer 0..${MAX_COLOR}`);
+    if (kind === SAND && color === 0) throw new RangeError(`Sand boxel color must be an integer 1..${MAX_COLOR}`);
     this.id = id;
     this.x = x; this.y = y; this.z = z;
     this.w = w; this.h = h; this.l = l;
@@ -199,6 +200,8 @@ export class BoxelStore {
     this.sand = new Map();
     this.sandIndex = new Map();
     this.sandUnits = 0;
+    /** Bumped on every sand geometry change (the snapshot revision includes it). */
+    this.sandRevision = 0;
     /** Monotonic identity for dynamic boxels (water, sea, sand). */
     this.nextId = 1;
     /** Monotonic identity for solid edit boxels (negative, so dynamic ids start at 1). */
@@ -283,6 +286,7 @@ export class BoxelStore {
       this.sand.set(box.id, box);
       this._indexAdd(this.sandIndex, box.id, box);
       this.sandUnits += box.w * box.h * box.l;
+      this.sandRevision++;
     }
     if (bump) this.revision++;
     return box;
@@ -341,6 +345,7 @@ export class BoxelStore {
       this.sand.delete(id);
       this._indexRemove(this.sandIndex, id, box);
       this.sandUnits -= box.w * box.h * box.l;
+      this.sandRevision++;
     }
     this.boxels.delete(id);
     this.revision++;
@@ -644,8 +649,8 @@ export class BoxelStore {
 
   /** Public add of one sand box. Returns its new id. */
   addSand(box, color = SAND_COLOR) {
-    if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
-      throw new RangeError(`Sand color must be an integer 0..${MAX_COLOR}`);
+    if (!Number.isInteger(color) || color < 1 || color > MAX_COLOR)
+      throw new RangeError(`Sand color must be an integer 1..${MAX_COLOR}`);
     this.assertCanAddSand(box);
     return this.insertSandBox(box, color).id;
   }

@@ -286,8 +286,9 @@ test('BoxelWater render snapshot is frozen, nearest-first, capped and range-cull
   assert.equal(Object.isFrozen(snap.boxes), true);
   for (const b of snap.boxes) assert.equal(Object.isFrozen(b), true);
   assert.deepEqual(snap.boxes.map(b => b.x), [10, 30, 60], 'nearest first');
-  assert.deepEqual(Object.keys(snap.boxes[0]).sort(), ['h', 'l', 'sea', 'w', 'x', 'y', 'z']);
-  assert.ok(snap.boxes.every(b => b.id === undefined), 'snapshot boxes carry geometry only');
+  assert.deepEqual(Object.keys(snap.boxes[0]).sort(), ['color', 'h', 'kind', 'l', 'sea', 'w', 'x', 'y', 'z']);
+  assert.ok(snap.boxes.every(b => b.id === undefined), 'snapshot boxes carry geometry, kind and colour only');
+  assert.ok(snap.boxes.every(b => b.kind === 'water' && b.color === WATER_COLOR), 'water boxes carry their colour property');
   assert.ok(snap.boxes.every(b => b.sea === false), 'dynamic boxes are not sea boxes');
   assert.equal(snap.underwater, false, 'camera above the water is not underwater');
 

@@ -82,7 +82,7 @@ import {
   EYE, HEAD, FOOT_RADIUS
 } from './boxel-spec.js';
 import {
-  BoxelStore, BOXEL_CELL_BOXELS, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge,
+  BoxelStore, BOXEL_CELL_BOXELS, SAND, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge,
   boxUnits
 } from './boxel-store.js';
 
@@ -2194,15 +2194,20 @@ export class BoxelWater {
       box.x >= oc.x - C && box.x + box.w <= oc.x + oc.w + C &&
       box.z >= oc.z - C && box.z + box.l <= oc.z + oc.l + C;
     for (const box of this.boxes.values()) rank(box, oceanWater(box));
+    for (const box of this.store.sand.values()) rank(box, false);
     for (const box of this.sea.values()) rank(box, true);
     ranked.sort((a, b) => a.distance2 - b.distance2 || a.sea - b.sea || a.id - b.id);
     const boxes = ranked.slice(0, limit).map(({box, sea}) => Object.freeze({
-      x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l, sea: sea === 1
+      x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l,
+      kind: box.kind === SAND ? 'sand' : 'water',
+      color: box.kind === SAND ? box.color : (box.color || WATER_COLOR),
+      sea: sea === 1
     }));
     // Underwater camera: inside any water box, or in the sea volume (below
-    // sea level and above the terrain top of its column).
+    // sea level and above the terrain top of its column). Sand is not water.
     let underwater = false;
     for (const {box} of ranked) {
+      if (box.kind === SAND) continue;
       if (pose.x >= box.x * P && pose.x < (box.x + box.w) * P &&
           pose.y >= box.y * P + F && pose.y < (box.y + box.h) * P + F &&
           pose.z >= box.z * P && pose.z < (box.z + box.l) * P) { underwater = true; break; }
@@ -2216,7 +2221,7 @@ export class BoxelWater {
       }
     }
     return Object.freeze({
-      revision: this.revision,
+      revision: this.revision + this.store.sandRevision,
       count: boxes.length,
       boxes: Object.freeze(boxes),
       underwater

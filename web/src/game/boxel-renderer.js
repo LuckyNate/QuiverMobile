@@ -9,8 +9,10 @@
  * (`fieldGlsl`), so the GPU and the CPU mirror evaluate the same curve and
  * material numbers. `render(pose, water)` also reads one frozen water render
  * snapshot (docs/WATER.md): up to `WATER_RENDER_BOXES` water boxes, tested
- * with a slab test in the same shader before the terrain hit. The sea is a
- * set of anchored coarse boxel-water boxes in the same snapshot (`sea: true`),
+ * with a slab test in the same shader before the terrain hit. The same
+ * snapshot also carries sand boxes (`kind: 'sand'`, their own `color`), drawn
+ * as opaque coloured boxes; the sea is a set of anchored coarse boxel-water
+ * boxes in the same snapshot (`sea: true`),
  * built around the camera by `BoxelWater.rebuildSea`: each sea box runs from
  * the world floor up to sea level, and a sea hit is tinted by the water depth
  * above the terrain. When the snapshot says the camera is underwater (inside
@@ -251,7 +253,9 @@ export class BoxelRenderer {
       for (let i = 0; i < waterCount; i++) {
         const b = waterBoxes[i], o = i * 4;
         min[o] = b.x * P; min[o + 1] = b.y * P + F; min[o + 2] = b.z * P; min[o + 3] = b.sea ? 1 : 0;
-        max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P + F; max[o + 2] = (b.z + b.l) * P; max[o + 3] = 0;
+        max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P + F; max[o + 2] = (b.z + b.l) * P;
+        // uWaterMax.w carries a sand boxel's own colour (0 for water and sea).
+        max[o + 3] = b.kind === 'sand' ? b.color : 0;
       }
       gl.uniform4fv(this.u.waterMin, min);
       gl.uniform4fv(this.u.waterMax, max);

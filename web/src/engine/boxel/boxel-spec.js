@@ -74,6 +74,15 @@ export const STONE_COLOR = 0x707378;
 export const ROCK_COLOR = 0x716b61;
 export const SAND_COLOR = 0xd8c48f;
 export const SNOW_COLOR = 0xe8eef4;
+/** Sand boxels: a loose granular third kind in the one store. */
+export const SAND_FIXED_STEP = 1 / 60;
+export const SAND_MAX_SUBSTEPS = 4;
+/** Maximum fall layers one sand cell moves in a fixed step. */
+export const SAND_MAX_FALL_LAYERS = 8;
+/** Quiet sand substeps before the sand body sleeps. */
+export const SAND_REST_STEPS = 2;
+/** Sand angle of repose: 1 horizontal boxel per 1 vertical boxel (45 degrees). */
+export const SAND_REPOSE_RUN = 1;
 /** Color of the boxel placed by a place edit: a warm sandstone, so placed
  * cubes stand apart from the green ground and the grey stone. */
 export const PLACE_COLOR = 0xc98a4b;

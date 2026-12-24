@@ -39,6 +39,7 @@ import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelWater} from '../engine/boxel/boxel-water.js';
+import {BoxelSand} from '../engine/boxel/boxel-sand.js';
 import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
@@ -95,6 +96,7 @@ export class BoxelSandbox {
     this.streamer = createStreamer(this.world.field);
     this.world.setStreamer(this.streamer);
     this.water = new BoxelWater({world: this.world});
+    this.sand = new BoxelSand({world: this.world});
     try {
       this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
     } catch (err) {
@@ -191,6 +193,7 @@ export class BoxelSandbox {
       x: this.player.x, y: this.player.feet, z: this.player.z,
       vx, vy: this.player.vy, vz
     }});
+    this.sand.step(dt);
     return events;
   }
 
