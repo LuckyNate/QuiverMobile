@@ -104,7 +104,7 @@ Pure constants and two pure helpers. Groups:
 | Group | Constants | Meaning |
 | --- | --- | --- |
 | Atomic volume | `PLANCK_METRES` 0.01, `MAX_COLOR` 0xffffff | 1 cm Planck edge; highest color value; color 0 is air |
-| View | `SCREEN_PIXEL_SIZE` 1, `LOD_LEVELS` 6, `VIEW_METRES` 90, `CLEAR_METRES` 5, `BLUR_METRES` 22, `HAZE_METRES` 55 | pixels per cell before coarsening, levels, ray reach, clear cube radius, full-blur distance, haze end |
+| View | `SCREEN_PIXEL_SIZE` 1, `LOD_LEVELS` 6, `VIEW_METRES` 90, `BLUR_METRES` 22, `HAZE_METRES` 55 | pixels per cell before coarsening, levels, ray reach, haze start, haze end |
 | Materials | `AIR` 0, `SOIL` 1, `GRASS` 2, `STONE` 3, `ROCK` 4, `SAND` 5, `SNOW` 6, `GRASS_DRY` 7, `GRASS_LUSH` 8 | material ids |
 | Colors | `GRASS_COLOR` `0x307829`, `GRASS_DRY_COLOR` `0x5f8a36`, `GRASS_LUSH_COLOR` `0x1f5a23`, `SOIL_COLOR` `0x634024`, `STONE_COLOR` `0x707378`, `ROCK_COLOR` `0x716b61`, `SAND_COLOR` `0xd8c48f`, `SNOW_COLOR` `0xe8eef4`, `PLACE_COLOR` `0xc98a4b` | sRGB boxel colors |
 | Layers | `SOIL_DEPTH` 2, `ROCK_DEPTH` 4 | boxels under a soft top / under a rock top before stone |
@@ -315,9 +315,9 @@ colorAt(wx, wy, wz):
 `new BoxelRenderer({canvas, world})` accepts a `BoxelWorld` (it reads `world.field`) or a field record. The fragment shader is built once: `boxelFragmentSource(field)` injects `fieldGlsl(field)` (the GLSL twin of stages 1 and 2) and uses `field.marchSlope`; the renderer never reads streamed tiles, edits or any CPU boxel array. `render(pose, water)` also reads one frozen water render snapshot (docs/WATER.md, W1): up to `WATER_RENDER_BOXES` water boxes, tested with a slab test before the terrain hit; with no snapshot the shader is unchanged. One ray per screen pixel:
 
 1. `marchBase`: step the smooth curve with clearance-sized steps `clear / (SLOPE - rd.y)`, at least half a level cell. When the ray is within 1.5 cells of the smooth surface, `probeBoxels` walks the coarse columns of the current level. If the ray skims along a hillside until the 192-step cap, a catch-all hits the closest column when it is still within the boxel band, so no sky leaks through in thin seams.
-2. The hit column gets its surface material and color from the GLSL twin (`surfaceMaterial`, `layerColor`), hill light from the gradient, blotchy tone on rock and stone, and a gentle per-cell grain near the camera. Boxel rows and coarse cells use the `FLOOR` datum (`-30 m` for the seeded field) exactly like the CPU field.
+2. The hit column gets its surface material and color from the GLSL twin (`surfaceMaterial`, `layerColor`), hill light from the gradient, blotchy tone on rock and stone, and a gentle per-cell grain at every distance. Boxel rows and coarse cells use the `FLOOR` datum (`-30 m` for the seeded field) exactly like the CPU field.
 3. **Sea:** from above sea level a downward ray meets the plane `y = SEA` (0 m) where the terrain column is below sea level (`seaHit`); the sea then fills the column down to the terrain, so the depth (`SEA - terrain top`) mixes the surface color from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` (`0x2a8fb0`). A sea hit limits the water box list like a terrain hit does. Below sea level (`ro.y < SEA`) the sea plane is skipped, the sea floor shows, and the color is tinted toward `(0.06, 0.26, 0.34)` by 0.55 so the view reads as under water. Water boxes from the snapshot are converted to world metres with `FLOOR` on y.
-4. Inside `CLEAR_METRES` the view gets a per-boxel grain; from `CLEAR_METRES` to `BLUR_METRES` it blends to smooth low-poly-free hills of the same material color; haze takes over to `HAZE_METRES`.
+4. Every hit keeps a gentle per-cell grain, its layer color on side faces and no dark seams; the terrain never blends to smooth hills, so the boxel mosaic stays visible to the view edge. Haze fades the view from `BLUR_METRES` to `HAZE_METRES`.
 5. `resize` caps the internal buffer at `MAX_PIXELS` (700 000); `render` adapts `quality` between `MIN_QUALITY` (0.5) and 1 from frame time (drops by 0.8 after two frames slower than 110 ms, rises by 1.05 after 20 frames faster than 45 ms).
 
 ### 4.3 App shell and frame sequence
@@ -356,7 +356,7 @@ Focus at the home spot `(x, z) = (4, -4)` m with the default spec:
 
 | Invariant | Test file | Test |
 | --- | --- | --- |
-| 1 cm Planck, LOD levels, clear/blur distances | `web/test/boxel/boxel-world.test.js` | "one Planck is a 1 cm atomic volume" |
+| 1 cm Planck, LOD levels, haze distances | `web/test/boxel/boxel-world.test.js` | "one Planck is a 1 cm atomic volume" |
 | Material -> color table, layers, air 0, CPU/GLSL twin | world test | "terrain layers give solid boxels a color property..." |
 | Surface rule matches slope, height and tone over the seeded world; all six surfaces appear | world test | "terrain surface materials vary with height, slope and grass tone..." |
 | +/-30 m relief around sea level 0, sea water in every row below sea level down to the terrain, floor datum, sea shader | world test | "terrain spans about -30 m to +30 m around sea level 0..." |

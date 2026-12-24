@@ -401,7 +401,7 @@ uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres
 uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres
 ```
 
-Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. The face normal gives a simple sun and sky shade from `WATER_COLOR`, with the same distance haze as terrain. A camera inside a box gets no hit for that box (entry behind the near plane). The terrain code, LOD, clear and blur logic do not change.
+Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. The face normal gives a simple sun and sky shade from `WATER_COLOR`, with the same distance haze as terrain. A camera inside a box gets no hit for that box (entry behind the near plane). The terrain code, LOD and haze logic do not change.
 
 `render(pose, water = null)` stays backward compatible: with no snapshot the shader behaves exactly as before.
 
@@ -410,7 +410,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 ### 9.3 Why this render path
 
 - The shipped renderer is one fragment shader with no depth buffer, no textures and no CPU geometry upload. A water ray test in the same shader needs no new pipeline, keeps the existing depth and haze behavior, and cannot desynchronize from the terrain view.
-- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: inside `CLEAR_METRES` each box is still 1 cm accurate, and beyond `BLUR_METRES` it fades like terrain.
+- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: near the camera each box is still 1 cm accurate, and like terrain it fades into haze from `BLUR_METRES`.
 - The cost is per pixel: the slab loop is skipped when `uWaterCount == 0`, and the CPU culls far and off-screen boxes before upload. Software WebGL is the worst case; measure W1 before raising the cap.
 
 ### 9.4 Render limits and later options

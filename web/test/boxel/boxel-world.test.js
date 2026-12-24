@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, CLEAR_METRES, BLUR_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  LOD_LEVELS, BLUR_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
@@ -24,7 +24,7 @@ import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 test('one Planck is a 1 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.01, 'the Planck cube is 1 cm on each edge');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
-  assert.ok(CLEAR_METRES > 0 && BLUR_METRES > CLEAR_METRES, 'clear near the camera, blurred far away');
+  assert.ok(BLUR_METRES > 0, 'haze starts at a positive distance');
   assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
 });
 

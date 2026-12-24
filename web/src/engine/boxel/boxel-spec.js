@@ -36,9 +36,9 @@
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
  * 2 cm, 4 cm ...). A cell holds the boxel-averaged color of the boxels it
  * covers; the renderer uses the finest level where one cell still covers at
- * least `SCREEN_PIXEL_SIZE` screen pixels. Boxels stay clear inside
- * `CLEAR_METRES` around the camera and the view blends to smooth, soft hills
- * out to `BLUR_METRES`, so no coarse step pattern shows in the distance.
+ * least `SCREEN_PIXEL_SIZE` screen pixels. Every cell keeps a gentle grain
+ * and side faces keep their layer color, so the boxel mosaic stays visible
+ * to the view edge; haze fades the view from `BLUR_METRES` to `HAZE_METRES`.
  */
 
 /** Edge of one Planck (one atomic volume) in metres: 1 cm. */
@@ -49,9 +49,7 @@ export const SCREEN_PIXEL_SIZE = 1;
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
 export const VIEW_METRES = 90;
-/** Radius in metres around the camera where 1 cm cubes stay sharp and clear. */
-export const CLEAR_METRES = 5;
-/** Distance in metres where the far view is fully blurred into smooth colour. */
+/** Distance in metres where the view starts to fade into haze. */
 export const BLUR_METRES = 22;
 /** Distance in metres where haze swallows the far hills. */
 export const HAZE_METRES = 55;

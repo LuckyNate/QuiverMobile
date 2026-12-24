@@ -37,17 +37,18 @@
  * low valleys, with soil and stone layers below. Smooth hill lighting from the
  * curve gradient gives the hills form.
  *
- * Inside `CLEAR_METRES` each boxel gets a gentle grain per boxel (no seams),
- * so the 1 cm cubes show without dark contour rings. Out to `BLUR_METRES` the
- * view blends to smooth, soft hills colored by the same surface material and
- * hill light, and haze takes over beyond.
+ * Every hit keeps its boxel look to the view edge: a gentle grain per cell
+ * (one Planck near, one level cell farther out), the layer color on side
+ * faces and no dark contour seams, so the terrain stays a mosaic of cubes at
+ * every level of detail. Haze fades the view from `BLUR_METRES` to
+ * `HAZE_METRES`.
  *
  * The internal resolution adapts to the frame rate (quality 0.5..1) so the
  * view stays usable on slow GPUs.
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  CLEAR_METRES, BLUR_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES
+  BLUR_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 
@@ -79,7 +80,6 @@ const float P = ${PLANCK_METRES.toPrecision(12)};
 const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
-const float CLEAR = ${CLEAR_METRES.toFixed(1)};
 const float BLUR = ${BLUR_METRES.toFixed(1)};
 const float HAZE_END = ${HAZE_METRES.toFixed(1)};
 const float SLOPE = ${Number(slope).toFixed(4)};
@@ -328,18 +328,17 @@ void main() {
     int surf = surfaceMaterial(ctr, hm, slope);
     int hc = int(floor((hm - FLOOR) / cw + 0.5));
     int depth = hc - 1 - hit.cell.y;
-    // Near: the hit boxel (or coarse cell) color with a gentle grain per
-    // boxel and no seams, so 1 cm cubes stay clear without contour rings.
+    // The hit boxel (or coarse cell) keeps its material and layer color, a
+    // gentle grain per cell and no dark seams at every distance, so the terrain
+    // stays a mosaic of cubes and never smooths out around the camera.
     int col = layerColor(surf, depth, hit.level);
-    vec3 nearCol = colorRgb(col) * lit;
+    vec3 cellCol = colorRgb(col) * lit;
     // Rock and stone get blotchy tone patches a few metres wide so an outcrop
     // is not one flat grey sheet.
     if (col == ROCK_COLOR || col == STONE_COLOR)
-      nearCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
-    nearCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);
-    // Far: smooth terrain of the same surface material and hill light.
-    vec3 farCol = colorRgb(layerColor(surf, 0, hit.level)) * lit;
-    c = mix(nearCol, farCol, smoothstep(CLEAR, BLUR, hit.t));
+      cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
+    cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);
+    c = cellCol;
     c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {
     c = skyColour(rd);

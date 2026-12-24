@@ -323,6 +323,8 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(src.includes('uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW)'));
   assert.ok(src.includes('Hit hit = marchBase(ro, rd, 0.0);'), 'terrain march stays in the shader');
   assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'));
+  assert.ok(src.includes('cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);'), 'per-cell grain at every distance');
+  assert.ok(!src.includes('farCol'), 'terrain never blends to a smooth far color');
 });
 
 test('the static demo pond is a valid water box on the default world', () => {
