@@ -187,10 +187,6 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
     if (hh.got) return hh;
   }
   return h;
-      }
-    }
-  }
-  return h;
 }
 
 vec3 skyColour(vec3 dir) {
