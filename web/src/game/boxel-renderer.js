@@ -55,8 +55,8 @@ import {
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 import {BoxelMarchSource, BoxelWaterSource, BoxelMainSource} from './boxel-shader-parts.js';
 
-const MAX_PIXELS = 700000;
-const MIN_QUALITY = 0.5;
+const MAX_PIXELS = 480000;
+const MIN_QUALITY = 0.4;
 
 const VERTEX = `#version 300 es
 void main(){
@@ -199,10 +199,10 @@ export class BoxelRenderer {
     const gap = now - this.lastFrame;
     this.lastFrame = now;
     if (gap > 0 && gap < 1200) {
-      if (gap > 110) {
+      if (gap > 50) {
         this.slowFrames++;
         this.fastFrames = 0;
-      } else if (gap < 45) {
+      } else if (gap < 40) {
         this.fastFrames++;
         this.slowFrames = 0;
       } else {
