@@ -8,7 +8,6 @@ import {createTerrainField, fieldSeaLevelBoxels, fieldGlsl} from '../../src/engi
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
 import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
-import {DEMO_POND} from '../../src/game/boxel-sandbox.js';
 
 const P = PLANCK_METRES;
 /** Deep open sea spot, about 74 m deep, away from land. */
@@ -65,10 +64,11 @@ test('rebuildSea builds anchored sea boxes near deep sea and clears them inland'
     'a move past the rebuild distance rebuilds the sea');
   assert.ok(water.seaCount > 0);
 
-  // Inland around home there is no sea, and the demo pond can still be added there.
+  // Inland around home there is no sea, and dynamic water can still be added there.
   assert.equal(water.rebuildSea(HOME), true);
   assert.equal(water.seaCount, 0, 'no sea boxes are built on the inland home rise');
-  assert.ok(water.addBox(DEMO_POND) >= 1, 'the demo pond does not overlap any sea box');
+  const dry = world.columnTop(0, 0) + 1;
+  assert.ok(water.addBox({x: 0, y: dry, z: 0, w: 2, h: 2, l: 2}) >= 1, 'inland water does not overlap any sea box');
   assert.throws(() => water.rebuildSea(null), TypeError);
   assert.throws(() => water.rebuildSea({x: NaN, y: 0, z: 0}), TypeError);
   assert.throws(() => water.rebuildSea({x: 0, y: 0, z: Infinity}), TypeError);
@@ -117,7 +117,7 @@ test('renderSnapshot lists sea boxes with a sea flag and reports when the camera
   assert.equal(psnap.underwater, false);
 });
 
-test('anchored sea boxes reject overlapping water and hold up a falling drop', () => {
+test('anchored sea boxes reject overlapping water and absorb a falling drop', () => {
   const world = new BoxelWorld();
   const water = new BoxelWater({world});
   water.rebuildSea(DEEP);
@@ -134,26 +134,27 @@ test('anchored sea boxes reject overlapping water and hold up a falling drop', (
   assert.ok(id >= 1, 'water above the sea surface is valid');
   assert.equal(water.units, 8);
   const seaCount = water.seaCount;
-  let restStep = -1;
+  let joinStep = -1, lastY = 10020;
   for (let i = 0; i < 40; i++) {
     water.step(WATER_FIXED_STEP);
-    assert.equal(water.units, 8, 'exact matter at every step');
     assert.equal(water.seaCount, seaCount, 'step never changes the anchored sea');
     const m = water.momentum(), l = water.ledger;
     assert.ok(m.every((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j] + l.external[j])) < 1e-9),
       'momentum ledger stays exact against the sea');
     const b = [...water.boxes.values()][0];
+    if (!b) { joinStep = i; break; }
     assert.ok(b.y >= 10000, 'the drop never enters the sea volume');
-    if (restStep < 0 && b.y === 10000) restStep = i;
-    if (i >= 20) assert.equal(b.y, 10000, 'the drop rests on the sea surface');
+    lastY = b.y;
   }
-  const b = [...water.boxes.values()][0];
-  assert.ok(restStep > 0, 'the drop lands on the sea surface');
-  assert.deepEqual([b.y, b.w, b.h, b.l], [10000, 2, 2, 2], 'the drop sits right above the sea top row 9999');
-  assert.equal(water.seaAt(b.x, b.y, b.z), false);
-  assert.ok(water.ledger.boundary[1] > 0.03, 'the sea reaction points up');
+  assert.ok(joinStep > 0, 'the falling drop reaches the sea surface');
+  assert.ok(lastY >= 10000, 'the drop falls to the sea top row before it joins');
+  assert.equal(water.units, 0, 'the drop is part of the sea again: exact dynamic count');
+  assert.equal(water.count, 0);
+  assert.ok(water.ledger.boundary[1] > 0.01, 'the sea reaction points up');
   assert.ok(water.ledger.gravity[1] < 0, 'gravity impulse points down');
   assert.equal(water.seaCount, seaCount);
+  water.step(WATER_FIXED_STEP);
+  assert.equal(water.asleep, true, 'nothing is left in motion');
 });
 
 test('the renderer shader draws boxel sea boxes with a depth tint and an underwater filter', () => {

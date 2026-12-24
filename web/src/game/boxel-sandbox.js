@@ -13,13 +13,15 @@
  *      plus the frozen water render snapshot from `BoxelWater`.
  *   4. The HUD shows position, streamed tiles, boxels, cache size and fps.
  *
- * docs/WATER.md adds one demo pond (DEMO_POND) ahead of the home rise and
- * steps it with W3 (`BoxelWater.step`: sparse pressure projection, momentum
- * and free-surface integer transport, exact integer count). The pond is a
- * level pool on the flat floor of the dip, so it rests and sleeps at once.
- * The sea is boxel water too: `BoxelWater.rebuildSea` keeps anchored coarse
- * sea boxes around the camera, and the renderer draws them from the same
- * water snapshot as the dynamic boxes.
+ * docs/WATER.md adds the water simulation (W1-W4 of `BoxelWater.step`: sparse
+ * pressure projection, momentum and free-surface integer transport, exact
+ * integer count, waves, drops and splash). The app starts with no resting
+ * water body. The sea is boxel water too: `BoxelWater.rebuildSea` keeps
+ * anchored coarse sea boxes around the camera, and the renderer draws them
+ * from the same water snapshot as the dynamic boxes. When the player is in
+ * the sea zone, `BoxelWater.updateOcean` carves a small dynamic ocean patch
+ * out of the sea box under the player, and `step(dt, {player})` feeds the
+ * player body velocity to the wake (crests, droplets and splash drops).
  *
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
@@ -30,8 +32,8 @@
  * with grass in three tones, rock on steep slopes, snow on high gentle
  * ground, sand in low ground, soil and stone below. The sea fills every
  * column below sea level down to the terrain as anchored boxel-water boxes
- * around the camera; a small demo pond sits near home (W1-W4 of docs/WATER.md).
- * The app has no dig or place controls.
+ * around the camera, with the dynamic ocean patch under a player in the sea
+ * (W1-W4 of docs/WATER.md). The app has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
@@ -73,15 +75,6 @@ const MARKUP = `<style>
 
 const compact = n => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
 
-/**
- * Demo pond: one level water box on the flat floor of the low dip about 6 m
- * ahead of the home rise. Boxel row 0 is elevation -100 m, so row 10699 is
- * 6.99 m. The rectangle is the largest one whose columns all have terrain top
- * 10698 (the flat part of the dip floor); the dip rim is at 10699-10700, so
- * the film rests as a level pool with no spill and no drift (docs/WATER.md, W3).
- */
-export const DEMO_POND = Object.freeze({x: 840, y: 10699, z: -35, w: 56, h: 1, l: 46});
-
 export class BoxelSandbox {
   /** @param {HTMLElement} app container element that receives the markup */
   constructor(app) {
@@ -103,7 +96,6 @@ export class BoxelSandbox {
     this.streamer = createStreamer(this.world.field);
     this.world.setStreamer(this.streamer);
     this.water = new BoxelWater({world: this.world});
-    this.water.addBox(DEMO_POND);
     try {
       this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
     } catch (err) {
@@ -185,11 +177,21 @@ export class BoxelSandbox {
    * streamer events.
    */
   advance(dt) {
+    const px = this.player.x, py = this.player.feet, pz = this.player.z;
     this.player.advance(dt, this.controls.input());
     const {streamer, events} = stepStreamer(this.streamer, this.player.x, this.player.z);
     this.streamer = streamer;
     if (events.changed) this.world.setStreamer(streamer);
-    this.water.step(dt);
+    // Body velocity for the ocean wake: a teleport (home) gives zero velocity.
+    let vx = 0, vz = 0;
+    if (dt > 0) {
+      const dx = this.player.x - px, dy = this.player.feet - py, dz = this.player.z - pz;
+      if (Math.hypot(dx, dy, dz) <= 2 + 20 * dt) { vx = dx / dt; vz = dz / dt; }
+    }
+    this.water.step(dt, {player: {
+      x: this.player.x, y: this.player.feet, z: this.player.z,
+      vx, vy: this.player.vy, vz
+    }});
     return events;
   }
 
@@ -203,6 +205,7 @@ export class BoxelSandbox {
       yaw: this.player.yaw, pitch: this.player.pitch
     };
     this.water.rebuildSea(pose);
+    this.water.updateOcean(pose);
     this.renderer.render(pose, this.water.renderSnapshot(pose));
     this.updateHud(now);
     requestAnimationFrame(this.frame);

@@ -161,6 +161,29 @@ export const SEA_CELL_BOXELS = 2400;
 export const SEA_BUILD_METRES = 55;
 export const SEA_REBUILD_METRES = 12;
 
+/** Dynamic ocean surface patch: coarse grid cell edge in boxels (0.64 m) and the
+ * top sea layers (boxels) that are simulated while the player is in the water.
+ * The patch stays active while the feet are below sea level or at most
+ * `SEA_PATCH_ABOVE_METRES` above it and the body reaches into the patch. */
+export const SEA_PATCH_BOXELS = 24;
+export const SEA_PATCH_LAYERS = 4;
+export const SEA_PATCH_ABOVE_METRES = 0.5;
+/** Player wake on the ocean patch: smallest body speed (m/s) that pushes water,
+ * speed (m/s) that lifts detached droplets, surface cells pushed per wake call,
+ * detached drops thrown on a fast water entry or exit, and their largest upward
+ * speed (m/s). */
+export const WAKE_MIN_SPEED = 0.25;
+export const WAKE_SPRAY_SPEED = 2.5;
+export const WAKE_PUSH_CELLS = 2;
+export const WAKE_SPLASH_CELLS = 10;
+export const WAKE_SPLASH_UP = 2.4;
+/** Dynamic water within this many boxels (horizontal) and boxels above sea level
+ * belongs to the ocean patch and is released when the patch is removed. */
+export const SEA_PATCH_CLEAR_BOXELS = 96;
+export const SEA_PATCH_CLEAR_UP = 128;
+/** Quiet substeps after the last wake before the ocean patch is flattened to a fresh slab. */
+export const SEA_PATCH_REST_STEPS = 24;
+
 /** Sea surface elevation in metres: water fills every column below it. */
 export const SEA_LEVEL_METRES = 0;
 /** Elevation in metres of boxel row 0 (the base of the seeded world). */

@@ -37,7 +37,14 @@
  * body-diagonal directions, one exchange per component per substep).
  * The sea is a set of anchored boxel-water boxes (`SEA_CELL_BOXELS` coarse
  * cells, rebuilt around the camera by `rebuildSea(pose)`); it is rendered with
- * the dynamic water boxes and is not stepped by the solver.
+ * the dynamic water boxes and is not stepped by the solver. While the player
+ * body is at the surface, `updateOcean(pose)` cuts the top `SEA_PATCH_LAYERS`
+ * of one `SEA_PATCH_BOXELS` ocean cell out of the anchored sea and inserts it
+ * as a real dynamic box: the ocean patch. `step(dt, {player})` lifts its
+ * surface cells into crests and droplets while the body moves and throws
+ * detached drops on a fast entry or exit; the solver carries the waves and
+ * the drops rejoin the patch. Leaving the water (or the cell) releases the
+ * patch water and restores the anchored sea.
  *
  * A water box is `{id, x, y, z, w, h, l}` and covers the half-open range
  * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 1 cm Planck coordinates. All water
@@ -68,7 +75,11 @@ import {
   WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION,
   WATER_DROP_MAX_UNITS, WATER_DROP_COHESION_SPEED, WATER_COHESION_SPEED, WATER_COHESION_GAIN,
   WATER_COHESION_MAX_UNITS, WATER_SPLASH_SPEED, WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS,
-  SEA_LEVEL_METRES, SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES
+  SEA_LEVEL_METRES, SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES,
+  SEA_PATCH_BOXELS, SEA_PATCH_LAYERS, SEA_PATCH_ABOVE_METRES, SEA_PATCH_CLEAR_BOXELS, SEA_PATCH_CLEAR_UP,
+  SEA_PATCH_REST_STEPS,
+  WAKE_MIN_SPEED, WAKE_SPRAY_SPEED, WAKE_PUSH_CELLS, WAKE_SPLASH_CELLS, WAKE_SPLASH_UP,
+  EYE, HEAD, FOOT_RADIUS
 } from './boxel-spec.js';
 
 const AXES = [['x', 'w'], ['y', 'h'], ['z', 'l']];
@@ -294,6 +305,18 @@ export class BoxelWater {
     /** Sea cell classification cache (cell key -> box geometry or null) and last window key. */
     this.seaCellCache = new Map();
     this.seaWindow = null;
+    /** Anchored sea cell geometries of the last rebuild (before the patch carve). */
+    this.seaGeos = [];
+    /** Sea XZ cell key -> anchored sea boxes of that cell (fast sea lookup). */
+    this.seaCells = new Map();
+    /** Active dynamic ocean surface patch, or null (see `updateOcean`). */
+    this.ocean = null;
+    /** True when the player body reached into the ocean patch on the last wake call. */
+    this.playerInWater = false;
+    /** Stride phase of the wake push over the player footprint. */
+    this.wakePhase = 0;
+    /** Substeps since the last ocean wake. */
+    this.oceanRest = 0;
   }
 
   /** Zero velocity record. */
@@ -713,14 +736,17 @@ export class BoxelWater {
    * checked against the water transaction. Returns a frozen event record with
    * the counts, solid move result, pressure solver record (`iterations`,
    * `pressureResidual`) and speed record (`meanSpeed`, `maxSpeed`).
+   * `input.player` (`{x, y, z, vx?, vy?, vz?}`: feet position in metres and
+   * velocity in m/s) wakes the active ocean patch once per call.
    * @param {number} dt elapsed seconds, finite and >= 0
-   * @param {{solidMoves?: Array<{from: object, to: object, color?: number}>}} [input]
+   * @param {{solidMoves?: Array<{from: object, to: object, color?: number}>, player?: object}} [input]
    */
   step(dt, input = {}) {
     if (!Number.isFinite(dt) || dt < 0)
       throw new RangeError('Water step dt must be a finite number >= 0');
     const solidMoves = input.solidMoves ?? [];
     if (!Array.isArray(solidMoves)) throw new TypeError('water step solidMoves must be an array');
+    if (input.player != null) this._playerWake(input.player);
     const startRevision = this.revision;
     let solidApplied = 0, solidRejected = 0;
     for (const move of solidMoves) {
@@ -877,6 +903,10 @@ export class BoxelWater {
     }
     if (this.boxes.size === 0) { this.asleep = true; return idle; }
     if (this.asleep) return idle;
+    if (this.ocean) {
+      if (this.oceanRest < SEA_PATCH_REST_STEPS) this.oceanRest++;
+      else if (this._reformOcean()) this.oceanRest = 0;
+    }
     const motion = this.motion;
     const boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
     // W4: small water bodies that touch no solid move as ballistic drops.
@@ -906,6 +936,15 @@ export class BoxelWater {
         if (base === undefined || botY < base) colBase.set(k, botY);
       }
     }
+    const oc = this.ocean, seaRowBoxels = oc ? oc.seaRow : 0;
+    const seaCover = (wx, wy, wz) => {
+      if (wy < oc.y - 1 || wy >= seaRowBoxels) return false;
+      const C = SEA_CELL_BOXELS;
+      const cx = Math.floor(wx / C), cz = Math.floor(wz / C);
+      if (cx < oc.cx0 || cx > oc.cx1 || cz < oc.cz0 || cz > oc.cz1) return this.seaAt(wx, wy, wz);
+      if (wy < oc.y) return true;
+      return wx < oc.x || wx >= oc.x + oc.w || wz < oc.z || wz >= oc.z + oc.l;
+    };
     for (const b of boxes) {
       if (b.h > COLUMN_MASK_LAYERS) {
         for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) colFull.add(columnKey(wx, wz));
@@ -939,7 +978,11 @@ export class BoxelWater {
     };
     const stateAt = (wx, wy, wz) => {
       const gt = groundTop(wx, wz);
-      if (wy > gt) return waterSnap(wx, wy, wz) ? 2 : 0;
+      if (wy > gt) {
+        if (waterSnap(wx, wy, wz)) return 2;
+        if (oc && seaCover(wx, wy, wz)) return 2;
+        return 0;
+      }
       const c = edited ? this.world.colorAt(wx, wy, wz) : 1;
       if (c !== 0) return 1;
       return waterSnap(wx, wy, wz) ? 2 : 0;
@@ -1475,7 +1518,14 @@ export class BoxelWater {
   /** True when any anchored sea box overlaps `box`. */
   _seaOverlap(box) {
     if (this.sea.size === 0) return false;
-    for (const s of this.sea.values()) if (boxesIntersect(box, s)) return true;
+    const C = SEA_CELL_BOXELS;
+    const cx0 = Math.floor(box.x / C), cx1 = Math.floor((box.x + box.w - 1) / C);
+    const cz0 = Math.floor(box.z / C), cz1 = Math.floor((box.z + box.l - 1) / C);
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+      const list = this.seaCells.get(this._seaXZKey(cx, cz));
+      if (!list) continue;
+      for (const s of list) if (boxesIntersect(box, s)) return true;
+    }
     return false;
   }
 
@@ -1618,7 +1668,12 @@ export class BoxelWater {
           shift[axis] += dir; done += dir;
         }
         rem[axis] -= done;
-        if (done !== n) hits.push({axis, dir, water: this._dropBlockers(geo, step, own)});
+        if (done !== n) {
+          const sea = geo.some(g => this._seaOverlap({
+            x: g.x + step[0], y: g.y + step[1], z: g.z + step[2], w: g.w, h: g.h, l: g.l
+          }));
+          hits.push({axis, dir, water: this._dropBlockers(geo, step, own), sea});
+        }
       }
       // 1. Commit the translation; the moved boxes start with velocity V.
       let ids = drop.ids;
@@ -1631,7 +1686,16 @@ export class BoxelWater {
       } else {
         for (const id of ids) this.motion.set(id, {...V});
       }
-      // 2. Solid or sea hits stop that velocity component; the reaction is a boundary impulse.
+      // 2. A drop that hits the anchored sea joins it: its boxes leave the
+      // store and the sea takes its momentum (boundary impulse).
+      if (hits.some(h => !h.water.size && h.sea)) {
+        for (const id of ids) this._remove(id);
+        for (let k = 0; k < 3; k++) this.ledger.boundary[k] -= M * V[axisKey[k]];
+        for (const id of drop.ids) this.dropRes.delete(id);
+        this.revision++;
+        continue;
+      }
+      // 3. Solid hits stop that velocity component; the reaction is a boundary impulse.
       for (const h of hits) {
         if (h.water.size) continue;
         const key = axisKey[h.axis];
@@ -1690,25 +1754,23 @@ export class BoxelWater {
             }
           }
         }
-        // Share the combined momentum; the splash cells take their own share.
-        const ms = splash.length * unitMass;
-        const restMass = Mtot - ms;
-        const Vc = {
-          vx: (P0[0] - ms * vs.vx) / restMass,
-          vy: (P0[1] - ms * vs.vy) / restMass,
-          vz: (P0[2] - ms * vs.vz) / restMass
-        };
+        // Share the combined momentum inelastically; a splash cell then takes
+        // its rebound speed and that momentum jump goes to `ledger.external`.
+        const Vc = {vx: P0[0] / Mtot, vy: P0[1] / Mtot, vz: P0[2] / Mtot};
         for (const id of ids) this.motion.set(id, {...Vc});
         for (const id of hitIds) this.motion.set(id, {...Vc});
         V.vx = Vc.vx; V.vy = Vc.vy; V.vz = Vc.vz;
-        for (const id of [...ids]) if (this.boxes.has(id)) this.mergeNeighbors(id);
+        for (const id of [...ids, ...hitIds]) if (this.boxes.has(id)) this.mergeNeighbors(id);
         for (const s of splash) {
           const sid = this._commitTransfer(cell(s.rx, s.ry, s.rz), cell(s.ix, s.iy, s.iz));
-          if (sid >= 0) {
-            this.motion.set(sid, {vx: vs.vx, vy: vs.vy, vz: vs.vz});
-            transfers++;
-            unitsMoved++;
-          }
+          if (sid < 0) continue;
+          const old = this.motion.get(sid) ?? ZERO;
+          this.motion.set(sid, {vx: vs.vx, vy: vs.vy, vz: vs.vz});
+          this.ledger.external[0] += unitMass * (vs.vx - old.vx);
+          this.ledger.external[1] += unitMass * (vs.vy - old.vy);
+          this.ledger.external[2] += unitMass * (vs.vz - old.vz);
+          transfers++;
+          unitsMoved++;
         }
         rem[h.axis] = 0;
         rem[0] = 0; rem[1] = 0; rem[2] = 0;
@@ -2025,12 +2087,293 @@ export class BoxelWater {
       const geo = this._seaCell(cx, cz);
       if (geo) boxes.push(geo);
     }
-    this.sea.clear();
-    for (const geo of boxes) {
-      const id = this.nextSeaId++;
-      this.sea.set(id, Object.freeze({id, x: geo.x, y: geo.y, z: geo.z, w: geo.w, h: geo.h, l: geo.l, sea: true}));
-    }
+    this.seaGeos = boxes;
+    this._applySea();
     return true;
+  }
+
+  /** XZ key of the sea cell (cx, cz); sea boxes never cross a sea cell border. */
+  _seaXZKey(cx, cz) {
+    return (cx + 32768) * 65536 + (cz + 32768);
+  }
+
+  /** Build the anchored sea map from `seaGeos`, cut by the ocean patch prism when active. */
+  _applySea() {
+    const C = SEA_CELL_BOXELS, carve = this.ocean;
+    this.sea.clear();
+    this.seaCells.clear();
+    for (const geo of this.seaGeos) {
+      const parts = carve && boxesIntersect(geo, carve) ? cutBoxes(geo, carve) : [geo];
+      for (const p of parts) {
+        const id = this.nextSeaId++;
+        const box = Object.freeze({id, x: p.x, y: p.y, z: p.z, w: p.w, h: p.h, l: p.l, sea: true});
+        this.sea.set(id, box);
+        const key = this._seaXZKey(Math.floor(p.x / C), Math.floor(p.z / C));
+        let list = this.seaCells.get(key);
+        if (!list) { list = []; this.seaCells.set(key, list); }
+        list.push(box);
+      }
+    }
+  }
+
+  /** Boxel row `wy` elevation in metres. */
+  _boxelMetres(wy) {
+    return wy * this.world.planck + (this.world.floorMetres ?? 0);
+  }
+
+  /** True when every column of the prism is above terrain and every sea cell it touches is built. */
+  _oceanCellOk(x, y, z, w, h, l) {
+    const C = SEA_CELL_BOXELS;
+    const cx0 = Math.floor(x / C), cx1 = Math.floor((x + w - 1) / C);
+    const cz0 = Math.floor(z / C), cz1 = Math.floor((z + l - 1) / C);
+    const need = (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
+    let have = 0;
+    for (const geo of this.seaGeos) {
+      const gx = Math.floor(geo.x / C), gz = Math.floor(geo.z / C);
+      if (gx >= cx0 && gx <= cx1 && gz >= cz0 && gz <= cz1) have++;
+    }
+    if (have !== need) return false;
+    for (let wz = z; wz < z + l; wz++) for (let wx = x; wx < x + w; wx++)
+      if (this.world.columnTop(wx, wz) >= y) return false;
+    return true;
+  }
+
+  /** Release the dynamic water of the current ocean patch: its slab, crests and drops. */
+  _clearOceanWater() {
+    const oc = this.ocean;
+    if (!oc) return;
+    const C = SEA_PATCH_CLEAR_BOXELS, U = SEA_PATCH_CLEAR_UP;
+    const x0 = oc.x - C, x1 = oc.x + oc.w + C, z0 = oc.z - C, z1 = oc.z + oc.l + C;
+    let removed = 0, px = 0, py = 0, pz = 0;
+    for (const box of [...this.boxes.values()]) {
+      if (box.y < oc.y || box.y >= oc.seaRow + U) continue;
+      if (box.x < x0 || box.x + box.w > x1 || box.z < z0 || box.z + box.l > z1) continue;
+      const v = this.motion.get(box.id), m = this._mass(box);
+      if (v) { px += m * v.vx; py += m * v.vy; pz += m * v.vz; }
+      this._remove(box.id);
+      removed++;
+    }
+    if (removed) {
+      this.ledger.boundary[0] -= px; this.ledger.boundary[1] -= py; this.ledger.boundary[2] -= pz;
+      this.revision++;
+    }
+  }
+
+  /**
+   * Flatten a disturbed ocean patch back to its clean slab (one box at the
+   * patch prism). Returns false when the water already is that slab.
+   */
+  _reformOcean() {
+    const oc = this.ocean;
+    if (!oc) return false;
+    const slab = {x: oc.x, y: oc.y, z: oc.z, w: oc.w, h: oc.h, l: oc.l};
+    if (this.boxes.size === 1) {
+      const b = this.boxes.values().next().value;
+      if (b.x === slab.x && b.y === slab.y && b.z === slab.z && b.w === slab.w && b.h === slab.h && b.l === slab.l)
+        return false;
+    }
+    this._clearOceanWater();
+    if (this._waterOverlap(slab) < 0) this._insert(slab, null);
+    this.revision++;
+    this._wake();
+    return true;
+  }
+
+  /**
+   * Keep the dynamic ocean surface patch under the camera. While the camera
+   * body reaches into the top `SEA_PATCH_LAYERS` of the sea (feet below the
+   * surface or at most `SEA_PATCH_ABOVE_METRES` above it, head above the patch
+   * bottom) and the player's `SEA_PATCH_BOXELS` grid cell is open sea, the
+   * top layers of that cell are cut out of the anchored sea and inserted as
+   * one simulated box. Leaving the water (or crossing into another grid cell)
+   * releases the dynamic patch water and restores the anchored sea, so
+   * `units` changes when the patch is created or removed. Returns true when
+   * the patch changed.
+   */
+  updateOcean(pose) {
+    if (!pose || !Number.isFinite(pose.x) || !Number.isFinite(pose.y) || !Number.isFinite(pose.z))
+      throw new TypeError('updateOcean needs a finite camera position');
+    const P = this.world.planck, F = this.world.floorMetres ?? 0;
+    const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS;
+    const seaRow = this._seaLevelBoxels();
+    const feet = pose.y - EYE, head = pose.y + HEAD;
+    const inZone = D < seaRow && feet < SEA_LEVEL_METRES + SEA_PATCH_ABOVE_METRES &&
+      head > (seaRow - D) * P + F;
+    let target = null;
+    if (inZone) {
+      const edge = S * P;
+      const px = Math.floor(pose.x / edge) * S, pz = Math.floor(pose.z / edge) * S, py = seaRow - D;
+      if (this._oceanCellOk(px, py, pz, S, D, S)) target = {x: px, y: py, z: pz, w: S, h: D, l: S};
+    }
+    const cur = this.ocean;
+    if (!cur && !target) return false;
+    if (cur && target && cur.x === target.x && cur.y === target.y && cur.z === target.z && cur.seaRow === seaRow)
+      return false;
+    if (cur) {
+      this._clearOceanWater();
+      this.ocean = null;
+      this._applySea();
+    }
+    if (target && this._waterOverlap(target) < 0) {
+      const C = SEA_CELL_BOXELS;
+      this.ocean = Object.freeze({
+        ...target, seaRow,
+        cx0: Math.floor(target.x / C), cx1: Math.floor((target.x + S - 1) / C),
+        cz0: Math.floor(target.z / C), cz1: Math.floor((target.z + S - 1) / C)
+      });
+      this._applySea();
+      this._insert(target, null);
+      // The body may already be in the water when the patch moves to a new cell:
+      // keep the in-water state so only a real entry or exit throws a splash.
+      this.playerInWater = feet < SEA_LEVEL_METRES && head > (seaRow - D) * P + F;
+      this.wakePhase = 0;
+      this.oceanRest = 0;
+      this.revision++;
+      this._wake();
+      return true;
+    }
+    this.ocean = null;
+    this.playerInWater = false;
+    this.revision++;
+    return true;
+  }
+
+  /**
+   * Player wake on the active ocean patch. `p` is the player body: feet
+   * position `{x, y, z}` in metres and velocity `{vx, vy, vz}` in m/s. A body
+   * that reaches into the patch lifts surface cells into crests while it
+   * moves, lifts detached droplets at `WAKE_SPRAY_SPEED` or faster, and throws
+   * up to `WAKE_SPLASH_CELLS` detached drops on a fast water entry or exit
+   * (vertical speed at least `WATER_SPLASH_SPEED`). Every lifted cell is a
+   * real paired transfer of the patch water; the push velocity of the body is
+   * recorded in `ledger.external`. Returns the number of moved cells.
+   */
+  _playerWake(p) {
+    if (!p || typeof p !== 'object') throw new TypeError('water step player must be an object');
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z))
+      throw new TypeError('water step player needs a finite position');
+    const oc = this.ocean;
+    if (!oc) { this.playerInWater = false; return 0; }
+    const P = this.world.planck, F = this.world.floorMetres ?? 0;
+    const vx = Number.isFinite(p.vx) ? p.vx : 0;
+    const vy = Number.isFinite(p.vy) ? p.vy : 0;
+    const vz = Number.isFinite(p.vz) ? p.vz : 0;
+    const feet = p.y, head = p.y + EYE + HEAD;
+    const topM = oc.seaRow * P + F, bottomM = oc.y * P + F;
+    const inWater = feet < topM && head > bottomM;
+    const was = this.playerInWater;
+    this.playerInWater = inWater;
+    if (!inWater) {
+      if (was && vy >= WATER_SPLASH_SPEED) return this._playerSplash(p, vx, vy, vz, false);
+      return 0;
+    }
+    const fx0 = Math.max(oc.x, Math.floor((p.x - FOOT_RADIUS) / P));
+    const fx1 = Math.min(oc.x + oc.w, Math.ceil((p.x + FOOT_RADIUS) / P));
+    const fz0 = Math.max(oc.z, Math.floor((p.z - FOOT_RADIUS) / P));
+    const fz1 = Math.min(oc.z + oc.l, Math.ceil((p.z + FOOT_RADIUS) / P));
+    if (fx1 <= fx0 || fz1 <= fz0) return 0;
+    let moved = 0;
+    if (!was && vy < -WATER_SPLASH_SPEED) moved += this._playerSplash(p, vx, vy, vz, true);
+    const speed = Math.hypot(vx, vy, vz);
+    if (speed >= WAKE_MIN_SPEED) moved += this._playerPush(p, oc, fx0, fx1, fz0, fz1, vx, vy, vz);
+    if (moved > 0) this.oceanRest = 0;
+    return moved;
+  }
+
+  /** Throw up to `WAKE_SPLASH_CELLS` footprint surface cells up as detached drops. */
+  _playerSplash(p, vx, vy, vz, entering) {
+    const oc = this.ocean, P = this.world.planck;
+    const fx0 = Math.max(oc.x, Math.floor((p.x - FOOT_RADIUS) / P));
+    const fx1 = Math.min(oc.x + oc.w, Math.ceil((p.x + FOOT_RADIUS) / P));
+    const fz0 = Math.max(oc.z, Math.floor((p.z - FOOT_RADIUS) / P));
+    const fz1 = Math.min(oc.z + oc.l, Math.ceil((p.z + FOOT_RADIUS) / P));
+    const cand = [];
+    for (let wz = fz0; wz < fz1; wz++) for (let wx = fx0; wx < fx1; wx++)
+      if (this.waterAt(wx, oc.seaRow - 1, wz)) cand.push([wx, wz]);
+    if (cand.length === 0) return 0;
+    const n = Math.min(WAKE_SPLASH_CELLS, cand.length);
+    const stride = cand.length / n;
+    const unitMass = WATER_DENSITY * P * P * P;
+    const upBase = Math.min(WAKE_SPLASH_UP, 0.35 * Math.abs(vy) + 0.7);
+    const ry = oc.seaRow + 1;
+    let moved = 0;
+    for (let i = 0; i < n; i++) {
+      const [wx, wz] = cand[Math.min(cand.length - 1, Math.floor(i * stride))];
+      if (this.waterAt(wx, ry, wz)) continue;
+      const dx = (wx + 0.5) * P - p.x, dz = (wz + 0.5) * P - p.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const f = entering ? 0.55 + 0.45 * (i + 1) / n : 0.55 + 0.45 * (n - i) / n;
+      const vNew = {
+        vx: Math.max(-1.3, Math.min(1.3, vx * 0.25 + dx / d * 0.7)),
+        vy: upBase * f,
+        vz: Math.max(-1.3, Math.min(1.3, vz * 0.25 + dz / d * 0.7))
+      };
+      const id = this._commitTransfer(
+        {x: wx, y: oc.seaRow - 1, z: wz, w: 1, h: 1, l: 1},
+        {x: wx, y: ry, z: wz, w: 1, h: 1, l: 1});
+      if (id < 0) continue;
+      const old = this.motion.get(id) ?? BoxelWater._zeroMotion();
+      this.motion.set(id, vNew);
+      this.ledger.external[0] += unitMass * (vNew.vx - old.vx);
+      this.ledger.external[1] += unitMass * (vNew.vy - old.vy);
+      this.ledger.external[2] += unitMass * (vNew.vz - old.vz);
+      moved++;
+    }
+    return moved;
+  }
+
+  /**
+   * Move up to `WAKE_PUSH_CELLS` footprint surface cells: each source cell is
+   * lifted onto the first surface column ahead of the body along its motion
+   * as a crest (one Planck above the surface) or, at `WAKE_SPRAY_SPEED` or
+   * faster, as a detached droplet one Planck higher. Successive calls walk the
+   * footprint in a fixed stride so the lift spreads over the body. The moved
+   * water takes the body velocity scaled by 0.3; the momentum change goes to
+   * `ledger.external`.
+   */
+  _playerPush(p, oc, fx0, fx1, fz0, fz1, vx, vy, vz) {
+    const P = this.world.planck;
+    const fw = fx1 - fx0, fl = fz1 - fz0, area = fw * fl;
+    const unitMass = WATER_DENSITY * P * P * P;
+    const speed = Math.hypot(vx, vy, vz);
+    const hSpeed = Math.hypot(vx, vz);
+    const droplet = speed >= WAKE_SPRAY_SPEED;
+    const ax = hSpeed > 1e-6 ? vx / hSpeed : 1, az = hSpeed > 1e-6 ? vz / hSpeed : 0;
+    const top = oc.seaRow - 1, ty = droplet ? oc.seaRow + 1 : oc.seaRow;
+    const start = this.wakePhase ?? 0;
+    let attempts = 0, moved = 0;
+    const limit = Math.min(area, 64);
+    while (moved < WAKE_PUSH_CELLS && attempts < limit) {
+      const k = start + attempts++;
+      const wx = fx0 + ((k * 7 + Math.floor(k / 5) * 3) % fw);
+      const wz = fz0 + ((k * 11 + Math.floor(k / 3) * 5) % fl);
+      if (!this.waterAt(wx, top, wz) || this.waterAt(wx, oc.seaRow, wz)) continue;
+      // First surface column ahead of the source along the motion: a bow crest.
+      let tx = -1, tz = -1;
+      for (let d = 1; d <= Math.max(oc.w, oc.l); d++) {
+        const cx = wx + Math.round(ax * d), cz = wz + Math.round(az * d);
+        if (cx < oc.x || cx >= oc.x + oc.w || cz < oc.z || cz >= oc.z + oc.l) break;
+        if (!this.waterAt(cx, top, cz) || this.waterAt(cx, oc.seaRow, cz) || this.waterAt(cx, ty, cz)) continue;
+        tx = cx; tz = cz; break;
+      }
+      if (tx < 0) continue;
+      const id = this._commitTransfer(
+        {x: wx, y: top, z: wz, w: 1, h: 1, l: 1},
+        {x: tx, y: ty, z: tz, w: 1, h: 1, l: 1});
+      if (id < 0) continue;
+      const old = this.motion.get(id) ?? BoxelWater._zeroMotion();
+      const vNew = droplet
+        ? {vx: Math.max(-1.3, Math.min(1.3, vx * 0.3)), vy: Math.min(WAKE_SPLASH_UP, 0.9 + 0.2 * Math.abs(vy)), vz: Math.max(-1.3, Math.min(1.3, vz * 0.3))}
+        : {vx: vx * 0.3, vy: 0.15, vz: vz * 0.3};
+      this.motion.set(id, vNew);
+      this.ledger.external[0] += unitMass * (vNew.vx - old.vx);
+      this.ledger.external[1] += unitMass * (vNew.vy - old.vy);
+      this.ledger.external[2] += unitMass * (vNew.vz - old.vz);
+      this.mergeNeighbors(id);
+      moved++;
+    }
+    this.wakePhase = start + attempts;
+    return moved;
   }
 
   /** Number of anchored sea boxes currently built. */
@@ -2041,7 +2384,11 @@ export class BoxelWater {
   /** True when the integer Planck lies inside an anchored sea box. */
   seaAt(wx, wy, wz) {
     if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz)) return false;
-    for (const s of this.sea.values()) if (boxContains(s, wx, wy, wz)) return true;
+    if (this.sea.size === 0) return false;
+    const C = SEA_CELL_BOXELS;
+    const list = this.seaCells.get(this._seaXZKey(Math.floor(wx / C), Math.floor(wz / C)));
+    if (!list) return false;
+    for (const s of list) if (boxContains(s, wx, wy, wz)) return true;
     return false;
   }
 
@@ -2076,7 +2423,12 @@ export class BoxelWater {
       const distance2 = dx * dx + dy * dy + dz * dz;
       if (distance2 <= range2) ranked.push({id: box.id, sea: sea ? 1 : 0, distance2, box});
     };
-    for (const box of this.boxes.values()) rank(box, false);
+    const oc = this.ocean;
+    const C = SEA_PATCH_CLEAR_BOXELS, U = SEA_PATCH_CLEAR_UP;
+    const oceanWater = box => oc !== null && box.y >= oc.y && box.y < oc.seaRow + U &&
+      box.x >= oc.x - C && box.x + box.w <= oc.x + oc.w + C &&
+      box.z >= oc.z - C && box.z + box.l <= oc.z + oc.l + C;
+    for (const box of this.boxes.values()) rank(box, oceanWater(box));
     for (const box of this.sea.values()) rank(box, true);
     ranked.sort((a, b) => a.distance2 - b.distance2 || a.sea - b.sea || a.id - b.id);
     const boxes = ranked.slice(0, limit).map(({box, sea}) => Object.freeze({

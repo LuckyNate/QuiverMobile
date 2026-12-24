@@ -9,7 +9,6 @@ import {
   BoxelWater, boxUnits, boxesIntersect, boxContains, cutBoxes, canMerge
 } from '../../src/engine/boxel/boxel-water.js';
 import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
-import {DEMO_POND} from '../../src/game/boxel-sandbox.js';
 
 /** Flat 1 m high test terrain: solid up to boxel 99, air from y = 100. */
 const flatCurve = {
@@ -335,24 +334,3 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(!src.includes('43758'), 'grain hash never calls sin() on large coordinates');
 });
 
-test('the static demo pond is a valid water box on the default world', () => {
-  const world = new BoxelWorld();
-  const water = new BoxelWater({world});
-  const id = water.addBox(DEMO_POND);
-  assert.equal(id, 1);
-  assert.equal(water.count, 1);
-  assert.equal(water.units, DEMO_POND.w * DEMO_POND.h * DEMO_POND.l);
-  assert.ok(water.units > 1000, 'a visible pond, not a single boxel');
-  for (let wz = DEMO_POND.z; wz < DEMO_POND.z + DEMO_POND.l; wz++) {
-    for (let wx = DEMO_POND.x; wx < DEMO_POND.x + DEMO_POND.w; wx++) {
-      assert.ok(world.columnTop(wx, wz) < DEMO_POND.y, 'terrain top is below the pond bottom');
-    }
-  }
-  assert.equal(water.waterAt(DEMO_POND.x, DEMO_POND.y, DEMO_POND.z), true);
-  assert.equal(water.waterAt(DEMO_POND.x + DEMO_POND.w - 1, DEMO_POND.y + DEMO_POND.h - 1, DEMO_POND.z + DEMO_POND.l - 1), true);
-  assert.equal(water.waterAt(DEMO_POND.x + DEMO_POND.w, DEMO_POND.y, DEMO_POND.z), false);
-  assert.equal(water.waterAt(DEMO_POND.x, DEMO_POND.y + DEMO_POND.h, DEMO_POND.z), false);
-  const snap = water.renderSnapshot({x: 4, y: 9.73, z: -4});
-  assert.equal(snap.count, 1, 'the pond is in view range from the home rise');
-  assert.equal(snap.boxes[0].x, DEMO_POND.x);
-});
