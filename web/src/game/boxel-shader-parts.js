@@ -176,21 +176,17 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
     t += s;
     if (t > VIEW) break;
   }
-  // Catch-all for a ray that skimmed a crest or a hillside and found no boxel
-  // hit (it ran out of steps, or it left the view above the lower ground
-  // behind): when its closest point is still within the boxel band of the
-  // smooth surface, hit the hill there instead of showing a seam of sky.
-  if (nearT >= 0.0) {
-    float cn = cellSize(lodLevel(nearT));
-    if (nearClear <= cn * 3.0) {
-      vec3 qn = ro + rd * nearT;
-      ivec2 coln = ivec2(floor(qn.xz / cn));
-      float topn = coarseTop(coln, cn);
-      int hcn = int(floor((topn - FLOOR) / cn + 0.5));
-      if (hcn > 0) {
-        h.got = true; h.t = nearT; h.n = vec3(0.0, 1.0, 0.0);
-        h.cell = ivec3(coln.x, hcn - 1, coln.y); h.level = lodLevel(nearT);
-        return h;
+  // The loop ran out of steps while the ray was creeping along the ground
+  // (a grazing ray near a crest takes steps of half a cell and covers only
+  // about a metre): hand the rest of the ray to the boxel probe, which walks
+  // columns to a boxel hit or the far edge, coarsening with distance. The
+  // ray is above every boxel only if the probe walks all the way and finds
+  // nothing: then the sky behind the hill is real.
+  if (nearT >= 0.0 && t <= VIEW) {
+    Hit hh = probeBoxels(ro, rd, nearT, cellSize(lodLevel(nearT)));
+    if (hh.got) return hh;
+  }
+  return h;
       }
     }
   }
