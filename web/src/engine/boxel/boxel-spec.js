@@ -61,6 +61,8 @@ export const MAX_COLOR = 0xffffff;
 export const SOIL_DEPTH = 2;
 /** Maximum number of greedy-merged edit boxes the renderer holds. */
 export const EDIT_BOX_CAPACITY = 2048;
+/** Maximum block edge in boxels for the dig and place size slider (32^3 = 32768 boxels). */
+export const BRUSH_MAX = 32;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL';

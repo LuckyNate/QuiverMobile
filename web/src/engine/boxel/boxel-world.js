@@ -3,7 +3,7 @@
  * spare BoxelEdits. A Planck is the atomic volumetric spatial unit; it answers
  * the color of the solid boxel that fills a Planck (0 is air), solidity,
  * column tops, boxel edits and a fine voxel DDA raycast for digging and
- * placing one cubic pixel.
+ * placing one cubic pixel or an n x n x n cube of boxels.
  */
 
 import {
@@ -75,6 +75,24 @@ export class BoxelWorld {
     if (wy < 0 || wy > this.maxBoxelY) return false;
     const base = this.field.colorAt(wx, wy, wz);
     return this.edits.set(wx, wy, wz, color, base);
+  }
+
+  /**
+   * Dig or place an `n x n x n` cube of boxels with its minimum corner at
+   * (wx, wy, wz). `color` 0 digs the cube. Returns the number of stored edits.
+   */
+  setBlock(wx, wy, wz, n, color) {
+    if (!Number.isInteger(n) || n < 1 || n > 256)
+      throw new RangeError('Boxel block size must be an integer 1..256');
+    if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz))
+      throw new TypeError('Boxel coordinates must be integers');
+    if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
+      throw new RangeError(`Boxel color must be an integer 0..${MAX_COLOR}`);
+    let changed = 0;
+    for (let dy = 0; dy < n; dy++) for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) {
+      if (this.setVoxel(wx + dx, wy + dy, wz + dz, color)) changed++;
+    }
+    return changed;
   }
 
   /**

@@ -18,7 +18,10 @@
  *
  * Solid boxels and Mixels carry a `color` property (sRGB hex `0xRRGGBB`); the
  * curve's GLSL `baseColor` gives the boxel color and the shader draws that
- * color directly with grain and lighting. There is no albedo table.
+ * color directly. Every hit is shaded as a flat cube face: top faces are
+ * bright, side and bottom faces are darker, each boxel cell gets its own
+ * grain and a darker seam at its edges, so the world reads as stacked cubes
+ * and not as a flat 2D field. There is no albedo table.
  *
  * Edits (dig and place) are greedy-merged into Mixel boxes on the CPU and
  * packed into a small integer texture (x, y, z, color). The shader tests
@@ -59,7 +62,6 @@ const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
 const float SLOPE = ${field.slopeBound.toFixed(4)};
-const vec3 SUN = normalize(vec3(-0.45, 0.82, 0.36));
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 ${field.glsl()}
 
@@ -292,13 +294,19 @@ vec3 skyColour(vec3 dir) {
   return mix(HAZE, vec3(0.24, 0.46, 0.78), smoothstep(0.45, 0.95, t));
 }
 
-vec3 shade(int color, ivec3 cell, int level, vec3 wp) {
-  vec3 c = colorRgb(color) * (0.93 + 0.14 * hashCell(cell, level));
-  float e = 0.06;
-  float hx = terrainHeight(wp.xz + vec2(e, 0.0)) - terrainHeight(wp.xz - vec2(e, 0.0));
-  float hz = terrainHeight(wp.xz + vec2(0.0, e)) - terrainHeight(wp.xz - vec2(0.0, e));
-  vec3 n = normalize(vec3(-hx, 2.0 * e, -hz));
-  c *= 0.42 + 0.62 * max(dot(n, SUN), 0.0);
+// Shade one hit as a flat cube face: top faces are bright, side and bottom
+// faces are darker. A per-cell grain and a dark seam at the cell edges show
+// each cube on its own.
+vec3 shade(int color, ivec3 cell, int level, vec3 wp, vec3 fn) {
+  vec3 c = colorRgb(color) * (0.86 + 0.28 * hashCell(cell, level));
+  float lit = fn.y > 0.5 ? 1.0 : fn.y < -0.5 ? 0.48 :
+    abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.84 : 0.66) : (fn.z > 0.0 ? 0.76 : 0.58);
+  c *= lit;
+  vec3 q = fract(wp / cellSize(level));
+  vec3 d = min(q, 1.0 - q);
+  float edge = abs(fn.y) > 0.5 ? min(d.x, d.z)
+    : abs(fn.x) > 0.5 ? min(d.y, d.z) : min(d.x, d.y);
+  c *= mix(0.66, 1.0, smoothstep(0.0, 0.09, edge));
   return c;
 }
 
@@ -354,7 +362,7 @@ void main() {
     }
   }
   if (hit.got) {
-    vec3 c = shade(hit.color, hit.cell, hit.level, ro + rd * hit.t);
+    vec3 c = shade(hit.color, hit.cell, hit.level, ro + rd * hit.t, hit.n);
     c = mix(c, HAZE, smoothstep(18.0, 70.0, hit.t));
     outColor = vec4(c, 1.0);
     return;

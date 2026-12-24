@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   SCREEN_PIXEL_SIZE, FOCUS_METRES, REFERENCE_VIEW_PIXELS, FOV_Y, PLANCK_METRES,
   LOD_LEVELS, SOIL_DEPTH, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR,
-  AIR, SOIL, GRASS, STONE, MAX_COLOR, materialColor, colorRgb, EDIT_BOX_CAPACITY
+  AIR, SOIL, GRASS, STONE, MAX_COLOR, materialColor, colorRgb, BRUSH_MAX, EDIT_BOX_CAPACITY
 } from '../../src/engine/boxel/boxel-spec.js';
 import {TerrainField, heightAt} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
@@ -80,6 +80,31 @@ test('BoxelWorld edits one cubic pixel color and removes edits back at the base 
   assert.equal(w.colorAt(wx, top + 1, wz), SOIL_COLOR);
   assert.throws(() => w.setVoxel(wx, top + 1, wz, -1), RangeError);
   assert.throws(() => w.setVoxel(wx, top + 1, wz, MAX_COLOR + 1), RangeError);
+});
+
+test('BoxelWorld setBlock edits a whole n x n x n cube of boxels', () => {
+  assert.ok(BRUSH_MAX >= 16, 'the size slider reaches blocks of many boxels per edge');
+  const w = new BoxelWorld();
+  const wx = 30, wz = -12;
+  const top = w.field.columnTop(wx, wz);
+  // Dig a 3 x 3 x 3 cube from two boxels under the top up to the top boxel.
+  const x0 = wx - 1, y0 = top - 2, z0 = wz - 1, n = 3;
+  assert.equal(w.setBlock(x0, y0, z0, n, 0), n * n * n);
+  for (let y = 0; y < n; y++) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
+    assert.equal(w.colorAt(x0 + x, y0 + y, z0 + z), 0, 'every boxel of the dug cube is air');
+  }
+  assert.equal(w.colorAt(x0 - 1, y0, z0), w.field.colorAt(x0 - 1, y0, z0), 'boxels outside the cube stay the same');
+  // Place a 2 x 2 x 2 stone-colored cube on top of the ground.
+  const up = top + 1;
+  assert.equal(w.setBlock(wx, up, wz, 2, PLACE_COLOR), 8);
+  for (let y = 0; y < 2; y++) for (let z = 0; z < 2; z++) for (let x = 0; x < 2; x++) {
+    assert.equal(w.colorAt(wx + x, up + y, wz + z), PLACE_COLOR);
+    assert.equal(w.solidAt(wx + x, up + y, wz + z), true);
+  }
+  // Placing the same cube again changes nothing.
+  assert.equal(w.setBlock(wx, up, wz, 2, PLACE_COLOR), 0);
+  assert.throws(() => w.setBlock(0, 0, 0, 0, 0), RangeError);
+  assert.throws(() => w.setBlock(0, 0, 0, 1.5, 0), RangeError);
 });
 
 test('BoxelEdits greedily merges colored boxels into Mixel boxes with a color property', () => {

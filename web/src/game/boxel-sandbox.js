@@ -10,13 +10,14 @@
  * cells are 1x1x1 Plancks, higher levels are boxel-averaged cells. Edits are
  * stored as colored boxels and greedy-merged into Mixel boxes for the GPU.
  *
- * Tap digs one cubic pixel (Dig) or places one on the hit face (Place).
+ * Tap digs a cube of boxels (Dig) or places one against the hit face (Place).
+ * A size slider sets the cube edge from 1 to BRUSH_MAX Plancks (1³ to 32³).
  * Walk, look, jump and fly work as in the simple sandbox.
  */
 import {Controls} from '../engine/play/controls.js';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, FOCUS_METRES, LOD_LEVELS, VIEW_METRES,
-  AIR, PLACE_COLOR
+  AIR, PLACE_COLOR, BRUSH_MAX
 } from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelStreamer} from '../engine/boxel/boxel-streamer.js';
@@ -37,18 +38,23 @@ const MARKUP = `<style>
  button.active,button:active{background:#c2fa95;color:#143124}
  .plate{padding:10px 13px;font:11px/1.65 monospace;font-variant-numeric:tabular-nums}
  b{font:800 14px system-ui;letter-spacing:2px}em{color:#c2fa95;font-style:normal}
- #actions{display:flex;gap:5px;max-width:52%;flex-wrap:wrap;justify-content:end}
+ #actions{display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:52%}
+ #modes{display:flex;gap:5px;flex-wrap:wrap;justify-content:end}
+ #brush{pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:2px;width:150px;padding:7px 10px 8px;border:1px solid #ffffff40;background:#10262adc;backdrop-filter:blur(7px);border-radius:12px;font:600 12px system-ui;color:#f5fffe}
+ #brush b{font:700 12px system-ui;letter-spacing:0;color:#c2fa95}
+ #brush input{width:130px;height:22px;margin:0;accent-color:#c2fa95}
  #stick{width:110px;height:110px;position:relative;border-radius:50%;pointer-events:auto;background:#14272b57;touch-action:none}
  #stick i{position:absolute;top:34px;left:34px;width:40px;height:40px;border-radius:50%;background:#f4fff4a8;border:1px solid white;pointer-events:none}
  #movement{display:flex;gap:8px;align-items:end}#movement button{min-width:57px;min-height:53px}
  #target{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font:20px monospace;text-shadow:0 1px 3px black;pointer-events:none}
  #hint{position:absolute;bottom:148px;left:50%;transform:translateX(-50%);padding:8px 13px;text-align:center;pointer-events:none;max-width:95%;width:max-content;font-size:12px}
  [hidden]{display:none!important}
- @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}}
+ @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}#brush{width:136px;padding:6px 8px 7px}#brush input{width:116px}}
  @media(max-height:450px){#hint{bottom:12px;max-width:45%}#stick{scale:.82;transform-origin:bottom left}}
  </style>
  <canvas></canvas><header> <div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stream"></div><div id="stats"></div></div>
- <div id="actions"><button id="mode">Dig</button><button id="home">Home</button></div></header>
+ <div id="actions"><div id="modes"><button id="mode">Dig</button><button id="home">Home</button></div>
+ <label id="brush"><b id="size">Block 1³ = 1</b><input id="size-range" type="range" min="1" max="${BRUSH_MAX}" step="1" value="1" aria-label="Block size"></label></div></header>
  <div id="target">+</div><div id="hint"></div>
  <footer><div id="stick" aria-label="Movement joystick"><i></i></div><div id="movement">
  <button id="fly">Fly</button><button id="down" hidden>↓</button><button id="up">Jump</button>
@@ -72,6 +78,8 @@ export function startBoxelSandbox(app) {
   const hintEl = q('#hint');
   const modeBtn = q('#mode');
   const homeBtn = q('#home');
+  const sizeRange = q('#size-range');
+  const sizeEl = q('#size');
   const flyBtn = q('#fly');
   const downBtn = q('#down');
   const upBtn = q('#up');
@@ -105,8 +113,17 @@ export function startBoxelSandbox(app) {
   setMode(true);
   modeBtn.addEventListener('click', () => {
     setMode(!digMode);
-    message(digMode ? 'Dig: tap a pixel to remove it' : 'Place: tap a face to add one pixel', 1800);
+    message(digMode ? 'Dig: tap a face to remove a block' : 'Place: tap a face to add a block', 1800);
   });
+
+  let brush = 1;
+  const setBrush = value => {
+    brush = Math.max(1, Math.min(BRUSH_MAX, Math.round(Number(value) || 1)));
+    sizeRange.value = String(brush);
+    sizeEl.textContent = `Block ${brush}³ = ${brush ** 3}`;
+  };
+  setBrush(1);
+  sizeRange.addEventListener('input', () => setBrush(sizeRange.value));
 
   function updateFly() {
     flyBtn.classList.toggle('active', player.flying);
@@ -151,10 +168,22 @@ export function startBoxelSandbox(app) {
       message('No pixel in reach', 900);
       return false;
     }
-    if (digMode) return world.setVoxel(hit.wx, hit.wy, hit.wz, AIR);
-    const tx = hit.wx + hit.nx, ty = hit.wy + hit.ny, tz = hit.wz + hit.nz;
-    if (!world.setVoxel(tx, ty, tz, PLACE_COLOR)) {
-      message('Pixel not placed', 1000);
+    // The block edge is `brush` boxels. A dig is centred on the hit boxel; a
+    // place sits against the hit face and is centred on the hit boxel in the
+    // two face directions.
+    const n = brush, half = Math.floor((n - 1) / 2);
+    let x0, y0, z0;
+    if (digMode) {
+      x0 = hit.wx - half; y0 = hit.wy - half; z0 = hit.wz - half;
+    } else if (hit.ny !== 0) {
+      x0 = hit.wx - half; y0 = hit.ny > 0 ? hit.wy + 1 : hit.wy - n; z0 = hit.wz - half;
+    } else if (hit.nx !== 0) {
+      x0 = hit.nx > 0 ? hit.wx + 1 : hit.wx - n; y0 = hit.wy - half; z0 = hit.wz - half;
+    } else {
+      x0 = hit.wx - half; y0 = hit.wy - half; z0 = hit.nz > 0 ? hit.wz + 1 : hit.wz - n;
+    }
+    if (!world.setBlock(x0, y0, z0, n, digMode ? AIR : PLACE_COLOR)) {
+      message(digMode ? 'Nothing to dig' : 'Block not placed', 1000);
       return false;
     }
     return true;
