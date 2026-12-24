@@ -145,9 +145,12 @@ float coarseTop(ivec2 col, float c) {
 }
 
 // Walk coarse boxel columns from t0 at cell edge c and return the first boxel
-// hit (top face of a column or side face of a taller column). When the ray
-// stays above the boxels in the checked window, h.got is false and h.t is the
-// distance reached: the caller keeps marching from there.
+// hit (top face of a column or side face of a taller column). A column the
+// ray is above is stepped over (the ray may descend onto its top or reach a
+// taller column ahead): stopping at the first such column made grazing rays
+// crawl half a cell per march step and run out of steps before the terrain.
+// When the ray hits nothing in the 24-column window, h.got is false and h.t
+// is the distance reached: the caller keeps marching from there.
 Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   Hit h;
   h.got = false; h.t = t0; h.n = vec3(0.0, 1.0, 0.0);
@@ -165,7 +168,6 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   for (int i = 0; i < 24; i++) {
     float top = coarseTop(col, c);
     int hc = int(floor((top - FLOOR) / c + 0.5));
-    if (q.y > top + c) break; // the ray is clear of the terrain here
     if (hc > 0 && q.y < top) {
       float tHit = tEnter;
       vec3 nHit = nEnter;
@@ -222,7 +224,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   float t = startT;
   float nearT = -1.0;
   float nearClear = 1e9;
-  for (int i = 0; i < 192; i++) {
+  for (int i = 0; i < 320; i++) {
     vec3 p = ro + rd * t;
     float clear = p.y - terrainHeight(p.xz);
     float c = cellSize(lodLevel(t));
@@ -244,7 +246,11 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
     // smooth curve: the next sample then lands inside the band where the
     // probe checks the boxel columns, so a crest or thin boxel top that
     // stands above the curve cannot pass between two samples and show sky.
-    float s = (clear - c * 3.0) / (SLOPE - rd.y);
+    // Relaxed 4x step: SLOPE is a worst-case bound far above the local slope,
+    // so grazing rays took ~1 cm steps and ran out of steps before the hill
+    // ahead. Clearance steps are safe to stretch; a stretched step that
+    // lands in or near the terrain is caught by the probe at the next sample.
+    float s = (clear - c * 3.0) * 4.0 / (SLOPE - rd.y);
     s = max(s, c * 0.5);
     t += s;
     if (t > VIEW) break;
@@ -255,7 +261,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   // smooth surface, hit the hill there instead of showing a seam of sky.
   if (nearT >= 0.0) {
     float cn = cellSize(lodLevel(nearT));
-    if (nearClear <= cn * 3.0) {
+    if (nearClear <= cn * 4.0) {
       vec3 qn = ro + rd * nearT;
       ivec2 coln = ivec2(floor(qn.xz / cn));
       float topn = coarseTop(coln, cn);
