@@ -108,6 +108,13 @@ export const EDIT_BOX_CAPACITY = 2048;
 /** Maximum block edge in boxels for the dig and place size slider (32^3 = 32768 boxels). */
 export const BRUSH_MAX = 32;
 
+/** Water box color: the legacy water material color. */
+export const WATER_COLOR = 0x2a8fb0;
+/** Coarse water index cell edge in boxels (1 m cube). */
+export const WATER_CELL_BOXELS = 100;
+/** Maximum water boxes in one render snapshot (fragment uniform budget). */
+export const WATER_RENDER_BOXES = 64;
+
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';
 /** Streamed boxel tile edge in cells (64 columns = 0.64 m at 1 cm). */

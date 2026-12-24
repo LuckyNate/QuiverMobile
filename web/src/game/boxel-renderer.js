@@ -7,7 +7,9 @@
  * reads the frozen field record (stage 2); it never changes the field or asks
  * the streamer for tiles. The shader is built from the field's GLSL twin
  * (`fieldGlsl`), so the GPU and the CPU mirror evaluate the same curve and
- * material numbers.
+ * material numbers. `render(pose, water)` also reads one frozen water render
+ * snapshot (docs/WATER.md): up to `WATER_RENDER_BOXES` water boxes, tested
+ * with a slab test in the same shader before the terrain hit.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
  * boxel the shader evaluates the field curve (any curve record supplies the
@@ -41,7 +43,7 @@
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  CLEAR_METRES, BLUR_METRES, HAZE_METRES
+  CLEAR_METRES, BLUR_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 
@@ -54,7 +56,7 @@ void main(){
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
-const fragmentSource = field => {
+export const boxelFragmentSource = field => {
   const slope = field.marchSlope;
   return `#version 300 es
 precision highp float;
@@ -80,6 +82,11 @@ const float SLOPE = ${Number(slope).toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 const vec3 SUN = normalize(vec3(-0.45, 0.82, -0.36));
 ${fieldGlsl(field)}
+const int WATER_BOXES = ${WATER_RENDER_BOXES};
+const int WATER_COLOR = ${WATER_COLOR};
+uniform int uWaterCount;
+uniform vec4 uWaterMin[WATER_BOXES];
+uniform vec4 uWaterMax[WATER_BOXES];
 
 struct Hit {
   bool got;
@@ -252,6 +259,36 @@ float hillLight(vec2 grad) {
   return 0.58 + 0.5 * max(dot(n, SUN), 0.0);
 }
 
+// Nearest water box from the snapshot list in front of tLimit. The snapshot
+// boxes are disjoint. A box with the camera inside it (entry behind the near
+// plane) is skipped, so the underwater camera sees the terrain.
+bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit) {
+  bool got = false;
+  tHit = tLimit;
+  nHit = vec3(0.0, 1.0, 0.0);
+  vec3 d = rd;
+  if (abs(d.x) < 1e-9) d.x = 1e-9;
+  if (abs(d.y) < 1e-9) d.y = 1e-9;
+  if (abs(d.z) < 1e-9) d.z = 1e-9;
+  vec3 inv = 1.0 / d;
+  for (int i = 0; i < WATER_BOXES; i++) {
+    if (i >= uWaterCount) break;
+    vec3 t0 = (uWaterMin[i].xyz - ro) * inv;
+    vec3 t1 = (uWaterMax[i].xyz - ro) * inv;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+    float tNear = max(max(tmin.x, tmin.y), tmin.z);
+    float tFar = min(min(tmax.x, tmax.y), tmax.z);
+    if (tFar < 0.0 || tNear > tFar || tNear <= 0.0 || tNear >= tHit) continue;
+    tHit = tNear;
+    got = true;
+    if (tmin.x >= tmin.y && tmin.x >= tmin.z) nHit = vec3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+    else if (tmin.y >= tmin.z) nHit = vec3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
+    else nHit = vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
+  }
+  return got;
+}
+
 void main() {
   vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec3 rd = normalize(uFwd + uRight * ndc.x * uTan.x + uUp * ndc.y * uTan.y);
@@ -283,6 +320,13 @@ void main() {
     c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {
     c = skyColour(rd);
+  }
+  float tW;
+  vec3 nW;
+  if (uWaterCount > 0 && waterHit(ro, rd, hit.got ? hit.t : VIEW, tW, nW)) {
+    float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
+    vec3 wc = colorRgb(WATER_COLOR) * litW;
+    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tW));
   }
   outColor = vec4(c, 1.0);
 }`;
@@ -323,7 +367,7 @@ export class BoxelRenderer {
     this.gl = gl;
 
     const vs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'vertex');
-    const fs = compile(gl, gl.FRAGMENT_SHADER, fragmentSource(field), 'fragment');
+    const fs = compile(gl, gl.FRAGMENT_SHADER, boxelFragmentSource(field), 'fragment');
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -336,8 +380,12 @@ export class BoxelRenderer {
     const u = name => gl.getUniformLocation(program, name);
     this.u = {
       cam: u('uCam'), right: u('uRight'), up: u('uUp'), fwd: u('uFwd'),
-      tan: u('uTan'), res: u('uRes')
+      tan: u('uTan'), res: u('uRes'),
+      waterCount: u('uWaterCount'), waterMin: u('uWaterMin'), waterMax: u('uWaterMax')
     };
+    /** Float32 uniform staging for the water snapshot (min/max per box). */
+    this.waterMin = new Float32Array(WATER_RENDER_BOXES * 4);
+    this.waterMax = new Float32Array(WATER_RENDER_BOXES * 4);
 
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
@@ -372,8 +420,12 @@ export class BoxelRenderer {
     return true;
   }
 
-  /** Draw one frame from a camera pose in metres. */
-  render({x, y, z, yaw, pitch}) {
+  /**
+   * Draw one frame from a camera pose in metres. `water` is an optional
+   * frozen render snapshot from `BoxelWater.renderSnapshot`; with no snapshot
+   * the shader skips the water test and draws terrain and sky as before.
+   */
+  render({x, y, z, yaw, pitch}, water = null) {
     // Lower the internal resolution when frames are slow, raise it again
     // when they are fast (with hysteresis so it does not oscillate).
     const now = performance.now();
@@ -419,6 +471,19 @@ export class BoxelRenderer {
     const tanY = Math.tan(68 * Math.PI / 180 / 2);
     gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
     gl.uniform2f(this.u.res, w, h);
+    const waterBoxes = water && Array.isArray(water.boxes) ? water.boxes : [];
+    const waterCount = Math.min(waterBoxes.length, WATER_RENDER_BOXES);
+    gl.uniform1i(this.u.waterCount, waterCount);
+    if (waterCount > 0) {
+      const min = this.waterMin, max = this.waterMax, P = PLANCK_METRES;
+      for (let i = 0; i < waterCount; i++) {
+        const b = waterBoxes[i], o = i * 4;
+        min[o] = b.x * P; min[o + 1] = b.y * P; min[o + 2] = b.z * P; min[o + 3] = 0;
+        max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P; max[o + 2] = (b.z + b.l) * P; max[o + 3] = 0;
+      }
+      gl.uniform4fv(this.u.waterMin, min);
+      gl.uniform4fv(this.u.waterMax, max);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return w * h;
   }

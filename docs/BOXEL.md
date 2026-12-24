@@ -286,8 +286,8 @@ At coarse levels the thin bands average away: the soil band is gone from level 2
 | `BoxelEdits`, `Mixel` | `engine/boxel/boxel-edits.js` | per-column edit map, capacity, revision | none | `set`, `colorAt`, `column`, `mixels`, `pack`, `count` |
 | `BoxelPlayer` | `engine/boxel/boxel-player.js` | position, feet, yaw, pitch, velocity, mode | `world.columnTopMetres` | `home`, `floor`, `look`, `jump`, `flight`, `step`, `advance` |
 | `Controls` | `engine/play/controls.js` | bound listeners, keys, joystick, drag state | DOM events | `attach`, `dispose`, `input` |
-| `BoxelRenderer` | `game/boxel-renderer.js` | WebGL2 context, program, uniforms, quality | field record and `fieldGlsl(field)` | `resize`, `render` |
-| `BoxelSandbox` | `game/boxel-sandbox.js` | DOM elements, world, streamer state, renderer, player, controls, timing | all of the above | `start`, `mount`, `advance`, `frame`, `updateHud`, `goHome`, `updateFly`, `message` |
+| `BoxelRenderer` | `game/boxel-renderer.js` | WebGL2 context, program, uniforms, quality, water uniform staging | field record and `fieldGlsl(field)`; optional frozen water render snapshot | `resize`, `render` |
+| `BoxelSandbox` | `game/boxel-sandbox.js` | DOM elements, world, streamer state, water state (static `DEMO_POND`), renderer, player, controls, timing | all of the above | `start`, `mount`, `advance`, `frame`, `updateHud`, `goHome`, `updateFly`, `message` |
 
 `startBoxelSandbox(app)` creates `new BoxelSandbox(app).start()` and returns the instance.
 
@@ -304,7 +304,7 @@ colorAt(wx, wy, wz):
 
 ### 4.2 Renderer
 
-`new BoxelRenderer({canvas, world})` accepts a `BoxelWorld` (it reads `world.field`) or a field record. The fragment shader is built once: `fragmentSource(field)` injects `fieldGlsl(field)` (the GLSL twin of stages 1 and 2) and uses `field.marchSlope`; the renderer never reads streamed tiles, edits or any CPU boxel array. One ray per screen pixel:
+`new BoxelRenderer({canvas, world})` accepts a `BoxelWorld` (it reads `world.field`) or a field record. The fragment shader is built once: `boxelFragmentSource(field)` injects `fieldGlsl(field)` (the GLSL twin of stages 1 and 2) and uses `field.marchSlope`; the renderer never reads streamed tiles, edits or any CPU boxel array. `render(pose, water)` also reads one frozen water render snapshot (docs/WATER.md, W1): up to `WATER_RENDER_BOXES` water boxes, tested with a slab test before the terrain hit; with no snapshot the shader is unchanged. One ray per screen pixel:
 
 1. `marchBase`: step the smooth curve with clearance-sized steps `clear / (SLOPE - rd.y)`, at least half a level cell. When the ray is within 1.5 cells of the smooth surface, `probeBoxels` walks the coarse columns of the current level. If the ray skims along a hillside until the 192-step cap, a catch-all hits the closest column when it is still within the boxel band, so no sky leaks through in thin seams.
 2. The hit column gets its surface material and color from the GLSL twin (`surfaceMaterial`, `layerColor`), hill light from the gradient, blotchy tone on rock and stone, and a gentle per-cell grain near the camera.
@@ -325,11 +325,11 @@ BoxelSandbox.frame(now)
     {streamer, events} = stepStreamer(streamer, player.x, player.z)
     streamer = next
     if events.changed: world.setStreamer(streamer)
-  BoxelRenderer.render({x, y, z, yaw, pitch})          field record -> shader
+  BoxelRenderer.render(pose, water.renderSnapshot(pose))  field record + water snapshot -> shader
   BoxelSandbox.updateHud(now)                          4 Hz HUD plate
 ```
 
-HUD strings: `XYZ x feet z` (two decimals, metres), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix). The app shows terrain only: no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
+HUD strings: `XYZ x feet z` (two decimals, metres), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix). The app shows terrain and one static demo pond (`DEMO_POND`, W1 of docs/WATER.md): no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
 
 ## 5. End-to-end data flow example
 
@@ -402,4 +402,5 @@ node --test test/boxel/boxel-world.test.js test/boxel/boxel-streamer.test.js
 - CPU curve math uses doubles; the GPU curve uses highp floats. A coarse or fine column may round one boxel differently on rare columns. Both use the same seed hash and formulas.
 - The streamed tiles are level 0 (1 cm); levels of detail happen in the renderer per distance. `createStreamer` supports `level > 0` and the stage-3 functions average layers and Mixels for it, but the app uses level 0.
 - `BoxelWorld` reads streamed tiles for column tops and colors, but the renderer does not draw edits or placed boxels; edit tools stay in the engine for later use.
+- Water (docs/WATER.md) is at W1: a sparse box store, the water shader block and one static demo pond. It has no dynamics yet; the player does not collide with water.
 - The older atom ring, passive Mixel path and legacy sandbox stay in the repository and are not loaded by the shipped entry.

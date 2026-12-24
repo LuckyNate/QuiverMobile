@@ -9,8 +9,12 @@
  *   1. `BoxelPlayer.advance` moves the player on the CPU mirror (`BoxelWorld`).
  *   2. `stepStreamer` takes the streamer record and the player position and
  *      returns the next record plus events; the record goes to the world.
- *   3. `BoxelRenderer.render` draws the view from the field record directly.
+ *   3. `BoxelRenderer.render` draws the view from the field record directly,
+ *      plus the frozen water render snapshot from `BoxelWater`.
  *   4. The HUD shows position, streamed tiles, boxels, cache size and fps.
+ *
+ * W1 of docs/WATER.md adds one static demo pond (DEMO_POND) so water is
+ * visible ahead of the home rise. Water has no dynamics yet.
  *
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
@@ -18,11 +22,13 @@
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
  * rolling hills, ridges and peaks: grass in three tones, rock on steep
  * slopes, snow on high gentle ground, sand in low valleys, soil and stone
- * below. The app shows terrain only; it has no dig or place controls.
+ * below. The app shows terrain and one static demo pond (W1 of docs/WATER.md);
+ * it has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
+import {BoxelWater} from '../engine/boxel/boxel-water.js';
 import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
@@ -59,6 +65,13 @@ const MARKUP = `<style>
 
 const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
 
+/**
+ * Static W1 demo pond: one water box in the low dip about 6 m ahead of the
+ * home rise. Every column under the footprint has terrain top <= 700, so the
+ * box is air-only; its surface is at 7.07 m (about 6-8 cm above the dip).
+ */
+export const DEMO_POND = Object.freeze({x: 813, y: 701, z: -61, w: 110, h: 6, l: 91});
+
 export class BoxelSandbox {
   /** @param {HTMLElement} app container element that receives the markup */
   constructor(app) {
@@ -79,6 +92,8 @@ export class BoxelSandbox {
     this.world = new BoxelWorld();
     this.streamer = createStreamer(this.world.field);
     this.world.setStreamer(this.streamer);
+    this.water = new BoxelWater({world: this.world});
+    this.water.addBox(DEMO_POND);
     try {
       this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
     } catch (err) {
@@ -171,10 +186,11 @@ export class BoxelSandbox {
     const dt = Math.min(.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
     this.advance(dt);
-    this.renderer.render({
+    const pose = {
       x: this.player.x, y: this.player.y, z: this.player.z,
       yaw: this.player.yaw, pitch: this.player.pitch
-    });
+    };
+    this.renderer.render(pose, this.water.renderSnapshot(pose));
     this.updateHud(now);
     requestAnimationFrame(this.frame);
   }

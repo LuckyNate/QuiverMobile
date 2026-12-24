@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: design proposal. No water code exists yet.** Nothing in this document is implemented.
+**Status: W1 (water store and render) is implemented. W2–W5 are design only.**
 
 This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -427,8 +427,8 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 | Water constants | `engine/boxel/boxel-spec.js` (stage 0) | `WATER_COLOR`, `WATER_CELL_BOXELS`, `WATER_RENDER_BOXES`, `WATER_DENSITY`, pressure layer size, proposed step limits |
 | `BoxelWater` | `engine/boxel/boxel-water.js` (new) | OOP owner: box store, index, solid-contact cache, patches, momentum, pressure, residuals, `step(dt, input)`, `renderSnapshot(pose)` |
 | Pure geometry helpers | same module, exported | `boxUnits`, `boxesIntersect`, `cutBoxes`, `canMerge`, `waterAtInBoxes`; no state |
-| `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block, uniform upload, slab test |
-| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance; calls `water.step(dt)` in `advance`; passes `renderSnapshot` to `render` |
+| `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block (`boxelFragmentSource`), uniform upload, `waterHit` slab test |
+| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance and the static `DEMO_POND` body (W1); passes `renderSnapshot(pose)` to `render` |
 | Tests | `web/test/boxel/boxel-water.test.js` (new) | Geometry, conservation, transport, solid contact, pressure, render snapshot |
 
 `BoxelWater` reads `world.field` and `world.edits` through `BoxelWorld` queries. It never calls the streamer and never reads renderer state. `BoxelRenderer` gains no knowledge of the world or the edits.
@@ -437,7 +437,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 
 ```
 class BoxelWater {
-  constructor({world, spec})       world for solid queries; spec numbers
+  constructor({world, cellBoxels}) world for solid queries; coarse cell edge
   boxes                            Map(id -> {id, x, y, z, w, h, l})
   cells                            Map(cellKey -> Set/array of ids)
   patches                          Map(canonicalId -> {a, b, axis, area, kind, ...})
@@ -552,9 +552,9 @@ Measured basis today: the shipped page runs at about 5–6 fps in the VM's softw
 
 ## 14. Implementation and acceptance plan
 
-No water code exists yet. Each phase is a separate approved change.
+W1 is implemented. W2–W5 have no code yet. Each phase is a separate approved change.
 
-### W1 — Water store, index and render
+### W1 — Water store, index and render (implemented)
 
 Files: `boxel-spec.js` (water constants), `boxel-water.js` (store, index, cut, merge, snapshot), `boxel-renderer.js` (water block), `boxel-sandbox.js` (one static demo body, optional), tests.
 
@@ -614,7 +614,7 @@ Acceptance:
 
 ## 15. Open questions and known limits
 
-- No water code or benchmark exists. Every performance number above is a target or a target-device observation, not a water measurement.
+- W1 has no dynamics and no benchmark. Every performance number above is a target or a target-device observation, not a water measurement.
 - Direct coupling of arbitrary affine rectangular regions is a Plancks-specific open problem. The papers are references, not a drop-in solver.
 - The pressure stencil for arbitrary rectangular boxes with offset centroids and extreme aspect ratios is unsettled; benchmark first, use a variational operator if needed.
 - Layered pressure keeps geometry boxes whole. The interface between layers of different boxes and the free-surface treatment need care in W3.
