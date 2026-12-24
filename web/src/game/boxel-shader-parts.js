@@ -281,15 +281,18 @@ export class BoxelMainSource {
     int hc = int(floor((hm - FLOOR) / cw + 0.5));
     int depth = hc - 1 - hit.cell.y;
     // The hit boxel (or coarse cell) keeps its material and layer color, a
-    // gentle grain per cell and no dark seams at every distance, so the terrain
-    // stays a mosaic of cubes and never smooths out around the camera.
+    // gentle grain per cell near the camera and no dark seams at every
+    // distance: a mosaic of cubes near, a soft blur far away.
     int col = layerColor(surf, depth, hit.level);
     vec3 cellCol = colorRgb(col) * lit;
     // Rock and stone get blotchy tone patches a few metres wide so an outcrop
     // is not one flat grey sheet.
     if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
-    cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);
+    // The per-cell grain fades out from BLUR to the far haze, so distant
+    // boxel averaging reads as a soft blur instead of a flat noise field.
+    float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
+    cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
     c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {

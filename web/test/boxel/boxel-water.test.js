@@ -328,7 +328,7 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(!src.includes('seaHit'), 'no analytic sea in the shader');
   assert.ok(src.includes('Hit hit = marchBase(ro, rd, 0.0);'), 'terrain march stays in the shader');
   assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'));
-  assert.ok(src.includes('cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);'), 'per-cell grain at every distance');
+  assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);') && src.includes('cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;'), 'per-cell grain that fades out with distance');
   assert.ok(!src.includes('farCol'), 'terrain never blends to a smooth far color');
   assert.ok(src.includes('h = (h ^ uint(p.x)) * 0x85ebca6bu;'), 'grain uses the integer hash');
   assert.ok(!src.includes('43758'), 'grain hash never calls sin() on large coordinates');
