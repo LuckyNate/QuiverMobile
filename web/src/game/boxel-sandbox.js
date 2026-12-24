@@ -43,7 +43,6 @@ import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
 
-const CM = Math.round(PLANCK_METRES * 100);
 
 const MARKUP = `<style>
  *{box-sizing:border-box}body{touch-action:none;user-select:none;overscroll-behavior:none}
@@ -120,7 +119,7 @@ export class BoxelSandbox {
     this.goHome();
     this.renderer.resize();
     window.onresize = () => this.renderer.resize();
-    this.specEl.textContent = `${CM} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
+    this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
     this.last = performance.now();
     this.tick = this.last;
     requestAnimationFrame(this.frame);

@@ -12,7 +12,7 @@ import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
 const DEEP = {x: 179.5, y: 1.7, z: 91.9};
 const DT = WATER_FIXED_STEP;
 const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS, ROW = 10000;
-const P = 0.01;
+const P = new BoxelWorld().planck;
 
 function ledgerError(water) {
   const m = water.momentum(), l = water.ledger;

@@ -64,7 +64,7 @@ void main(){
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
-export const boxelFragmentSource = field => {
+export const boxelFragmentSource = (field, planck = PLANCK_METRES) => {
   const slope = field.marchSlope;
   return `#version 300 es
 precision highp float;
@@ -79,7 +79,7 @@ uniform vec2 uRes;
 
 out vec4 outColor;
 
-const float P = ${PLANCK_METRES.toPrecision(12)};
+const float P = ${planck.toPrecision(12)};
 const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
@@ -130,10 +130,11 @@ export class BoxelRenderer {
     if (!gl) throw new Error('WebGL2 is not available for the boxel renderer');
     this.canvas = canvas;
     this.field = field;
+    this.planck = world.planck;
     this.gl = gl;
 
     const vs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'vertex');
-    const fs = compile(gl, gl.FRAGMENT_SHADER, boxelFragmentSource(field), 'fragment');
+    const fs = compile(gl, gl.FRAGMENT_SHADER, boxelFragmentSource(field, this.planck), 'fragment');
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -243,7 +244,7 @@ export class BoxelRenderer {
     gl.uniform1i(this.u.waterCount, waterCount);
     gl.uniform1i(this.u.underwater, water && water.underwater ? 1 : 0);
     if (waterCount > 0) {
-      const min = this.waterMin, max = this.waterMax, P = PLANCK_METRES;
+      const min = this.waterMin, max = this.waterMax, P = this.planck;
       const F = this.field.floorMetres ?? 0;
       for (let i = 0; i < waterCount; i++) {
         const b = waterBoxes[i], o = i * 4;
