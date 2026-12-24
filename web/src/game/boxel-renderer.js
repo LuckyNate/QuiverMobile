@@ -240,7 +240,11 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
       if (t > VIEW) break;
       continue;
     }
-    float s = clear / (SLOPE - rd.y);
+    // Aim the step at the edge of the probe band (3 cells), not at the
+    // smooth curve: the next sample then lands inside the band where the
+    // probe checks the boxel columns, so a crest or thin boxel top that
+    // stands above the curve cannot pass between two samples and show sky.
+    float s = (clear - c * 3.0) / (SLOPE - rd.y);
     s = max(s, c * 0.5);
     t += s;
     if (t > VIEW) break;
