@@ -174,7 +174,7 @@ export const SEA_PATCH_ABOVE_METRES = 0.5;
  * speed (m/s). */
 export const WAKE_MIN_SPEED = 0.25;
 export const WAKE_SPRAY_SPEED = 2.5;
-export const WAKE_PUSH_CELLS = 2;
+export const WAKE_PUSH_CELLS = 6;
 export const WAKE_SPLASH_CELLS = 10;
 export const WAKE_SPLASH_UP = 2.4;
 /** Dynamic water within this many boxels (horizontal) and boxels above sea level

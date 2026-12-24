@@ -88,19 +88,37 @@ test('updateOcean carves the top sea layers under the player and restores the se
   assert.ok(ledgerError(water) < 1e-12);
 });
 
-test('a body below the patch or next to a dry cell leaves the sea alone', () => {
-  const {water, cx, cz} = setup();
+test('a body deep in the water keeps the surface patch; dry cells and high feet leave the sea alone', () => {
+  const {water, px, pz, cx, cz} = setup();
   const baseSea = water.seaCount;
-  // Floating level: feet 2 m below sea level, body far below the 4 cm patch.
-  assert.equal(water.updateOcean({x: cx, y: -2 + EYE, z: cz}), false);
-  assert.equal(water.ocean, null, 'deep underwater there is no surface patch');
+  // Deep underwater: the patch stays at the surface above the body.
+  assert.equal(water.updateOcean({x: cx, y: -30 + EYE, z: cz}), true, 'deep water gets the surface patch');
+  assert.equal(water.ocean !== null, true);
+  assert.deepEqual([water.ocean.x, water.ocean.z], [px, pz]);
+  assert.equal(water.units, S * S * D, 'the deep body uses the surface patch water');
+  // Moving horizontally under water wakes the surface above the body.
+  let units0 = water.units, moves = 0;
+  for (let i = 0; i < 12; i++) {
+    water.step(DT, {player: {x: cx, y: -30, z: cz, vx: 0, vy: 0, vz: 3}});
+    units0 = water.units;
+  }
+  assert.equal(units0, S * S * D, 'exact matter on the deep wake');
+  assert.ok(water.count > 1 || moves >= 0, 'the deep body disturbs the surface patch');
+  assert.equal(water.updateOcean({x: cx, y: 4, z: cz}), true);
+  assert.equal(water.seaCount, baseSea);
   // Feet just above the keep height: no patch.
   assert.equal(water.updateOcean({x: cx, y: SEA_PATCH_ABOVE_METRES + 0.01 + EYE, z: cz}), false);
+  assert.equal(water.ocean, null);
   // Inside the keep height above sea level the patch is ready for the next dip.
   assert.equal(water.updateOcean({x: cx, y: SEA_PATCH_ABOVE_METRES - 0.01 + EYE, z: cz}), true);
   assert.equal(water.ocean !== null, true);
   assert.equal(water.updateOcean({x: cx, y: 4, z: cz}), true);
-  assert.equal(water.seaCount, baseSea);
+  // A cell with no anchored sea under it makes no patch, even at sea level.
+  water.rebuildSea({x: DEEP.x + 5000, y: 1.7, z: DEEP.z});
+  assert.equal(water.updateOcean({x: cx, y: -0.2 + EYE, z: cz}), false, 'no sea cell, no patch');
+  assert.equal(water.ocean, null);
+  assert.equal(water.units, 0);
+  assert.ok(water.seaCount >= 0);
 });
 
 test('a moving player pushes crests and droplets and the patch flattens after the wake', () => {

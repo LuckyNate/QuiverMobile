@@ -2181,11 +2181,12 @@ export class BoxelWater {
 
   /**
    * Keep the dynamic ocean surface patch under the camera. While the camera
-   * body reaches into the top `SEA_PATCH_LAYERS` of the sea (feet below the
-   * surface or at most `SEA_PATCH_ABOVE_METRES` above it, head above the patch
-   * bottom) and the player's `SEA_PATCH_BOXELS` grid cell is open sea, the
-   * top layers of that cell are cut out of the anchored sea and inserted as
-   * one simulated box. Leaving the water (or crossing into another grid cell)
+   * body is in the water (feet below the surface or at most
+   * `SEA_PATCH_ABOVE_METRES` above it, at any depth down to the sea floor) and
+   * the player's `SEA_PATCH_BOXELS` grid cell is open sea, the top layers of
+   * that cell are cut out of the anchored sea and inserted as one simulated
+   * box: the wake then moves the surface above the body wherever it is in the
+   * water column. Leaving the water (or crossing into another grid cell)
    * releases the dynamic patch water and restores the anchored sea, so
    * `units` changes when the patch is created or removed. Returns true when
    * the patch changed.
@@ -2196,9 +2197,8 @@ export class BoxelWater {
     const P = this.world.planck, F = this.world.floorMetres ?? 0;
     const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS;
     const seaRow = this._seaLevelBoxels();
-    const feet = pose.y - EYE, head = pose.y + HEAD;
-    const inZone = D < seaRow && feet < SEA_LEVEL_METRES + SEA_PATCH_ABOVE_METRES &&
-      head > (seaRow - D) * P + F;
+    const feet = pose.y - EYE;
+    const inZone = D < seaRow && feet < SEA_LEVEL_METRES + SEA_PATCH_ABOVE_METRES;
     let target = null;
     if (inZone) {
       const edge = S * P;
@@ -2223,9 +2223,8 @@ export class BoxelWater {
       });
       this._applySea();
       this._insert(target, null);
-      // The body may already be in the water when the patch moves to a new cell:
-      // keep the in-water state so only a real entry or exit throws a splash.
-      this.playerInWater = feet < SEA_LEVEL_METRES && head > (seaRow - D) * P + F;
+      // Keep the in-water state from the last step: the first step after the
+      // patch opens sees a real entry (feet below the surface) and can splash.
       this.wakePhase = 0;
       this.oceanRest = 0;
       this.revision++;
@@ -2258,9 +2257,9 @@ export class BoxelWater {
     const vx = Number.isFinite(p.vx) ? p.vx : 0;
     const vy = Number.isFinite(p.vy) ? p.vy : 0;
     const vz = Number.isFinite(p.vz) ? p.vz : 0;
-    const feet = p.y, head = p.y + EYE + HEAD;
-    const topM = oc.seaRow * P + F, bottomM = oc.y * P + F;
-    const inWater = feet < topM && head > bottomM;
+    const feet = p.y;
+    const topM = oc.seaRow * P + F;
+    const inWater = feet < topM;
     const was = this.playerInWater;
     this.playerInWater = inWater;
     if (!inWater) {
