@@ -279,7 +279,17 @@ export class BoxelMainSource {
     // The hit boxel (or coarse cell) keeps its material and layer color, a
     // gentle grain per cell near the camera and no dark seams at every
     // distance: a mosaic of cubes near, a soft blur far away.
-    int col = layerColor(surf, depth, hit.level);
+    int col;
+    if (hit.n.y > 0.5) {
+      col = layerColor(surf, depth, hit.level);
+    } else {
+      // Side face: draw the boxel by its own colour property: the layer of
+      // the row it sits in, counted from the smooth curve at the column
+      // centre, not from the rounded column top.
+      float rowTop = FLOOR + float(hit.cell.y + 1) * cw;
+      int sdepth = int(floor((hm - rowTop) / cw + 0.5));
+      col = layerColor(surf, max(sdepth, 0), hit.level);
+    }
     vec3 cellCol = colorRgb(col) * lit;
     // Rock and stone get blotchy tone patches a few metres wide so an outcrop
     // is not one flat grey sheet.
