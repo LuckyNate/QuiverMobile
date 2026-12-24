@@ -24,8 +24,9 @@
  *
  * The sea is water below sea level: `fieldSeaAt` is true for every boxel row
  * from the terrain top up to the row below `SEA_LEVEL_METRES` in columns whose
- * terrain is below sea level, and false on land. The sea is not stored in
- * `BoxelWater`; the renderer draws it analytically from this field.
+ * terrain is below sea level, and false on land. These pure queries describe
+ * the sea volume; the renderer draws it as anchored coarse boxel-water boxes
+ * (`BoxelWater.rebuildSea`, docs/WATER.md).
  *
  * The field holds no boxels and no caches. Every query is a pure function of
  * the record:
@@ -258,8 +259,6 @@ const int SNOW_COLOR = ${SNOW_COLOR};
 const int SOIL_DEPTH = ${SOIL_DEPTH};
 const int ROCK_DEPTH = ${ROCK_DEPTH};
 const float FLOOR = ${glFloat(field.floorMetres ?? 0)}; // elevation of boxel row 0
-const float SEA = ${glFloat(SEA_LEVEL_METRES)}; // sea surface elevation
-const int SEA_BOXELS = ${fieldSeaLevelBoxels(field)}; // first boxel row above sea level
 
 // Gradient of the smooth curve at p (metres per metre), forward differences.
 // h0 is terrainHeight(p) when the caller already has it.

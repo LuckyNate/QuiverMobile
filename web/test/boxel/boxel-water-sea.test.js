@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PLANCK_METRES, WATER_FIXED_STEP, WATER_RENDER_BOXES,
+  SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES
+} from '../../src/engine/boxel/boxel-spec.js';
+import {createTerrainField, fieldSeaLevelBoxels, fieldGlsl} from '../../src/engine/boxel/terrain-field.js';
+import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
+import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
+import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
+import {DEMO_POND} from '../../src/game/boxel-sandbox.js';
+
+const P = PLANCK_METRES;
+/** Deep open sea spot, about 17 m deep, away from land. */
+const DEEP = {x: 179.5, y: 1.7, z: 91.9};
+/** Home is inland on the first rise, far from the sea. */
+const HOME = {x: 0, y: 12, z: 0};
+
+const flatCurve = {
+  slopeBound: 0,
+  heightMetres: () => 1,
+  glsl: () => 'float terrainHeight(vec2 p) { return 1.0; }'
+};
+const flatWorld = () => new BoxelWorld({field: createTerrainField(P, flatCurve)});
+
+/** Nearest horizontal distance in metres from a sea box to a point. */
+function boxDistance(box, x, z) {
+  const dx = Math.max(box.x * P - x, 0, x - (box.x + box.w) * P);
+  const dz = Math.max(box.z * P - z, 0, z - (box.z + box.l) * P);
+  return Math.hypot(dx, dz);
+}
+
+test('rebuildSea builds anchored sea boxes near deep sea and clears them inland', () => {
+  const world = new BoxelWorld();
+  const water = new BoxelWater({world});
+  assert.equal(water.rebuildSea(DEEP), true, 'the first call builds the sea');
+  assert.ok(water.seaCount > 0, 'there is sea at the deep open spot');
+  assert.ok(water.seaCount <= WATER_RENDER_BOXES, 'the built sea fits the render box budget');
+  const seaBoxels = fieldSeaLevelBoxels(world.field);
+  assert.equal(seaBoxels, 3000, 'sea level is boxel row 3000');
+  const R = SEA_BUILD_METRES + SEA_REBUILD_METRES;
+  for (const b of water.sea.values()) {
+    assert.equal(b.sea, true);
+    assert.equal(b.y, 0, 'a sea box starts at the world floor row 0');
+    assert.equal(b.h, seaBoxels, 'a sea box rises to sea level');
+    assert.equal(b.w, SEA_CELL_BOXELS, 'the box is one coarse sea cell wide');
+    assert.equal(b.l, SEA_CELL_BOXELS, 'the box is one coarse sea cell deep');
+    assert.equal(b.x % SEA_CELL_BOXELS, 0);
+    assert.equal(b.z % SEA_CELL_BOXELS, 0);
+    assert.ok(boxDistance(b, DEEP.x, DEEP.z) <= R + 1e-9, 'every sea box is inside the build radius');
+  }
+  const s = [...water.sea.values()][0];
+  assert.equal(water.seaAt(s.x + 1200, 100, s.z + 1200), true, 'inside the sea volume');
+  assert.equal(water.seaAt(s.x + 1200, seaBoxels, s.z + 1200), false, 'above the sea surface is air');
+  assert.equal(water.seaAt(s.x - 1, 100, s.z + 1200), false, 'outside the box is not sea');
+  assert.equal(water.units, 0, 'anchored sea boxes are not simulated Plancks');
+  assert.equal(water.count, 0, 'anchored sea boxes are not dynamic boxes');
+  assert.equal(water.seaAt(1.5, 2, 3), false, 'a non-integer query is not sea');
+
+  // The sea rebuilds only after the camera has moved SEA_REBUILD_METRES.
+  const cells = [...water.sea.values()].map(b => b.x + ',' + b.z);
+  assert.equal(water.rebuildSea({x: DEEP.x + 5, y: DEEP.y, z: DEEP.z}), false, 'a short move keeps the sea');
+  assert.deepEqual([...water.sea.values()].map(b => b.x + ',' + b.z), cells);
+  assert.equal(water.rebuildSea({x: DEEP.x + SEA_REBUILD_METRES + 1, y: DEEP.y, z: DEEP.z}), true,
+    'a move past the rebuild distance rebuilds the sea');
+  assert.ok(water.seaCount > 0);
+
+  // Inland around home there is no sea, and the demo pond can still be added there.
+  assert.equal(water.rebuildSea(HOME), true);
+  assert.equal(water.seaCount, 0, 'no sea boxes are built on the inland home rise');
+  assert.ok(water.addBox(DEMO_POND) >= 1, 'the demo pond does not overlap any sea box');
+  assert.throws(() => water.rebuildSea(null), TypeError);
+  assert.throws(() => water.rebuildSea({x: NaN, y: 0, z: 0}), TypeError);
+  assert.throws(() => water.rebuildSea({x: 0, y: 0, z: Infinity}), TypeError);
+});
+
+test('renderSnapshot lists sea boxes with a sea flag and reports when the camera is underwater', () => {
+  const world = new BoxelWorld();
+  const water = new BoxelWater({world});
+  water.rebuildSea(DEEP);
+  const snap = water.renderSnapshot(DEEP);
+  assert.equal(snap.count, water.seaCount, 'every built sea box is in range from the camera');
+  assert.ok(snap.boxes.length > 0);
+  assert.ok(snap.boxes.every(b => b.sea === true), 'sea boxes carry sea: true');
+  assert.ok(snap.boxes.every(b => b.y === 0 && b.h === 3000), 'sea boxes show the sea volume from floor to sea level');
+  assert.equal(snap.underwater, false, 'a camera 1.7 m above sea level is not underwater');
+  assert.equal(water.renderSnapshot({x: DEEP.x, y: 8, z: DEEP.z}).underwater, false, 'high above the sea is not underwater');
+  assert.equal(water.renderSnapshot({x: DEEP.x, y: -5, z: DEEP.z}).underwater, true,
+    'inside the sea volume above the sea floor counts as underwater');
+  const near = water.renderSnapshot(DEEP, {range: 5});
+  assert.ok(near.count >= 1 && near.count < snap.count, 'range culls far sea cells');
+  assert.ok(near.boxes.every(b => b.sea === true));
+
+  // A dynamic box in the same snapshot has sea: false and makes its own volume underwater.
+  const s = [...water.sea.values()][0];
+  const dx = s.x + 1200, dy = 3005, dz = s.z + 1200;
+  const id = water.addBox({x: dx, y: dy, z: dz, w: 2, h: 2, l: 2});
+  assert.ok(id >= 1);
+  const mixed = water.renderSnapshot(DEEP);
+  assert.equal(mixed.count, Math.min(water.seaCount + 1, WATER_RENDER_BOXES));
+  const dynamic = mixed.boxes.filter(b => b.sea === false);
+  assert.equal(dynamic.length, 1, 'one dynamic box and the rest are sea boxes');
+  assert.deepEqual([dynamic[0].x, dynamic[0].y, dynamic[0].z, dynamic[0].w, dynamic[0].h, dynamic[0].l],
+    [dx, dy, dz, 2, 2, 2]);
+  const inside = {x: (dx + 0.5) * P, y: (dy + 0.5) * P + world.floorMetres, z: (dz + 0.5) * P};
+  assert.equal(water.renderSnapshot(inside).underwater, true, 'a camera inside a water box is underwater');
+  assert.equal(water.seaAt(dx, dy, dz), false, 'dynamic water is not part of the anchored sea');
+
+  // Flat world: inside a dynamic box is underwater; above and beside it is not.
+  const flat = flatWorld();
+  const pond = new BoxelWater({world: flat});
+  pond.addBox({x: 0, y: 110, z: 0, w: 4, h: 4, l: 4});
+  assert.equal(pond.renderSnapshot({x: 0.01, y: 1.11, z: 0.01}).underwater, true);
+  assert.equal(pond.renderSnapshot({x: 0.01, y: 1.2, z: 0.01}).underwater, false);
+  const psnap = pond.renderSnapshot({x: 0.01, y: 1.2, z: 0.01});
+  assert.equal(psnap.boxes[0].sea, false, 'dynamic boxes carry sea: false');
+  assert.equal(psnap.underwater, false);
+});
+
+test('anchored sea boxes reject overlapping water and hold up a falling drop', () => {
+  const world = new BoxelWorld();
+  const water = new BoxelWater({world});
+  water.rebuildSea(DEEP);
+  // Pick a sea cell whose column is deep (terrain top well below row 2000), so
+  // the rejected boxes sit in air inside the sea volume.
+  const s = [...water.sea.values()].find(b => world.columnTop(b.x + 1200, b.z + 1200) < 1900);
+  assert.ok(s, 'one sea cell is deep open water');
+  assert.throws(() => water.addBox({x: s.x + 1200, y: 2000, z: s.z + 1200, w: 2, h: 2, l: 2}),
+    /anchored sea/, 'a dynamic box cannot overlap an anchored sea box');
+  assert.throws(() => water.addBox({x: s.x + 1200, y: 2900, z: s.z + 1200, w: 2, h: 200, l: 2}),
+    /anchored sea/, 'even if it only enters the top of the sea box');
+  assert.equal(water.units, 0);
+  const id = water.addBox({x: s.x + 1200, y: 3020, z: s.z + 1200, w: 2, h: 2, l: 2});
+  assert.ok(id >= 1, 'water above the sea surface is valid');
+  assert.equal(water.units, 8);
+  const seaCount = water.seaCount;
+  let restStep = -1;
+  for (let i = 0; i < 40; i++) {
+    water.step(WATER_FIXED_STEP);
+    assert.equal(water.units, 8, 'exact matter at every step');
+    assert.equal(water.seaCount, seaCount, 'step never changes the anchored sea');
+    const m = water.momentum(), l = water.ledger;
+    assert.ok(m.every((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j] + l.external[j])) < 1e-9),
+      'momentum ledger stays exact against the sea');
+    const b = [...water.boxes.values()][0];
+    assert.ok(b.y >= 3000, 'the drop never enters the sea volume');
+    if (restStep < 0 && b.y === 3000) restStep = i;
+    if (i >= 20) assert.equal(b.y, 3000, 'the drop rests on the sea surface');
+  }
+  const b = [...water.boxes.values()][0];
+  assert.ok(restStep > 0, 'the drop lands on the sea surface');
+  assert.deepEqual([b.y, b.w, b.h, b.l], [3000, 2, 2, 2], 'the drop sits right above the sea top row 2999');
+  assert.equal(water.seaAt(b.x, b.y, b.z), false);
+  assert.ok(water.ledger.boundary[1] > 0.03, 'the sea reaction points up');
+  assert.ok(water.ledger.gravity[1] < 0, 'gravity impulse points down');
+  assert.equal(water.seaCount, seaCount);
+});
+
+test('the renderer shader draws boxel sea boxes with a depth tint and an underwater filter', () => {
+  const world = flatWorld();
+  const src = boxelFragmentSource(world.field);
+  assert.ok(!src.includes('seaHit'), 'no analytic sea ray test');
+  assert.ok(!src.includes('SEA_BOXES'), 'no analytic sea volume constant');
+  assert.ok(!src.includes('const float SEA'), 'no sea plane constant');
+  assert.ok(!src.includes('if (ro.y < SEA)'), 'underwater comes from the snapshot, not camera height');
+  assert.ok(src.includes('uniform int uUnderwater;'));
+  assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater rays skip sea boxes');
+  assert.ok(src.includes('bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out bool seaBox, out float topY)'));
+  assert.ok(src.includes('seaBox = uWaterMin[i].w > 0.5;'));
+  assert.ok(src.includes('topY = uWaterMax[i].y;'));
+  assert.ok(src.includes('if (wSea) {'));
+  assert.ok(src.includes('float seaDepth = max(0.0, wTop - terrainHeight(p.xz));'));
+  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
+  assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
+  const glsl = fieldGlsl(world.field);
+  assert.ok(!glsl.includes('const float SEA'), 'the field GLSL no longer carries a sea plane');
+  assert.ok(!glsl.includes('SEA_BOXELS'), 'the field GLSL no longer carries a sea volume');
+});

@@ -284,8 +284,10 @@ test('BoxelWater render snapshot is frozen, nearest-first, capped and range-cull
   assert.equal(Object.isFrozen(snap.boxes), true);
   for (const b of snap.boxes) assert.equal(Object.isFrozen(b), true);
   assert.deepEqual(snap.boxes.map(b => b.x), [10, 30, 60], 'nearest first');
-  assert.deepEqual(Object.keys(snap.boxes[0]).sort(), ['h', 'l', 'w', 'x', 'y', 'z']);
+  assert.deepEqual(Object.keys(snap.boxes[0]).sort(), ['h', 'l', 'sea', 'w', 'x', 'y', 'z']);
   assert.ok(snap.boxes.every(b => b.id === undefined), 'snapshot boxes carry geometry only');
+  assert.ok(snap.boxes.every(b => b.sea === false), 'dynamic boxes are not sea boxes');
+  assert.equal(snap.underwater, false, 'camera above the water is not underwater');
 
   assert.deepEqual(water.renderSnapshot(pose, {limit: 2}).boxes.map(b => b.x), [10, 30], 'limit caps the list');
   assert.deepEqual(water.renderSnapshot(pose, {range: 0.3}).boxes.map(b => b.x), [10, 30], 'range culls far boxes');
@@ -317,10 +319,14 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(src.includes(`const int WATER_BOXES = ${WATER_RENDER_BOXES};`));
   assert.ok(src.includes(`const int WATER_COLOR = ${WATER_COLOR};`));
   assert.ok(src.includes('uniform int uWaterCount;'));
+  assert.ok(src.includes('uniform int uUnderwater;'));
   assert.ok(src.includes('uniform vec4 uWaterMin[WATER_BOXES];'));
   assert.ok(src.includes('uniform vec4 uWaterMax[WATER_BOXES];'));
-  assert.ok(src.includes('bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit)'));
-  assert.ok(src.includes('uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW)'));
+  assert.ok(src.includes('bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out bool seaBox, out float topY)'));
+  assert.ok(src.includes('uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW, wSea, wTop)'));
+  assert.ok(src.includes('if (wSea) {'));
+  assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
+  assert.ok(!src.includes('seaHit'), 'no analytic sea in the shader');
   assert.ok(src.includes('Hit hit = marchBase(ro, rd, 0.0);'), 'terrain march stays in the shader');
   assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'));
   assert.ok(src.includes('cellCol *= 0.92 + 0.16 * hashCell(hit.cell, hit.level);'), 'per-cell grain at every distance');

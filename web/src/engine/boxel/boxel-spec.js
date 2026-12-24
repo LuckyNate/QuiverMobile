@@ -138,6 +138,28 @@ export const WATER_SLEEP_STEPS = 2;
 export const WATER_VISCOSITY = 0.2;
 /** Wall shear drag on water that touches solid faces, in kg/(m^2 s). */
 export const WATER_WALL_FRICTION = 20;
+/** W4: largest detached water body (Plancks) that moves ballistically as one drop. */
+export const WATER_DROP_MAX_UNITS = 64;
+/** W4: detached drops slower than this (m/s) relax toward a compact shape. */
+export const WATER_DROP_COHESION_SPEED = 0.15;
+/** W4: connected water slower than this (m/s) relaxes its local surface energy. */
+export const WATER_COHESION_SPEED = 0.15;
+/** W4: smallest drop of the 13-direction surface energy for one exchange. */
+export const WATER_COHESION_GAIN = 0.5;
+/** W4: largest connected body (Plancks) the local surface-energy pass scans. */
+export const WATER_COHESION_MAX_UNITS = 4096;
+/** W4: normal impact speed (m/s) at which a drop impact throws detached splash boxes. */
+export const WATER_SPLASH_SPEED = 1.0;
+/** W4: fraction of the impact speed returned to splash water as upward speed. */
+export const WATER_SPLASH_RESTITUTION = 0.5;
+/** W4: most surface cells one strong impact throws as detached splash boxes. */
+export const WATER_SPLASH_CELLS = 2;
+
+/** Anchored sea boxes: coarse cell edge in boxels (24 m), build radius (haze end, 55 m)
+ * and the camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
+export const SEA_CELL_BOXELS = 2400;
+export const SEA_BUILD_METRES = 55;
+export const SEA_REBUILD_METRES = 12;
 
 /** Sea surface elevation in metres: water fills every column below it. */
 export const SEA_LEVEL_METRES = 0;

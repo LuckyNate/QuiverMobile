@@ -396,7 +396,7 @@ test('equal scenes on both sides of a coarse-cell and streamer-window boundary g
     const rel = occupancy(water).map(c => {
       const [x, y, z] = c.split(',').map(Number);
       return (x - ox) + ',' + (y - 104) + ',' + (z - oz);
-    });
+    }).sort();
     return {rel, units: water.units, transfers, iterations, boxes: water.boxes.size, revision: water.revision};
   };
   // Scene A sits inside coarse cells 0..1 and the first 64-Planck streamer tile.

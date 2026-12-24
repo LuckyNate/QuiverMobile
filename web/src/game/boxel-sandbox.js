@@ -17,6 +17,9 @@
  * steps it with W3 (`BoxelWater.step`: sparse pressure projection, momentum
  * and free-surface integer transport, exact integer count). The pond is a
  * level pool on the flat floor of the dip, so it rests and sleeps at once.
+ * The sea is boxel water too: `BoxelWater.rebuildSea` keeps anchored coarse
+ * sea boxes around the camera, and the renderer draws them from the same
+ * water snapshot as the dynamic boxes.
  *
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
@@ -25,10 +28,10 @@
  * rolling hills, ridges and peaks around sea level 0 m: land rises to about
  * +30 m far inland and the sea floor drops to about -30 m far from shore,
  * with grass in three tones, rock on steep slopes, snow on high gentle
- * ground, sand in low ground, soil and stone below. Water fills every column
- * below sea level down to the terrain (the sea, drawn analytically from the
- * field); a small demo pond sits near home (W1-W2 of docs/WATER.md). The app
- * has no dig or place controls.
+ * ground, sand in low ground, soil and stone below. The sea fills every
+ * column below sea level down to the terrain as anchored boxel-water boxes
+ * around the camera; a small demo pond sits near home (W1-W4 of docs/WATER.md).
+ * The app has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
@@ -199,6 +202,7 @@ export class BoxelSandbox {
       x: this.player.x, y: this.player.y, z: this.player.z,
       yaw: this.player.yaw, pitch: this.player.pitch
     };
+    this.water.rebuildSea(pose);
     this.renderer.render(pose, this.water.renderSnapshot(pose));
     this.updateHud(now);
     requestAnimationFrame(this.frame);

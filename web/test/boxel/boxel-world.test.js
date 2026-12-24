@@ -179,15 +179,18 @@ test('terrain spans about -30 m to +30 m around sea level 0 and the sea fills ev
   const p = new BoxelPlayer({world: w});
   assert.equal(p.minFeet, WORLD_FLOOR_METRES);
   assert.equal(p.maxFeet, WORLD_TOP_METRES);
-  // The renderer shader carries the floor datum, the sea plane and the underwater filter.
+  // The renderer shader carries the floor datum, the boxel sea depth tint and
+  // the underwater filter; the sea is boxel water, not an analytic plane.
   const src = boxelFragmentSource(f);
   assert.ok(src.includes(`const float FLOOR = ${WORLD_FLOOR_METRES}.0;`));
-  assert.ok(src.includes(`const float SEA = ${SEA_LEVEL_METRES}.0;`));
-  assert.ok(src.includes('const int SEA_BOXELS = 3000;'));
-  assert.ok(src.includes('bool seaHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out float depth)'));
-  assert.ok(src.includes('if (seaHit(ro, rd, tW, tSea, seaDepth)) {'));
-  assert.ok(src.includes('vec3 wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
-  assert.ok(src.includes('if (ro.y < SEA) c *= vec3(0.30, 0.62, 0.78);'));
+  assert.ok(!src.includes('seaHit'), 'the shader has no analytic sea ray test');
+  assert.ok(!src.includes('SEA_BOXES'), 'the shader has no analytic sea volume');
+  assert.ok(!src.includes('const float SEA'), 'the shader has no sea plane');
+  assert.ok(src.includes('uniform int uUnderwater;'));
+  assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater rays skip sea boxes');
+  assert.ok(src.includes('float seaDepth = max(0.0, wTop - terrainHeight(p.xz));'));
+  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
+  assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
 });

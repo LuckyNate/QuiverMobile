@@ -9,11 +9,13 @@
  * (`fieldGlsl`), so the GPU and the CPU mirror evaluate the same curve and
  * material numbers. `render(pose, water)` also reads one frozen water render
  * snapshot (docs/WATER.md): up to `WATER_RENDER_BOXES` water boxes, tested
- * with a slab test in the same shader before the terrain hit. The shader also
- * draws the sea analytically from the field: sea level is elevation 0 m, and
- * every column whose terrain is below sea level is water from sea level down
- * to the terrain (tinted by depth). From below sea level the view gets an
- * underwater colour filter and the sea floor shows with its boxel grain.
+ * with a slab test in the same shader before the terrain hit. The sea is a
+ * set of anchored coarse boxel-water boxes in the same snapshot (`sea: true`),
+ * built around the camera by `BoxelWater.rebuildSea`: each sea box runs from
+ * the world floor up to sea level, and a sea hit is tinted by the water depth
+ * above the terrain. When the snapshot says the camera is underwater (inside
+ * a water box or the sea volume), the shader skips the sea boxes and filters
+ * the view blue-green, so the sea floor shows with its boxel grain.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
  * boxel the shader evaluates the field curve (any curve record supplies the
@@ -89,6 +91,7 @@ ${fieldGlsl(field)}
 const int WATER_BOXES = ${WATER_RENDER_BOXES};
 const int WATER_COLOR = ${WATER_COLOR};
 uniform int uWaterCount;
+uniform int uUnderwater;
 uniform vec4 uWaterMin[WATER_BOXES];
 uniform vec4 uWaterMax[WATER_BOXES];
 
@@ -274,31 +277,18 @@ float hillLight(vec2 grad) {
   return 0.58 + 0.5 * max(dot(n, SUN), 0.0);
 }
 
-// Sea surface at sea level (SEA metres). From above sea level a downward ray
-// crosses the plane where the terrain column is under water; the sea fills
-// the column from the surface down to the terrain (depth in metres).
-bool seaHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out float depth) {
-  tHit = tLimit;
-  depth = 0.0;
-  if (ro.y <= SEA || rd.y >= -1e-6) return false;
-  float ts = (SEA - ro.y) / rd.y;
-  if (ts <= 0.0 || ts >= tLimit) return false;
-  vec3 p = ro + rd * ts;
-  float ground = terrainHeight(p.xz);
-  int hb = int(floor((ground - FLOOR) / P + 0.5));
-  if (hb >= SEA_BOXELS) return false;
-  tHit = ts;
-  depth = SEA - (float(hb) * P + FLOOR);
-  return true;
-}
-
 // Nearest water box from the snapshot list in front of tLimit. The snapshot
 // boxes are disjoint. A box with the camera inside it (entry behind the near
-// plane) is skipped, so the underwater camera sees the terrain.
-bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit) {
+// plane) is skipped, so the underwater camera sees the terrain. uWaterMin.w
+// is 1 for an anchored sea box and 0 for a dynamic box; topY returns the
+// box top elevation in metres for the sea depth tint. Underwater, sea boxes
+// are skipped so the sea volume never shows a wall in front of the seabed.
+bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out bool seaBox, out float topY) {
   bool got = false;
   tHit = tLimit;
   nHit = vec3(0.0, 1.0, 0.0);
+  seaBox = false;
+  topY = 0.0;
   vec3 d = rd;
   if (abs(d.x) < 1e-9) d.x = 1e-9;
   if (abs(d.y) < 1e-9) d.y = 1e-9;
@@ -306,6 +296,7 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit) {
   vec3 inv = 1.0 / d;
   for (int i = 0; i < WATER_BOXES; i++) {
     if (i >= uWaterCount) break;
+    if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;
     vec3 t0 = (uWaterMin[i].xyz - ro) * inv;
     vec3 t1 = (uWaterMax[i].xyz - ro) * inv;
     vec3 tmin = min(t0, t1);
@@ -315,6 +306,8 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit) {
     if (tFar < 0.0 || tNear > tFar || tNear <= 0.0 || tNear >= tHit) continue;
     tHit = tNear;
     got = true;
+    seaBox = uWaterMin[i].w > 0.5;
+    topY = uWaterMax[i].y;
     if (tmin.x >= tmin.y && tmin.x >= tmin.z) nHit = vec3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
     else if (tmin.y >= tmin.z) nHit = vec3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
     else nHit = vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
@@ -354,29 +347,31 @@ void main() {
     c = skyColour(rd);
   }
   float tW = hit.got ? hit.t : VIEW;
-  // Sea surface: water fills every column below sea level down to the
-  // terrain, so the water depth sets the colour from shallow teal to deep blue.
-  float tSea;
-  float seaDepth;
-  if (seaHit(ro, rd, tW, tSea, seaDepth)) {
-    float litSea = 0.70 + 0.38 * max(SUN.y, 0.0);
-    vec3 deep = colorRgb(WATER_COLOR);
-    vec3 shallow = vec3(0.33, 0.70, 0.70);
-    vec3 wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
-    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tSea));
-    tW = tSea;
-  }
   float tBox;
   vec3 nW;
-  if (uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW)) {
-    float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
-    vec3 wc = colorRgb(WATER_COLOR) * litW;
+  bool wSea;
+  float wTop;
+  if (uWaterCount > 0 && waterHit(ro, rd, tW, tBox, nW, wSea, wTop)) {
+    vec3 wc;
+    if (wSea) {
+      // Anchored sea box: water from sea level down to the terrain, so the
+      // depth at the hit point sets the colour from shallow teal to deep blue.
+      vec3 p = ro + rd * tBox;
+      float seaDepth = max(0.0, wTop - terrainHeight(p.xz));
+      float litSea = 0.70 + 0.38 * max(SUN.y, 0.0);
+      vec3 deep = colorRgb(WATER_COLOR);
+      vec3 shallow = vec3(0.33, 0.70, 0.70);
+      wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
+    } else {
+      float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
+      wc = colorRgb(WATER_COLOR) * litW;
+    }
     c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));
   }
-  // Below sea level: filter the view blue-green so it reads as under water.
-  // Multiply instead of mixing to a flat colour, so the boxel grain and the
-  // material colours keep their contrast and never smooth out.
-  if (ro.y < SEA) c *= vec3(0.30, 0.62, 0.78);
+  // Inside water (a water box or the sea volume below sea level): filter the
+  // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
+  // grain and the material colours keep their contrast and never smooth out.
+  if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
   outColor = vec4(c, 1.0);
 }`;
 };
@@ -430,7 +425,8 @@ export class BoxelRenderer {
     this.u = {
       cam: u('uCam'), right: u('uRight'), up: u('uUp'), fwd: u('uFwd'),
       tan: u('uTan'), res: u('uRes'),
-      waterCount: u('uWaterCount'), waterMin: u('uWaterMin'), waterMax: u('uWaterMax')
+      waterCount: u('uWaterCount'), underwater: u('uUnderwater'),
+      waterMin: u('uWaterMin'), waterMax: u('uWaterMax')
     };
     /** Float32 uniform staging for the water snapshot (min/max per box). */
     this.waterMin = new Float32Array(WATER_RENDER_BOXES * 4);
@@ -523,12 +519,13 @@ export class BoxelRenderer {
     const waterBoxes = water && Array.isArray(water.boxes) ? water.boxes : [];
     const waterCount = Math.min(waterBoxes.length, WATER_RENDER_BOXES);
     gl.uniform1i(this.u.waterCount, waterCount);
+    gl.uniform1i(this.u.underwater, water && water.underwater ? 1 : 0);
     if (waterCount > 0) {
       const min = this.waterMin, max = this.waterMax, P = PLANCK_METRES;
       const F = this.field.floorMetres ?? 0;
       for (let i = 0; i < waterCount; i++) {
         const b = waterBoxes[i], o = i * 4;
-        min[o] = b.x * P; min[o + 1] = b.y * P + F; min[o + 2] = b.z * P; min[o + 3] = 0;
+        min[o] = b.x * P; min[o + 1] = b.y * P + F; min[o + 2] = b.z * P; min[o + 3] = b.sea ? 1 : 0;
         max[o] = (b.x + b.w) * P; max[o + 1] = (b.y + b.h) * P + F; max[o + 2] = (b.z + b.l) * P; max[o + 3] = 0;
       }
       gl.uniform4fv(this.u.waterMin, min);

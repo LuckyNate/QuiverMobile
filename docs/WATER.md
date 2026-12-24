@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation) and W3 (sparse layered pressure, momentum ledger, solid moves) are implemented. W4–W5 are design only.**
+**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation), W3 (sparse layered pressure, momentum ledger, solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes) are implemented. W5 is design only. The sea is boxel water too: anchored coarse sea boxes live in `BoxelWater` and are drawn from the same render snapshot (section 9.5).**
 
 This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -48,19 +48,19 @@ Concrete shape for this repository:
 | Entry | `web/src/main.js` | starts `startBoxelSandbox(app)` | — |
 | Stage 0 Spec | `engine/boxel/boxel-spec.js` | all boxel numbers, material ids 0..8, colors, `PLANCK_METRES = 0.01` | no water constant |
 | Stage 1 Curve | `engine/boxel/terrain-curve.js` | frozen seeded curve record; height, tone, slope bounds, GLSL twin | — |
-| Stage 2 Field | `engine/boxel/terrain-field.js` | pure solidity from the curve: column `(wx, wz)` holds `fieldHeightBoxels` boxels; surface material; color; `fieldGlsl`; sea rule `fieldSeaAt` below sea level | no stored boxels, no caches; the sea is analytic, not a box store |
+| Stage 2 Field | `engine/boxel/terrain-field.js` | pure solidity from the curve: column `(wx, wz)` holds `fieldHeightBoxels` boxels; surface material; color; `fieldGlsl`; sea rule `fieldSeaAt` below sea level | no stored boxels, no caches; the sea is drawn as anchored sea boxes from `BoxelWater` |
 | Stage 3 Tile | `engine/boxel/boxel-tile.js` | frozen 64 x 64 fine-column tile record; pure derivations; `tileMixels` greedy render boxes | tiles are derived from the field and equal it at level 0 |
 | Stage 4 Streamer | `engine/boxel/boxel-streamer.js` | frozen streamer record, pure `stepStreamer` reducer, 8 x 8 tile window, 512 cache, prefetch, queries | window bookkeeping only; never changes the field |
 | World | `engine/boxel/boxel-world.js` | CPU mirror; lookup order edit, streamed tile, field; `setVoxel`, `setBlock`, `raycast`, `columnTop` | the renderer never reads it |
 | Edits | `engine/boxel/boxel-edits.js` | sparse per-column `Map(y -> color)`; greedy `Mixel` merge; 2048-box GPU pack | not a volume store; merges every edit from scratch per call |
 | Player | `engine/boxel/boxel-player.js` | walk and fly on `world.columnTopMetres` | no solid body, no water interaction |
 | Renderer | `game/boxel-renderer.js` | one full-screen WebGL2 ray march of `fieldGlsl(field)` | reads no tiles, edits, Mixels or world; no textures; no depth buffer; no occupancy uniforms |
-| Sandbox | `game/boxel-sandbox.js` | frame loop: player, streamer, renderer, HUD | no water step |
+| Sandbox | `game/boxel-sandbox.js` | frame loop: player, streamer, demo pond water step, sea rebuild, renderer, HUD | no water dig, place or pour controls |
 | Legacy 10 cm path | `engine/core/*`, `engine/water/*`, `game/passive-sandbox.js` | hashed octree `Partition` with cross-chunk Mixels, columnar `SurfaceSolver`, `ColumnWaveSolver`, `WaterVolume`, `WaterView` | not loaded by `main.js`; 10 cm, height-column water only |
 
 The report's assumed structure — a stored occupancy world with a spatial index and a renderer that draws updated occupancy — exists only on the legacy 10 cm path, and that path is not shipped. The shipped world is analytic: a pure height field evaluated on demand on the CPU and in the GPU shader.
 
-The shipped terrain has a sea: sea level is 0 m, the shelf curve spans about -30 m to +30 m far from home, and every column below sea level is water from sea level down to the terrain (`fieldSeaAt`, `fieldSeaDepthMetres`). The sea is analytic and drawn by the renderer from the field; it is not part of `BoxelWater`, which holds dynamic water bodies on the 1 cm box grid (the demo pond `DEMO_POND` sits at boxel row 3701, elevation 7.01 m, over the -30 m floor).
+The shipped terrain has a sea: sea level is 0 m, the shelf curve spans about -30 m to +30 m far from home, and every column below sea level is water from sea level down to the terrain (`fieldSeaAt`, `fieldSeaDepthMetres`). The sea is boxel water: the renderer draws it from anchored coarse sea boxes in `BoxelWater.sea` (`rebuildSea(pose)`, section 9.5), and `BoxelWater.boxes` holds the dynamic water bodies on the 1 cm box grid (the demo pond `DEMO_POND` sits at boxel row 3699, elevation 6.99 m, over the -30 m floor).
 
 ### 2.2 Gaps in the original report
 
@@ -381,31 +381,33 @@ At 1 cm resolution, water's capillary length (about 2.7 mm) is below one Planck.
 
 ```
 {
-  revision,                          water revision this snapshot describes
-  count,                             boxes in the list, <= limit
-  boxes: [{x, y, z, w, h, l}, ...]   fine Planck coordinates, nearest first
+  revision,                                water revision this snapshot describes
+  count,                                   boxes in the list, <= limit
+  boxes: [{x, y, z, w, h, l, sea}, ...],   fine Planck coordinates, nearest first
+  underwater                               true when the camera is inside water
 }
 ```
 
-Boxes are culled to `range` around the camera (distance from the camera to the closest point of the box), sorted by that distance, then by box id, and cut at `limit`. Boxes behind the camera are kept if their closest point is within range; the shader rejects them per ray. The snapshot is the only water data the renderer reads.
+Each box is either a dynamic water box (`sea: false`) or an anchored sea box (`sea: true`, section 9.5). Boxes are culled to `range` around the camera (distance from the camera to the closest point of the box), sorted by that distance, then dynamic before sea, then by box id, and cut at `limit`. Boxes behind the camera are kept if their closest point is within range; the shader rejects them per ray. `underwater` is true when the camera pose is inside a dynamic box, or inside the sea volume (below the sea surface boxel row and above the terrain top of the camera column). The snapshot is the only water data the renderer reads.
 
 ### 9.2 Shader water block
 
-`BoxelRenderer` gets three new uniforms and a static block compiled from the spec:
+`BoxelRenderer` gets four water uniforms and a static block compiled from the spec:
 
 ```glsl
 const int WATER_BOXES = 64;
 const int WATER_COLOR = 0x2a8fb0;
 uniform int uWaterCount;
-uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres
+uniform int uUnderwater;               // 1 inside water, 0 above it
+uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres, w: 1 sea box, 0 dynamic
 uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres
 ```
 
-Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. The face normal gives a simple sun and sky shade from `WATER_COLOR`, with the same distance haze as terrain. A camera inside a box gets no hit for that box (entry behind the near plane). The terrain code, LOD and haze logic do not change.
+Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest water entry `tW < tT` wins. A dynamic box gets a simple sun and sky shade from `WATER_COLOR`; a sea box (`uWaterMin.w > 0.5`) fills the cell from sea level down to the terrain, so its hit is tinted by `seaDepth = wTop - terrainHeight(p.xz)` from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` with the same sun factor as before. Both get the distance haze of terrain. A camera inside a box gets no hit for that box (entry behind the near plane); when the snapshot says `underwater`, the shader skips sea boxes so the sea volume shows the seabed, and multiplies the final colour by `(0.30, 0.62, 0.78)`. The terrain code, LOD and haze logic do not change. The shader has no analytic sea plane or `SEA`/`SEA_BOXELS` constants.
 
 `render(pose, water = null)` stays backward compatible: with no snapshot the shader behaves exactly as before.
 
-Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uniforms (under 15 vec4). WebGL2 guarantees at least 224 fragment uniform vectors, so this fits. A texture-backed list is the upgrade if the cap becomes a limit.
+Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uniforms and one int (under 16 vec4). WebGL2 guarantees at least 224 fragment uniform vectors, so this fits. A texture-backed list is the upgrade if the cap becomes a limit.
 
 ### 9.3 Why this render path
 
@@ -415,10 +417,25 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 
 ### 9.4 Render limits and later options
 
-- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box. In W2 the 60,060-unit demo pond settled into about 735 boxes, so only the nearest 64 drew. In W3 the demo pond is a resting level pool of one box (2,576 units) on the flat floor of the dip, so the uniform list still draws the small demo body whole.
-- The shader draws water opaque. Transparency through water to terrain is not drawn in W1; an alpha blend of the terrain result behind a water hit is a later visual step.
-- No underwater camera tint in W1.
+- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box. Dynamic boxes rank before sea boxes at equal distance, so a nearby splash or pond is never cut for a sea cell. In W2 the 60,060-unit demo pond settled into about 735 boxes, so only the nearest 64 drew. In W3 the demo pond is a resting level pool of one box (2,576 units) on the flat floor of the dip, so the uniform list still draws the small demo body whole.
+- The shader draws water opaque. Transparency through water to terrain is not drawn; an alpha blend of the terrain result behind a water hit is a later visual step.
+- The underwater filter comes from the snapshot `underwater` flag (camera inside a dynamic box or the sea volume), not from the camera height alone: a camera on land below sea level stays dry, and an underwater camera shows the seabed because sea boxes are skipped.
+- Sea boxes are coarse (24 m cells) and follow the curve height, not edits. A sea cell drawn over land is hidden behind the terrain in front of it.
 - A real GPU and the Android device are unverified; performance of the slab loop is unmeasured.
+
+### 9.5 Boxel sea
+
+The sea is a set of anchored boxel-water boxes, separate from the simulated boxes:
+
+```
+SEA_CELL_BOXELS = 2400    // 24 m coarse cell edge
+SEA_BUILD_METRES = 55     // haze end
+SEA_REBUILD_METRES = 12   // camera travel that triggers a rebuild
+```
+
+- `rebuildSea(pose)` runs when the camera has moved `SEA_REBUILD_METRES` from the last anchor. It clears `BoxelWater.sea` and fills it with cells whose nearest point is within `SEA_BUILD_METRES + SEA_REBUILD_METRES` (67 m) of the camera and whose terrain reaches sea level: a 9 x 9 sample grid of the curve over the cell keeps the cell when the lowest sample is below `SEA_LEVEL_METRES + 0.6`.
+- A sea box is `{x: cx * C, y: 0, z: cz * C, w: C, h: seaLevelBoxels, l: C, sea: true}`: from the world floor row 0 up to sea level (row 3000 on the seeded world). Near the deep open spot this is 38 boxes, inside the 64-box render cap.
+- Sea boxes are not simulated: they add no `units`, no boxes to `boxes`, no pressure or transport work. They are read by `renderSnapshot` (with `sea: true`), `seaAt(wx, wy, wz)`, `seaCount` and `addBox`/drop checks: a dynamic box cannot overlap a sea box, and a drop that reaches a sea box stops along that axis and records the reaction in `ledger.boundary`, like a solid hit. A drop launched through the water column still notes the boundary impulse, and a drop resting on the sea surface is held up there.
 
 ## 10. Where water lives in the architecture
 
@@ -429,9 +446,9 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 | Water constants | `engine/boxel/boxel-spec.js` (stage 0) | `WATER_COLOR`, `WATER_CELL_BOXELS`, `WATER_RENDER_BOXES`, `WATER_DENSITY`, pressure layer size, proposed step limits |
 | `BoxelWater` | `engine/boxel/boxel-water.js` (new) | OOP owner: box store, index, solid-contact cache, patches, momentum, pressure, residuals, `step(dt, input)`, `renderSnapshot(pose)` |
 | Pure geometry helpers | same module, exported | `boxUnits`, `boxesIntersect`, `cutBoxes`, `canMerge`, `waterAtInBoxes`; no state |
-| `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block (`boxelFragmentSource`), uniform upload, `waterHit` slab test |
-| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance and the static `DEMO_POND` body (W1, boxel row 3701 in the -30 m floor datum); passes `renderSnapshot(pose)` to `render` |
-| Tests | `web/test/boxel/boxel-water.test.js` (new) | Geometry, conservation, transport, solid contact, pressure, render snapshot |
+| `BoxelRenderer` | `game/boxel-renderer.js` | Water shader block (`boxelFragmentSource`), uniform upload, `waterHit` slab test, sea depth tint, underwater filter |
+| `BoxelSandbox` | `game/boxel-sandbox.js` | Owns the `BoxelWater` instance and the static `DEMO_POND` body (W1, boxel row 3699 in the -30 m floor datum); calls `rebuildSea(pose)` and passes `renderSnapshot(pose)` to `render` |
+| Tests | `web/test/boxel/boxel-water*.test.js` | Geometry, conservation, transport, pressure, W4 waves/cohesion/drops/splash, sea boxes, render snapshot |
 
 `BoxelWater` reads `world.field` and `world.edits` through `BoxelWorld` queries. It never calls the streamer and never reads renderer state. `BoxelRenderer` gains no knowledge of the world or the edits.
 
@@ -439,19 +456,24 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 
 ```
 class BoxelWater {
-  constructor({world, cellBoxels}) world for solid queries; coarse cell edge
-  boxes                            Map(id -> {id, x, y, z, w, h, l})
+  constructor({world, cellBoxels, gravity = 9.81}) world for solid queries; coarse cell edge; W4 gravity
+  boxes                            Map(id -> {id, x, y, z, w, h, l}) dynamic water
+  sea                              Map(id -> frozen anchored sea box {..., sea: true})
   cells                            Map(cellKey -> Set/array of ids)
-  patches                          Map(canonicalId -> {a, b, axis, area, kind, ...})
-  physics                          per-box mass, velocity, pressure layers; per-patch residual and flux
-  units                            exact water Planck count
-  revision                         bumped on every geometry change (snapshot key)
+  motion                           Map(box id -> {vx, vy, vz}) m/s
+  ledger                           {gravity, boundary, external} momentum impulses (kg m/s)
+  dropRes                          Map(drop root id -> {x, y, z}) sub-Planck drop displacement
+  idle                             idle substeps for the W4 cohesion gate
+  units                            exact dynamic water Planck count (never includes sea)
+  revision                         bumped on every dynamic geometry change (snapshot key)
   waterAt(wx, wy, wz)              point query
-  addBox(box)                      validated insert
+  addBox(box, velocity = null)     validated insert; optional launch velocity; rejects sea overlap
   cutBox(id, prism)                local subtract, returns remainder ids
   mergeNeighbors(id)               local merge when the union is a box
+  rebuildSea(pose)                 rebuild anchored sea boxes around the camera
+  seaAt(wx, wy, wz), seaCount      anchored sea queries
   step(dt, input = {solidMoves: []})   one simulation step; returns events
-  renderSnapshot(pose, options)    frozen nearest-first render list
+  renderSnapshot(pose, options)    frozen nearest-first render list with sea flag and underwater
 }
 ```
 
@@ -464,6 +486,7 @@ BoxelSandbox.frame(now)
     BoxelPlayer.advance(dt, input)
     {streamer, events} = stepStreamer(streamer, x, z)
     BoxelWater.step(dt)                        fixed-step accumulator inside; no-op when no water
+  water.rebuildSea(pose)                       anchored sea boxes around the camera (after 12 m travel)
   BoxelRenderer.render(pose, water.renderSnapshot(pose))
   updateHud(now)
 ```
@@ -556,7 +579,7 @@ Measured basis today: the shipped page runs at about 5–6 fps in the VM's softw
 
 ## 14. Implementation and acceptance plan
 
-W1, W2 and W3 are implemented. W4–W5 have no code yet. Each phase is a separate approved change.
+W1, W2, W3 and W4 are implemented. W5 has no code yet. Each phase is a separate approved change.
 
 ### W1 — Water store, index and render (implemented)
 
@@ -622,15 +645,27 @@ Implementation notes:
 - The demo pond `DEMO_POND` is one level box on the flat floor of the dip: `{x: 840, y: 3699, z: -35, w: 56, h: 1, l: 46}`, 2,576 units. It rests with 0 transfers for 10,000 steps and sleeps after 2 steps (about 0.003 ms per idle substep in Node on the VM CPU). It is 5.3 degrees wide from the home rise and lies near the lower-left of the home view.
 - Measured in Node on the VM CPU: level pool (6 x 6 x 3, 10,000 steps) about 13 ms; dam-break tank (30 x 14 x 1, 48 units, 700 steps) about 130 ms; the W3 test file about 0.5 s; all 40 boxel tests pass. Known cost: a broad shallow pool at 2,000-5,000 boxes costs about 110-170 ms per active substep on this CPU and does not sleep while its surface sits between two integer levels (section 15).
 
-### W4 — Waves, surface cohesion, detached drops
+### W4 — Waves, surface cohesion, detached drops (implemented)
 
-Files: `boxel-water.js` surface energy, viscosity, drop handling, tests.
+Files: `boxel-water.js` surface energy, viscosity, drop handling, tests (`web/test/boxel/boxel-water-w4.test.js`, `web/test/boxel/boxel-water-sea.test.js`).
 
-Acceptance:
+Acceptance (each line is covered by a test in `boxel-water-w4.test.js` or `boxel-water-sea.test.js`):
 
 - A disturbance makes waves that travel and reflect; a strong impact creates detached occupied water boxes.
 - Drops move ballistically, collide and rejoin; matter is exact and momentum is transferred.
 - A zero-gravity drop relaxes toward a compact shape without axis preference beyond the chosen tolerance.
+
+Implementation notes:
+
+- New constants in `boxel-spec.js`: `WATER_DROP_MAX_UNITS = 64`, `WATER_DROP_COHESION_SPEED = 0.15`, `WATER_COHESION_SPEED = 0.15`, `WATER_COHESION_GAIN = 0.5`, `WATER_COHESION_MAX_UNITS = 4096`, `WATER_SPLASH_SPEED = 1.0`, `WATER_SPLASH_RESTITUTION = 0.5`, `WATER_SPLASH_CELLS = 2`, `SEA_CELL_BOXELS = 2400`, `SEA_BUILD_METRES = 55`, `SEA_REBUILD_METRES = 12`.
+- The constructor takes an optional `gravity` (default 9.81 m/s^2); `gravity: 0` gives a zero-gravity scene for drop tests. `addBox(box, velocity)` records the launch momentum in `ledger.external`, so `momentum() == gravity + boundary + external` always holds.
+- Detached drops: connected components of boxes joined by shared faces with at most `WATER_DROP_MAX_UNITS` (64) Plancks and no solid face contact. Each drop moves as one rigid body along its mass-weighted velocity, with a sub-Planck residual per axis (Y, then X, then Z; up to `WATER_MAX_FALL_LAYERS` layers per substep). Transport skips drop columns.
+- A blocked Planck step is a collision one Planck ahead. A solid or sea hit zeroes that velocity component and adds the reaction to `ledger.boundary`. A water hit shares the combined momentum inelastically among the drop and the hit boxes, merges them where the union is a box, and rejoin ends the drop. A strong hit (normal speed at least `WATER_SPLASH_SPEED` = 1.0 m/s) cuts up to `WATER_SPLASH_CELLS` (2) top-row cells nearest the drop footprint, inserts each 2 to 8 rows above as a single-cell detached box with 6-neighbour air clearance, and gives it `speedBefore` reflected along the hit axis scaled by `WATER_SPLASH_RESTITUTION` (0.5). The main body gets `Vc = (P0 - m_s vs) / (Mtot - m_s)`, so matter and momentum are exact to floating point.
+- Zero-gravity compaction: a detached drop slower than `WATER_DROP_COHESION_SPEED` (0.15 m/s) makes at most one cell exchange per substep. Candidate removals are boundary cells; insertions are air cells face-adjacent to the remaining body (no support needed in zero gravity). `C = T - |S|^2 / N` on cell-center coordinates is scored exactly for every pair; a move commits when `C` strictly drops by more than 1e-9 and the remainder stays face-connected. An 8-cell slab (4 x 2 x 1 in any axis orientation) takes four moves along the same C path (12 -> 10.25 -> 7.5 -> 7.25 -> 6) to the 2 x 2 x 2 cube, so the rule has no axis preference.
+- Surface cohesion: connected bodies of 2..`WATER_COHESION_MAX_UNITS` Plancks with mean speed below `WATER_COHESION_SPEED` (0.15 m/s) score a 13-direction (26-offset, unit-weight) water-air surface energy. Solid neighbours count 0. Up to four exchanges per pass: remove a boundary cell with negative delta, insert into an air cell within dx, dz in -2..2 and dy in -2..0 that touches the remaining body, is supported below (`state(x, y - 1, z) != 0`), and lowers the energy by at least `WATER_COHESION_GAIN` (0.5); the remainder must stay connected. Detached drops use compactness instead, and bodies whose bounding box overlaps a sea box are skipped.
+- Cohesion gate: cohesion runs only after `WATER_SLEEP_STEPS` idle substeps in a row. An idle substep has no transfer, max box speed below `WATER_COHESION_SPEED`, and no active flux. A moving wave never qualifies, so cohesion cannot erase a wave or a splash; a still pool with a spike is smoothed on the second substep after the spike appears. On a 6 x 6 x 3 pool with one extra spike cell, the spike cell moves into the surface layer and the surface energy drops from 264 to 259.
+- Waves and splash measured in Node: a 2 x 2 x 1 drop falling 9 Plancks into a 24 x 3 x 3 pool reaches 1.31 m/s and throws 2 detached 1 x 1 x 1 boxes 4 rows above the pool top on the impact step; they rise, fall back and rejoin 10 steps later with the count exact at 220. A 24 x 3 x 1 pool hit by a 4-unit drop sends a crest across the tank (centroid x = 21.5 at step 107) and the reflected crest returns to x = 5.5 by step 161.
+- Sea rendering replaces the analytic plane: `rebuildSea(pose)` builds anchored 24 m cells from row 0 up to sea level (row 3000); a 9 x 9 curve sample grid keeps a cell when its lowest sample is below 0.6 m. `renderSnapshot` carries `sea` per box and `underwater`; the shader draws sea boxes with the depth tint and skips them underwater. See section 9.5.
 
 ### W5 — Affine interior reduction, demo scene, device profiling
 
@@ -645,8 +680,12 @@ Acceptance:
 ## 15. Open questions and known limits
 
 - W1 has no dynamics and no benchmark. Every performance number in sections 13 and 14 is a target or a measurement on the VM CPU, not an on-device result.
-- W3 limit: the free surface is integer. A broad shallow pool whose surface sits between two integer levels (a 2-layer column next to a 1-layer column) keeps exchanging its top cell: the count stays exact, but the water does not sleep. A single-box pond rests only on a flat floor patch whose rim is within one Planck of its surface, which is why the demo pond is one Planck deep. Surface regularization and cohesion are W4 work.
-- W3 limit: box motion is kinematic (the mean of projected face velocities), not a Newtonian force balance per box. Momentum is tracked exactly in the gravity and boundary ledgers, but pressure forces are not stored as impulses per face. The sea stays analytic and never enters `BoxelWater`.
+- W3 limit: the free surface is integer. A broad shallow pool whose surface sits between two integer levels (a 2-layer column next to a 1-layer column) keeps exchanging its top cell: the count stays exact, but the water does not sleep. A single-box pond rests only on a flat floor patch whose rim is within one Planck of its surface, which is why the demo pond is one Planck deep. W4 cohesion relaxes a still connected body's 13-direction surface energy, but it does not move water uphill and it waits for two idle substeps.
+- W3 limit: box motion is kinematic (the mean of projected face velocities), not a Newtonian force balance per box. Momentum is tracked exactly in the gravity, boundary and external ledgers, but pressure forces are not stored as impulses per face.
+- W4 limit: a small box perched on top of a larger pool (for example one extra unit on a 6 x 6 x 3 pool, or a splash cell resting back on the surface) keeps a small pressure-seam velocity (about 0.06-0.12 m/s), because the single-node boxes of very different heights do not cancel gravity exactly. The water count stays exact and the box stays in place, but that pool does not reach the zero-speed sleep state; cohesion runs only while its mean speed is below 0.15 m/s on two idle substeps.
+- W4 limit: compactness `C = T - |S|^2 / N` rounds any slow detached drop toward the minimum centered squared-distance shape, not toward a rectangular box. A clean 6 x 2 x 2 merged drop slower than 0.15 m/s starts to round its corners in zero gravity; faster drops keep their shape.
+- W4 limit: the sea is anchored coarse boxes (24 m cells, floor row 0 to sea level) within 67 m of the camera. It is not simulated, has no flow, follows the curve height and not edits, and interacts with dynamic water only as a boundary (no overlap; a drop hit stops with a boundary impulse). A drop resting on the sea surface keeps a small vertical velocity tick because gravity is applied before the sea hit zeroes it each Planck step.
+- W4 limit: a detached drop stops being a drop when any face touches a solid (for example the side wall of a one-cell-wide tank). Such water falls and lands through the W3 pressure and transport path instead, so a strong impact only throws splash boxes when the drop reaches the surface in free air.
 - Direct coupling of arbitrary affine rectangular regions is a Plancks-specific open problem. The papers are references, not a drop-in solver.
 - The pressure stencil for arbitrary rectangular boxes with offset centroids and extreme aspect ratios is unsettled; benchmark first, use a variational operator if needed.
 - Layered pressure keeps geometry boxes whole. Layers are 20 Plancks and a shorter box has one node. Pressure seams between boxes of very different heights are reduced by the face gravity term and are not compared with a reference solver yet.

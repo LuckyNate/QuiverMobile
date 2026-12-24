@@ -23,6 +23,21 @@
  * rise, side flow). Momentum moves with each water unit, and the ledger tracks
  * gravity and wall impulses. `input.solidMoves` moves scripted stones and
  * displaces the water they push. Quiet substeps put the water to sleep.
+ * W4 adds cohesion and detached drops. A small connected water body that
+ * touches no solid (at most `WATER_DROP_MAX_UNITS` Plancks) is a drop: it
+ * moves as one body with its linear velocity (gravity still applies) and a
+ * sub-Planck residual per axis, collides one Planck before solids, anchored
+ * sea boxes or other water, and rejoins what it touches. A water impact
+ * shares the combined momentum inelastically; a strong impact (normal speed
+ * at least `WATER_SPLASH_SPEED`) also throws up to `WATER_SPLASH_CELLS`
+ * surface cells into the air as detached splash boxes. A slow drop relaxes
+ * toward a compact shape by minimizing `C = T - |S|^2 / N` (one cell exchange
+ * per substep); slow connected water relaxes rough surfaces by minimizing a
+ * 13-direction water-air surface energy (axial, face-diagonal and
+ * body-diagonal directions, one exchange per component per substep).
+ * The sea is a set of anchored boxel-water boxes (`SEA_CELL_BOXELS` coarse
+ * cells, rebuilt around the camera by `rebuildSea(pose)`); it is rendered with
+ * the dynamic water boxes and is not stepped by the solver.
  *
  * A water box is `{id, x, y, z, w, h, l}` and covers the half-open range
  * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 1 cm Planck coordinates. All water
@@ -50,7 +65,10 @@ import {
   GRAVITY, PLANCK_METRES, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR,
   WATER_FIXED_STEP, WATER_MAX_SUBSTEPS, WATER_MAX_FALL_LAYERS, WATER_MIN_HEAD,
   WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS, WATER_PRESSURE_MAX_ITERATIONS,
-  WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION
+  WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION,
+  WATER_DROP_MAX_UNITS, WATER_DROP_COHESION_SPEED, WATER_COHESION_SPEED, WATER_COHESION_GAIN,
+  WATER_COHESION_MAX_UNITS, WATER_SPLASH_SPEED, WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS,
+  SEA_LEVEL_METRES, SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES
 } from './boxel-spec.js';
 
 const AXES = [['x', 'w'], ['y', 'h'], ['z', 'l']];
@@ -109,6 +127,37 @@ export function boxContains(box, wx, wy, wz) {
   return wx >= box.x && wx < box.x + box.w &&
     wy >= box.y && wy < box.y + box.h &&
     wz >= box.z && wz < box.z + box.l;
+}
+
+/** True when two disjoint boxes share at least one face of positive area. Pure. */
+export function boxesTouch(a, b) {
+  if (boxesIntersect(a, b)) return false;
+  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  const oz = Math.min(a.z + a.l, b.z + b.l) - Math.max(a.z, b.z);
+  if (ox < 0 || oy < 0 || oz < 0) return false;
+  if ((a.x + a.w === b.x || b.x + b.w === a.x) && oy > 0 && oz > 0) return true;
+  if ((a.y + a.h === b.y || b.y + b.h === a.y) && ox > 0 && oz > 0) return true;
+  if ((a.z + a.l === b.z || b.z + b.l === a.z) && ox > 0 && oy > 0) return true;
+  return false;
+}
+
+/** 26 neighbor offsets of a cell, the two signs of the 13 undirected directions. */
+const NEIGHBOR_26 = (() => {
+  const out = [];
+  for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++)
+    if (dx || dy || dz) out.push([dx, dy, dz]);
+  return out;
+})();
+const NEIGHBOR_6 = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+
+/** Validate an optional velocity record `{vx, vy, vz}`; returns null when absent. */
+function checkVelocity(value, name = 'Water velocity') {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object') throw new TypeError(`${name} must be {vx, vy, vz}`);
+  for (const k of ['vx', 'vy', 'vz'])
+    if (!Number.isFinite(value[k])) throw new TypeError(`${name} ${k} must be a finite number`);
+  return {vx: value.vx, vy: value.vy, vz: value.vz};
 }
 
 /** One box cut to [from, to] on `axis`, keeping its other ranges. */
@@ -188,14 +237,18 @@ export class BoxelWater {
    * @param {object} options
    * @param {import('./boxel-world.js').BoxelWorld} options.world world for solid queries
    * @param {number} [options.cellBoxels=WATER_CELL_BOXELS] coarse cell edge in boxels
+   * @param {number} [options.gravity=GRAVITY] downward acceleration in m/s^2 (0 for zero-gravity tests)
    */
-  constructor({world, cellBoxels = WATER_CELL_BOXELS} = {}) {
+  constructor({world, cellBoxels = WATER_CELL_BOXELS, gravity = GRAVITY} = {}) {
     if (!world || typeof world.colorAt !== 'function' || typeof world.columnTop !== 'function' ||
         !(world.planck > 0))
       throw new TypeError('BoxelWater needs a BoxelWorld');
     if (!Number.isInteger(cellBoxels) || cellBoxels < 1)
       throw new RangeError('BoxelWater cellBoxels must be a positive integer');
+    if (!Number.isFinite(gravity) || gravity < 0)
+      throw new RangeError('BoxelWater gravity must be a finite number >= 0');
     this.world = world;
+    this.gravity = gravity;
     // Hash cells stay small even with the 1 m default: a store that holds
     // thousands of small boxes in one square metre must keep O(1) lookup.
     this.cellBoxels = Math.min(cellBoxels, WATER_HASH_BOXELS);
@@ -225,12 +278,22 @@ export class BoxelWater {
     this.sideRes = new Map();
     /** Column key -> sub-Planck receding (removal) residual in Plancks. */
     this.recedeRes = new Map();
-    /** Cumulative impulses received by water: gravity and walls (kg m/s). */
-    this.ledger = {gravity: [0, 0, 0], boundary: [0, 0, 0]};
+    /** Cumulative impulses received by water: gravity, walls and explicit moves (kg m/s). */
+    this.ledger = {gravity: [0, 0, 0], boundary: [0, 0, 0], external: [0, 0, 0]};
     /** Last pressure solve record and sleep state (W3). */
     this.pressureInfo = {residual: 0, iterations: 0, nodes: 0, faces: 0, open: 0};
     this.asleep = false;
     this.quiet = 0;
+    /** W4: consecutive substeps with no transfer, fast box or requested flux. */
+    this.idle = 0;
+    /** W4: sub-Planck displacement residual (Plancks) of a detached drop, keyed by box id. */
+    this.dropRes = new Map();
+    /** W4: anchored sea boxes (not simulated), id -> frozen box with `sea: true`. */
+    this.sea = new Map();
+    this.nextSeaId = 1;
+    /** Sea cell classification cache (cell key -> box geometry or null) and last window key. */
+    this.seaCellCache = new Map();
+    this.seaWindow = null;
   }
 
   /** Zero velocity record. */
@@ -252,6 +315,7 @@ export class BoxelWater {
   _wake() {
     this.asleep = false;
     this.quiet = 0;
+    this.idle = 0;
   }
 
   /** Number of water boxes. */
@@ -437,19 +501,28 @@ export class BoxelWater {
 
   /**
    * Add one water box of air space. Validates integer geometry, safe volume,
-   * no solid overlap and no water overlap before any change; a rejected box
-   * leaves the store unchanged.
+   * no solid overlap, no anchored sea overlap and no water overlap before any
+   * change; a rejected box leaves the store unchanged. An optional velocity
+   * `{vx, vy, vz}` in m/s starts the new box in motion (for example a drop).
    * @returns {number} the new box id
    */
-  addBox(box) {
+  addBox(box, velocity = null) {
     checkGeometry(box);
+    const motion = checkVelocity(velocity);
     const units = box.w * box.h * box.l;
     if (!Number.isSafeInteger(units) || !Number.isSafeInteger(this.units + units))
       throw new RangeError('Water volume exceeds safe integers');
     const geometry = {x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l};
     this._assertAir(geometry);
     this._assertNoWaterOverlap(geometry);
-    const id = this._insert(geometry);
+    if (this._seaOverlap(geometry)) throw new Error('Water box overlaps the anchored sea');
+    const id = this._insert(geometry, motion);
+    if (motion && (motion.vx || motion.vy || motion.vz)) {
+      const m = this._mass(geometry);
+      this.ledger.external[0] += m * motion.vx;
+      this.ledger.external[1] += m * motion.vy;
+      this.ledger.external[2] += m * motion.vz;
+    }
     this.revision++;
     this._wake();
     return id;
@@ -582,6 +655,7 @@ export class BoxelWater {
    */
   _isFreeFor(insert, remove) {
     if (this._firstSolid(insert)) return false;
+    if (this._seaOverlap(insert)) return false;
     for (const id of this._idsInCells(insert)) {
       const box = this.boxes.get(id);
       if (!box || !boxesIntersect(box, insert)) continue;
@@ -698,13 +772,16 @@ export class BoxelWater {
    * inside `to` is pushed to free cells (air cells or the vacated `from`
    * prism) that touch the water body of the displaced cells, nearest first.
    * When that free space is too small (for example a sealed full container)
-   * nothing changes and the move is rejected.
+   * nothing changes and the move is rejected. An optional `velocity`
+   * `{vx, vy, vz}` in m/s gives the displaced water that velocity (a stone
+   * impact) and records the impulse in `ledger.external`.
    * @returns {boolean} true when the stone moved
    */
   _applySolidMove(move) {
     if (!move || typeof move !== 'object') throw new TypeError('A solid move needs {from, to}');
     checkGeometry(move.from, 'Solid move from');
     checkGeometry(move.to, 'Solid move to');
+    const push = checkVelocity(move.velocity, 'Solid move velocity');
     const from = move.from, to = move.to;
     const units = from.w * from.h * from.l;
     if (to.w * to.h * to.l !== units) throw new RangeError('A solid move needs equal from and to volumes');
@@ -754,7 +831,14 @@ export class BoxelWater {
       }
     }
     if (dest.length < displaced.length) return false;
-    const motion = this._motionIn(to);
+    const oldMotion = this._motionIn(to);
+    const motion = push ?? oldMotion;
+    if (push) {
+      const mass = displaced.length * WATER_DENSITY * PLANCK_METRES * PLANCK_METRES * PLANCK_METRES;
+      this.ledger.external[0] += mass * (push.vx - oldMotion.vx);
+      this.ledger.external[1] += mass * (push.vy - oldMotion.vy);
+      this.ledger.external[2] += mass * (push.vz - oldMotion.vz);
+    }
     this._subtractWater(to, null);
     this._writeSolidMove(from, to, move.color);
     const inserted = [];
@@ -795,6 +879,14 @@ export class BoxelWater {
     if (this.asleep) return idle;
     const motion = this.motion;
     const boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
+    // W4: small water bodies that touch no solid move as ballistic drops.
+    const drops = this._findDrops();
+    const dropCols = new Set();
+    for (const drop of drops) {
+      for (const b of drop.boxes) for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++)
+        dropCols.add(columnKey(wx, wz));
+    }
+    for (const k of dropCols) { this.fall.delete(k); this.riseRes.delete(k); this.recedeRes.delete(k); }
 
     // Column snapshot: top and bottom cell, owner box, occupancy mask.
     const top = new Map(), bot = new Map(), topBox = new Map(), botBox = new Map();
@@ -879,8 +971,8 @@ export class BoxelWater {
       const A = cells * H2;
       fa.push(a); fb.push(b); fnx.push(nx); fny.push(ny); fnz.push(nz);
       fA.push(A); fK.push(dt / (RHO * dM)); fC.push(A * dt / (RHO * dM));
-      fGrav.push(ny === 0 ? -GRAVITY * dt * (nodeYc[b] - nodeYc[a]) / dBox : 0);
-      fOff.push(0.5 * RHO * GRAVITY * P * (nodeYc[a] + nodeYc[b] - 2 * yfB));
+      fGrav.push(ny === 0 ? -this.gravity * dt * (nodeYc[b] - nodeYc[a]) / dBox : 0);
+      fOff.push(0.5 * RHO * this.gravity * P * (nodeYc[a] + nodeYc[b] - 2 * yfB));
     };
     for (const b of boxes) {
       const {first, n} = boxNodes.get(b.id);
@@ -1016,8 +1108,8 @@ export class BoxelWater {
     for (const id of openBox) {
       const box = this.boxes.get(id), m = this._mass(box);
       const v = motion.get(id) ?? ZERO;
-      motion.set(id, {vx: v.vx, vy: v.vy - GRAVITY * dt, vz: v.vz});
-      G[1] -= m * GRAVITY * dt;
+      motion.set(id, {vx: v.vx, vy: v.vy - this.gravity * dt, vz: v.vz});
+      G[1] -= m * this.gravity * dt;
     }
     for (const box of boxes) {
       if (openBox.has(box.id)) continue;
@@ -1187,18 +1279,31 @@ export class BoxelWater {
     this.ledger.gravity[0] += G[0]; this.ledger.gravity[1] += G[1]; this.ledger.gravity[2] += G[2];
     this.ledger.boundary[0] += Bimp[0]; this.ledger.boundary[1] += Bimp[1]; this.ledger.boundary[2] += Bimp[2];
 
+    // W4: detached drops move ballistically after the velocity update and
+    // before flux transport; the transport below skips their columns.
+    let dropTransfers = 0, dropUnits = 0;
+    if (drops.length) {
+      const moved = this._stepDrops(dt, drops);
+      dropTransfers = moved.transfers;
+      dropUnits = moved.unitsMoved;
+    }
+
     // Flux transport from the free-surface velocities. Residuals are per column.
     const nodeOf = (box, wy) => boxNodes.get(box.id).first + Math.floor((wy - box.y) / LAYER);
     const cell = (x, y, z) => ({x, y, z, w: 1, h: 1, l: 1});
     const sideKey = (k, d) => k * 4 + (d === 0 ? 0 : d === 1 ? 1 : d === 4 ? 2 : 3);
     const prune = (map) => { for (const key of [...map.keys()]) if (!top.has(key)) map.delete(key); };
     prune(this.fall); prune(this.riseRes); prune(this.recedeRes);
-    for (const key of [...this.sideRes.keys()]) { const k = Math.floor(key / 4); if (!top.has(k)) this.sideRes.delete(key); }
-    let transfers = 0, unitsMoved = 0, maxFlux = 0;
+    for (const key of [...this.sideRes.keys()]) {
+      const k = Math.floor(key / 4);
+      if (!top.has(k) || dropCols.has(k)) this.sideRes.delete(key);
+    }
+    let transfers = dropTransfers, unitsMoved = dropUnits, maxFlux = 0;
     const MAX_RESIDUAL = 4;
     const inserted = [];
     const removes = [], inserts = [];
     for (const [k, topY] of top) {
+      if (dropCols.has(k)) continue;
       // Decode the column from its key: k = (wx + 2^24) * 2^25 + (wz + 2^24).
       const wx = Math.floor(k / 33554432) - 16777216, wz = (k % 33554432) - 16777216;
       const botY = bot.get(k);
@@ -1332,22 +1437,624 @@ export class BoxelWater {
       s.map.set(s.key, (s.map.get(s.key) ?? 0) + 1);
     }
     for (const id of inserted) if (this.boxes.has(id)) this.mergeNeighbors(id);
-
+    // W4: slow connected water relaxes rough surfaces (13-direction energy)
+    // only after two idle substeps: no transfer, no fast box, no requested
+    // flux. Cohesion then never fights a wave, a fall or a flow in progress.
     const speeds = this.speedStats();
+    const idleNow = transfers === 0 && speeds.max < WATER_COHESION_SPEED;
+    this.idle = idleNow ? this.idle + 1 : 0;
+    if (idleNow && this.idle >= WATER_SLEEP_STEPS) {
+      const cohesive = this._cohesionPass();
+      transfers += cohesive.moves;
+      unitsMoved += cohesive.unitsMoved;
+    }
+
     if (transfers === 0 && speeds.max === 0 && maxFlux < WATER_REST_SPEED) this.quiet++;
     else this.quiet = 0;
     if (this.quiet >= WATER_SLEEP_STEPS) this.asleep = true;
     return {transfers, unitsMoved, solved: M > 0, iterations, residual, maxSpeed: speeds.max, meanSpeed: speeds.mean};
   }
 
+  /** True when any face of `box` touches a solid boxel. */
+  _touchesSolid(box) {
+    const {x, y, z, w, h, l} = box, world = this.world;
+    for (let wz = z; wz < z + l; wz++) for (let wx = x; wx < x + w; wx++) {
+      if (world.colorAt(wx, y - 1, wz) !== 0 || world.colorAt(wx, y + h, wz) !== 0) return true;
+    }
+    for (let wy = y; wy < y + h; wy++) {
+      for (let wz = z; wz < z + l; wz++) {
+        if (world.colorAt(x - 1, wy, wz) !== 0 || world.colorAt(x + w, wy, wz) !== 0) return true;
+      }
+      for (let wx = x; wx < x + w; wx++) {
+        if (world.colorAt(wx, wy, z - 1) !== 0 || world.colorAt(wx, wy, z + l) !== 0) return true;
+      }
+    }
+    return false;
+  }
+
+  /** True when any anchored sea box overlaps `box`. */
+  _seaOverlap(box) {
+    if (this.sea.size === 0) return false;
+    for (const s of this.sea.values()) if (boxesIntersect(box, s)) return true;
+    return false;
+  }
+
   /**
-   * Frozen nearest-first render list for the shader. Boxes are culled to
-   * `range` metres (distance from the camera to the closest point of the
-   * box), sorted by that distance then by id, and cut at `limit`. Boxes stay
-   * in fine Planck coordinates.
+   * Detached drops: connected components of boxes joined by shared faces with
+   * at most `WATER_DROP_MAX_UNITS` Plancks and no solid contact, sorted by
+   * their smallest box id.
+   */
+  _findDrops() {
+    const small = new Map();
+    for (const b of this.boxes.values()) {
+      if (b.w * b.h * b.l <= WATER_DROP_MAX_UNITS) small.set(b.id, b);
+    }
+    if (small.size === 0) return [];
+    const parent = new Map();
+    for (const id of small.keys()) parent.set(id, id);
+    const find = id => {
+      let r = id;
+      while (parent.get(r) !== r) r = parent.get(r);
+      while (parent.get(id) !== r) { const n = parent.get(id); parent.set(id, r); id = n; }
+      return r;
+    };
+    const linkedBig = new Set();
+    for (const b of small.values()) {
+      for (const id of this._idsNear(b)) {
+        if (id === b.id) continue;
+        const other = this.boxes.get(id);
+        if (!other || !boxesTouch(b, other)) continue;
+        if (!small.has(id)) { linkedBig.add(b.id); continue; }
+        const ra = find(b.id), rb = find(id);
+        if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+      }
+    }
+    const groups = new Map();
+    for (const b of small.values()) {
+      const root = find(b.id);
+      let g = groups.get(root);
+      if (!g) { g = []; groups.set(root, g); }
+      g.push(b);
+    }
+    const out = [];
+    for (const root of [...groups.keys()].sort((a, b) => a - b)) {
+      const list = groups.get(root).sort((a, b) => a.id - b.id);
+      let units = 0, linked = false;
+      for (const b of list) {
+        units += b.w * b.h * b.l;
+        if (linkedBig.has(b.id)) linked = true;
+      }
+      if (linked || units > WATER_DROP_MAX_UNITS) continue;
+      if (list.some(b => this._touchesSolid(b))) continue;
+      out.push({root, ids: list.map(b => b.id), boxes: list, units});
+    }
+    return out;
+  }
+
+  /** True when every box of `geo` shifted by `step` is clear of solids, sea and other water. */
+  _dropShiftFree(geo, step, own) {
+    for (const g of geo) {
+      const s = {x: g.x + step[0], y: g.y + step[1], z: g.z + step[2], w: g.w, h: g.h, l: g.l};
+      if (this._firstSolid(s) || this._seaOverlap(s)) return false;
+      for (const id of this._idsInCells(s)) {
+        if (own.has(id)) continue;
+        const b = this.boxes.get(id);
+        if (b && boxesIntersect(s, b)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** Water box ids blocking the next one-Planck step of `geo`, shifted by `step`. */
+  _dropBlockers(geo, step, own) {
+    const water = new Set();
+    for (const g of geo) {
+      const s = {x: g.x + step[0], y: g.y + step[1], z: g.z + step[2], w: g.w, h: g.h, l: g.l};
+      for (const id of this._idsInCells(s)) {
+        if (own.has(id)) continue;
+        const b = this.boxes.get(id);
+        if (b && boxesIntersect(s, b)) water.add(id);
+      }
+    }
+    return water;
+  }
+
+  /**
+   * W4: move every detached drop along its linear velocity with a sub-Planck
+   * residual per axis, one Planck at a time on Y, then X, then Z. A blocked
+   * step is a collision: water shares the combined momentum inelastically and
+   * a fast water impact throws splash boxes; a solid or sea hit stops the
+   * drop along that axis and records the reaction in the boundary ledger.
+   * Returns `{transfers, unitsMoved}` of translations and splash boxes.
+   */
+  _stepDrops(dt, drops) {
+    const P = PLANCK_METRES, MAX = WATER_MAX_FALL_LAYERS, ZERO = BoxelWater._zeroMotion();
+    const unitMass = WATER_DENSITY * P * P * P;
+    const cell = (x, y, z) => ({x, y, z, w: 1, h: 1, l: 1});
+    const axisKey = ['vx', 'vy', 'vz'];
+    const owner = new Map();
+    for (let i = 0; i < drops.length; i++) for (const id of drops[i].ids) owner.set(id, i);
+    const skip = new Set();
+    let transfers = 0, unitsMoved = 0;
+    for (let di = 0; di < drops.length; di++) {
+      if (skip.has(di)) continue;
+      const drop = drops[di];
+      if (!drop.ids.every(id => this.boxes.has(id))) continue;
+      const boxes = drop.ids.map(id => this.boxes.get(id));
+      const geo = boxes.map(b => ({x: b.x, y: b.y, z: b.z, w: b.w, h: b.h, l: b.l}));
+      let M = 0, px = 0, py = 0, pz = 0;
+      for (const b of boxes) {
+        const m = this._mass(b), v = this.motion.get(b.id) ?? ZERO;
+        M += m; px += m * v.vx; py += m * v.vy; pz += m * v.vz;
+      }
+      if (!(M > 0)) continue;
+      const V = {vx: px / M, vy: py / M, vz: pz / M};
+      let res = null;
+      for (const id of drop.ids) if (this.dropRes.has(id)) { res = this.dropRes.get(id); break; }
+      for (const id of drop.ids) this.dropRes.delete(id);
+      // A slow drop compacts first (one cell exchange per substep).
+      if (Math.hypot(V.vx, V.vy, V.vz) < WATER_DROP_COHESION_SPEED && drop.units > 1) {
+        if (this._compactDrop(drop)) { transfers++; unitsMoved++; continue; }
+      }
+      const rem = [(res?.x ?? 0) + V.vx * dt / P, (res?.y ?? 0) + V.vy * dt / P, (res?.z ?? 0) + V.vz * dt / P];
+      const speedBefore = {vx: V.vx, vy: V.vy, vz: V.vz};
+      const own = new Set(drop.ids);
+      const shift = [0, 0, 0];
+      const hits = [];
+      for (const axis of [1, 0, 2]) {
+        // The 1e-9 Planck nudge absorbs floating-point sums that land a hair
+        // below an integer (0.9999999999 must move 1 Planck, not 0).
+        let n = Math.trunc(rem[axis] + Math.sign(rem[axis]) * 1e-9);
+        n = Math.max(-MAX, Math.min(MAX, n));
+        if (!n) continue;
+        const dir = n > 0 ? 1 : -1;
+        const step = [0, 0, 0];
+        step[axis] = dir;
+        let done = 0;
+        while (done !== n && this._dropShiftFree(geo, step, own)) {
+          for (const g of geo) {
+            if (axis === 0) g.x += dir; else if (axis === 1) g.y += dir; else g.z += dir;
+          }
+          shift[axis] += dir; done += dir;
+        }
+        rem[axis] -= done;
+        if (done !== n) hits.push({axis, dir, water: this._dropBlockers(geo, step, own)});
+      }
+      // 1. Commit the translation; the moved boxes start with velocity V.
+      let ids = drop.ids;
+      if (shift[0] || shift[1] || shift[2]) {
+        for (const id of drop.ids) this._remove(id);
+        ids = geo.map(g => this._insert(g, V));
+        this.revision++;
+        transfers++;
+        unitsMoved += drop.units;
+      } else {
+        for (const id of ids) this.motion.set(id, {...V});
+      }
+      // 2. Solid or sea hits stop that velocity component; the reaction is a boundary impulse.
+      for (const h of hits) {
+        if (h.water.size) continue;
+        const key = axisKey[h.axis];
+        const imp = -M * V[key];
+        if (imp !== 0) this.ledger.boundary[h.axis] += imp;
+        V[key] = 0;
+        rem[h.axis] = 0;
+      }
+      // 3. Water impacts: inelastic momentum share, splash on a strong hit, rejoin.
+      let joined = false;
+      for (const h of hits) {
+        if (!h.water.size) continue;
+        const hitIds = [...h.water].sort((a, b) => a - b).filter(id => this.boxes.has(id) && !own.has(id));
+        if (hitIds.length === 0) continue;
+        joined = true;
+        for (const id of hitIds) { const o = owner.get(id); if (o !== undefined && o !== di) skip.add(o); }
+        let Mtot = M, P0 = [M * V.vx, M * V.vy, M * V.vz];
+        const hitBoxes = hitIds.map(id => this.boxes.get(id));
+        for (const b of hitBoxes) {
+          const m = this._mass(b), v = this.motion.get(b.id) ?? ZERO;
+          Mtot += m; P0[0] += m * v.vx; P0[1] += m * v.vy; P0[2] += m * v.vz;
+        }
+        const key = axisKey[h.axis];
+        const strong = Math.abs(speedBefore[key]) >= WATER_SPLASH_SPEED;
+        const vs = {...speedBefore};
+        if (strong) vs[key] = -speedBefore[key] * WATER_SPLASH_RESTITUTION;
+        // A strong impact throws surface cells nearest the drop footprint into the air.
+        const splash = [];
+        if (strong && WATER_SPLASH_CELLS > 0) {
+          let fx = 0, fz = 0;
+          for (const g of geo) { fx += g.x + g.w * 0.5; fz += g.z + g.l * 0.5; }
+          fx /= geo.length; fz /= geo.length;
+          const cand = [];
+          for (const b of hitBoxes) {
+            const top = b.y + b.h - 1;
+            for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+              const dx = wx + 0.5 - fx, dz = wz + 0.5 - fz;
+              cand.push({r: [wx, top, wz], d2: dx * dx + dz * dz});
+            }
+          }
+          cand.sort((a, b) => a.d2 - b.d2 || a.r[0] - b.r[0] || a.r[2] - b.r[2]);
+          for (const c of cand) {
+            if (splash.length >= WATER_SPLASH_CELLS) break;
+            const rx = c.r[0], ry = c.r[1], rz = c.r[2];
+            for (let up = 2; up <= 8; up++) {
+              const ix = rx, iy = ry + up, iz = rz;
+              const unit = cell(ix, iy, iz);
+              if (this._firstSolid(unit) || this._seaOverlap(unit) || this.waterAt(ix, iy, iz)) continue;
+              let clear = true;
+              for (const [dx, dy, dz] of NEIGHBOR_6)
+                if (this.waterAt(ix + dx, iy + dy, iz + dz)) { clear = false; break; }
+              if (!clear) continue;
+              if (splash.some(s => s.ix === ix && s.iy === iy && s.iz === iz)) continue;
+              splash.push({rx, ry, rz, ix, iy, iz});
+              break;
+            }
+          }
+        }
+        // Share the combined momentum; the splash cells take their own share.
+        const ms = splash.length * unitMass;
+        const restMass = Mtot - ms;
+        const Vc = {
+          vx: (P0[0] - ms * vs.vx) / restMass,
+          vy: (P0[1] - ms * vs.vy) / restMass,
+          vz: (P0[2] - ms * vs.vz) / restMass
+        };
+        for (const id of ids) this.motion.set(id, {...Vc});
+        for (const id of hitIds) this.motion.set(id, {...Vc});
+        V.vx = Vc.vx; V.vy = Vc.vy; V.vz = Vc.vz;
+        for (const id of [...ids]) if (this.boxes.has(id)) this.mergeNeighbors(id);
+        for (const s of splash) {
+          const sid = this._commitTransfer(cell(s.rx, s.ry, s.rz), cell(s.ix, s.iy, s.iz));
+          if (sid >= 0) {
+            this.motion.set(sid, {vx: vs.vx, vy: vs.vy, vz: vs.vz});
+            transfers++;
+            unitsMoved++;
+          }
+        }
+        rem[h.axis] = 0;
+        rem[0] = 0; rem[1] = 0; rem[2] = 0;
+        break;
+      }
+      // 4. Residuals, and the downward residual view used by fallResidualAt.
+      if (!joined) {
+        for (const id of ids) this.motion.set(id, {...V});
+        this.dropRes.set(Math.min(...ids), {x: rem[0], y: rem[1], z: rem[2]});
+        for (const b of ids.map(id => this.boxes.get(id))) {
+          for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+            const k = columnKey(wx, wz);
+            if (V.vy < 0 || rem[1] < 0) this.fall.set(k, {v: Math.max(0, -V.vy), r: Math.max(0, -rem[1])});
+            else this.fall.delete(k);
+          }
+        }
+      } else {
+        for (const id of drop.ids) this.dropRes.delete(id);
+      }
+    }
+    return {transfers, unitsMoved};
+  }
+
+  /** True when the cells of `set` except `r` are one face-connected group. */
+  _connectedWithout(set, cells, r) {
+    if (cells.length <= 1) return true;
+    const rk = r[0] + ',' + r[1] + ',' + r[2];
+    let start = null;
+    for (const c of cells) if (c[0] + ',' + c[1] + ',' + c[2] !== rk) { start = c; break; }
+    const seen = new Set([start[0] + ',' + start[1] + ',' + start[2]]);
+    const queue = [start];
+    for (let head = 0; head < queue.length; head++) {
+      const x = queue[head][0], y = queue[head][1], z = queue[head][2];
+      for (const [dx, dy, dz] of NEIGHBOR_6) {
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        const k = nx + ',' + ny + ',' + nz;
+        if (k === rk || seen.has(k) || !set.has(k)) continue;
+        seen.add(k); queue.push([nx, ny, nz]);
+      }
+    }
+    return seen.size === cells.length - 1;
+  }
+
+  /**
+   * W4: one compactness exchange for a slow detached drop. Minimizes
+   * C = T - |S|^2 / N over cell-center coordinates: remove one boundary cell
+   * and insert it into a face-adjacent air cell when C strictly drops and the
+   * rest stays connected. Returns true when a unit transfer committed.
+   */
+  _compactDrop(comp) {
+    const key = (x, y, z) => x + ',' + y + ',' + z;
+    const cells = [], set = new Set();
+    for (const b of comp.boxes)
+      for (let wz = b.z; wz < b.z + b.l; wz++) for (let wy = b.y; wy < b.y + b.h; wy++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+        cells.push([wx, wy, wz]); set.add(key(wx, wy, wz));
+      }
+    cells.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    const N = cells.length;
+    if (N < 2) return false;
+    let Sx = 0, Sy = 0, Sz = 0, T = 0;
+    for (const [x, y, z] of cells) { Sx += x; Sy += y; Sz += z; T += x * x + y * y + z * z; }
+    const C0 = T - (Sx * Sx + Sy * Sy + Sz * Sz) / N;
+    const freeAir = (x, y, z) => !set.has(key(x, y, z)) && this.world.colorAt(x, y, z) === 0 &&
+      !this._seaOverlap({x, y, z, w: 1, h: 1, l: 1});
+    const removes = [];
+    const inserts = new Map();
+    for (const [x, y, z] of cells) {
+      let faceAir = false;
+      for (const [dx, dy, dz] of NEIGHBOR_6) {
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        if (set.has(key(nx, ny, nz))) continue;
+        faceAir = true;
+        if (freeAir(nx, ny, nz)) inserts.set(key(nx, ny, nz), [nx, ny, nz]);
+      }
+      if (faceAir) removes.push([x, y, z]);
+    }
+    if (removes.length === 0 || inserts.size === 0) return false;
+    const insList = [...inserts.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    let best = null;
+    for (const r of removes) {
+      const rx = r[0], ry = r[1], rz = r[2];
+      for (const i of insList) {
+        let touch = false;
+        for (const [dx, dy, dz] of NEIGHBOR_6) {
+          const nx = i[0] + dx, ny = i[1] + dy, nz = i[2] + dz;
+          if (nx === rx && ny === ry && nz === rz) continue;
+          if (set.has(key(nx, ny, nz))) { touch = true; break; }
+        }
+        if (!touch) continue;
+        const ix = i[0], iy = i[1], iz = i[2];
+        const nsx = Sx - rx + ix, nsy = Sy - ry + iy, nsz = Sz - rz + iz;
+        const nt = T - (rx * rx + ry * ry + rz * rz) + (ix * ix + iy * iy + iz * iz);
+        const delta = nt - (nsx * nsx + nsy * nsy + nsz * nsz) / N - C0;
+        if (!(delta < -1e-9)) continue;
+        if (!best || delta < best.delta - 1e-12) best = {r, i, delta};
+      }
+    }
+    if (!best) return false;
+    if (!this._connectedWithout(set, cells, best.r)) return false;
+    const id = this._commitTransfer(
+      {x: best.r[0], y: best.r[1], z: best.r[2], w: 1, h: 1, l: 1},
+      {x: best.i[0], y: best.i[1], z: best.i[2], w: 1, h: 1, l: 1});
+    if (id < 0) return false;
+    this.mergeNeighbors(id);
+    return true;
+  }
+
+  /**
+   * W4: local 13-direction surface energy relaxation (26 neighbor offsets,
+   * the two signs of the 13 undirected axial, face-diagonal and body-diagonal
+   * directions) for slow connected water. Detached drops use compactness
+   * instead. Each slow component of at most `WATER_COHESION_MAX_UNITS`
+   * Plancks scores equal-volume exchanges of a boundary cell for a nearby air
+   * cell; a move commits only when the water-air energy drops by at least
+   * `WATER_COHESION_GAIN` and the remaining body stays connected. Returns
+   * `{moves, unitsMoved}`.
+   */
+  _cohesionPass() {
+    if (this.boxes.size === 0) return {moves: 0, unitsMoved: 0};
+    const boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
+    const parent = new Map();
+    for (const b of boxes) parent.set(b.id, b.id);
+    const find = id => {
+      let r = id;
+      while (parent.get(r) !== r) r = parent.get(r);
+      while (parent.get(id) !== r) { const n = parent.get(id); parent.set(id, r); id = n; }
+      return r;
+    };
+    for (const b of boxes) {
+      for (const id of this._idsNear(b)) {
+        if (id <= b.id) continue;
+        const o = this.boxes.get(id);
+        if (!o || !boxesTouch(b, o)) continue;
+        const ra = find(b.id), rb = find(id);
+        if (ra !== rb) parent.set(Math.max(ra, rb), Math.min(ra, rb));
+      }
+    }
+    const groups = new Map();
+    for (const b of boxes) {
+      const root = find(b.id);
+      let g = groups.get(root);
+      if (!g) { g = []; groups.set(root, g); }
+      g.push(b);
+    }
+    const ZERO = BoxelWater._zeroMotion();
+    let moves = 0, unitsMoved = 0;
+    const MAX_MOVES = 4;
+    for (const root of [...groups.keys()].sort((a, b) => a - b)) {
+      if (moves >= MAX_MOVES) break;
+      const list = groups.get(root).sort((a, b) => a.id - b.id);
+      let units = 0, speedSum = 0, speedN = 0;
+      for (const b of list) {
+        units += b.w * b.h * b.l;
+        const v = this.motion.get(b.id) ?? ZERO;
+        speedSum += Math.hypot(v.vx, v.vy, v.vz); speedN++;
+      }
+      if (units < 2 || units > WATER_COHESION_MAX_UNITS) continue;
+      if (speedSum / speedN >= WATER_COHESION_SPEED) continue;
+      // A small solid-free body is a detached drop: compactness handles it.
+      if (units <= WATER_DROP_MAX_UNITS && !list.some(b => this._touchesSolid(b))) continue;
+      // Do not scoop from or into the anchored sea.
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (const b of list) {
+        x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); z0 = Math.min(z0, b.z);
+        x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); z1 = Math.max(z1, b.z + b.l);
+      }
+      if (this._seaOverlap({x: x0, y: y0, z: z0, w: x1 - x0, h: y1 - y0, l: z1 - z0})) continue;
+      if (this._cohesionMove(list)) { moves++; unitsMoved++; }
+    }
+    return {moves, unitsMoved};
+  }
+
+  /** One energy-lowering surface exchange for the connected body `list`. */
+  _cohesionMove(list) {
+    const key = (x, y, z) => x + ',' + y + ',' + z;
+    const cells = [], set = new Set();
+    for (const b of list)
+      for (let wz = b.z; wz < b.z + b.l; wz++) for (let wy = b.y; wy < b.y + b.h; wy++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+        cells.push([wx, wy, wz]); set.add(key(wx, wy, wz));
+      }
+    cells.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    const world = this.world;
+    const topCache = new Map();
+    const topAt = (wx, wz) => {
+      const k = columnKey(wx, wz);
+      let v = topCache.get(k);
+      if (v === undefined) { v = world.columnTop(wx, wz); topCache.set(k, v); }
+      return v;
+    };
+    // 2 = water of this body, 1 = solid, 0 = air.
+    const state = (x, y, z) => {
+      if (set.has(key(x, y, z))) return 2;
+      if (y > topAt(x, z)) return 0;
+      return world.colorAt(x, y, z) !== 0 ? 1 : 0;
+    };
+    const rems = [];
+    for (const c of cells) {
+      let delta = 0, faceAir = false;
+      for (const [dx, dy, dz] of NEIGHBOR_26) {
+        const st = state(c[0] + dx, c[1] + dy, c[2] + dz);
+        if (st === 2) delta += 1;
+        else if (st === 0) {
+          delta -= 1;
+          if (dx * dx + dy * dy + dz * dz === 1) faceAir = true;
+        }
+      }
+      if (faceAir && delta < 0) rems.push({c, delta});
+    }
+    if (rems.length === 0) return false;
+    rems.sort((a, b) => a.delta - b.delta || a.c[0] - b.c[0] || a.c[1] - b.c[1] || a.c[2] - b.c[2]);
+    let best = null;
+    for (const rem of rems.slice(0, 8)) {
+      const r = rem.c;
+      // Gravity competes with cohesion: never raise water; insert only on a
+      // support (solid or water below) so the surface relaxes sideways/down.
+      for (let dz = -2; dz <= 2; dz++) for (let dy = -2; dy <= 0; dy++) for (let dx = -2; dx <= 2; dx++) {
+        if (!dx && !dy && !dz) continue;
+        const ix = r[0] + dx, iy = r[1] + dy, iz = r[2] + dz;
+        if (state(ix, iy, iz) !== 0) continue;
+        if (state(ix, iy - 1, iz) === 0) continue;
+        let touch = false;
+        for (const [ax, ay, az] of NEIGHBOR_6) {
+          const nx = ix + ax, ny = iy + ay, nz = iz + az;
+          if (nx === r[0] && ny === r[1] && nz === r[2]) continue;
+          if (set.has(key(nx, ny, nz))) { touch = true; break; }
+        }
+        if (!touch) continue;
+        let add = 0;
+        for (const [ax, ay, az] of NEIGHBOR_26) {
+          const nx = ix + ax, ny = iy + ay, nz = iz + az;
+          if (nx === r[0] && ny === r[1] && nz === r[2]) { add += 1; continue; }
+          const st = state(nx, ny, nz);
+          if (st === 2) add -= 1;
+          else if (st === 0) add += 1;
+        }
+        const total = rem.delta + add;
+        if (total > -WATER_COHESION_GAIN) continue;
+        if (!best || total < best.total - 1e-12 ||
+            (Math.abs(total - best.total) <= 1e-12 &&
+              (ix < best.i[0] || (ix === best.i[0] && (iy < best.i[1] || (iy === best.i[1] && iz < best.i[2])))))) {
+          best = {r, i: [ix, iy, iz], total};
+        }
+      }
+    }
+    if (!best) return false;
+    if (this.waterAt(best.i[0], best.i[1], best.i[2])) return false;
+    if (this._firstSolid({x: best.i[0], y: best.i[1], z: best.i[2], w: 1, h: 1, l: 1})) return false;
+    if (!this._connectedWithout(set, cells, best.r)) return false;
+    const id = this._commitTransfer(
+      {x: best.r[0], y: best.r[1], z: best.r[2], w: 1, h: 1, l: 1},
+      {x: best.i[0], y: best.i[1], z: best.i[2], w: 1, h: 1, l: 1});
+    if (id < 0) return false;
+    this.mergeNeighbors(id);
+    return true;
+  }
+
+  /** Boxel row of the sea surface (the first row above sea level). */
+  _seaLevelBoxels() {
+    const floor = this.world.floorMetres ?? 0;
+    return Math.max(0, Math.round((SEA_LEVEL_METRES - floor) / this.world.planck));
+  }
+
+  /**
+   * Cached classification of one sea grid cell (cx, cz) of `SEA_CELL_BOXELS`
+   * boxels: a coarse water box from the world floor row 0 up to the sea
+   * surface when the terrain reaches sea level inside the cell, else null.
+   * A 9 x 9 sample grid of the field curve decides; a cell whose samples are
+   * near sea level is kept (a sea box over land is masked by the terrain in
+   * front of it).
+   */
+  _seaCell(cx, cz) {
+    const key = cx + ',' + cz;
+    if (this.seaCellCache.has(key)) return this.seaCellCache.get(key);
+    const seaBoxels = this._seaLevelBoxels();
+    let box = null;
+    if (seaBoxels > 0) {
+      const C = SEA_CELL_BOXELS, P = this.world.planck, field = this.world.field;
+      const x0 = cx * C, z0 = cz * C;
+      let lowest = Infinity;
+      for (let j = 0; j < 9; j++) for (let i = 0; i < 9; i++) {
+        const wx = x0 + (i + 0.5) * C / 9, wz = z0 + (j + 0.5) * C / 9;
+        const h = field.curve.heightMetres((wx + 0.5) * P, (wz + 0.5) * P);
+        if (h < lowest) lowest = h;
+      }
+      if (lowest < SEA_LEVEL_METRES + 0.6) box = {x: x0, y: 0, z: z0, w: C, h: seaBoxels, l: C};
+    }
+    this.seaCellCache.set(key, box);
+    return box;
+  }
+
+  /**
+   * Rebuild the anchored sea boxes around `pose` (metres) after the camera
+   * has moved `SEA_REBUILD_METRES` since the last rebuild. The boxes cover
+   * the sea grid cells whose nearest point lies within
+   * `SEA_BUILD_METRES + SEA_REBUILD_METRES` of the camera and whose terrain
+   * reaches sea level. They are drawn with the dynamic water boxes and are
+   * not part of the simulated store. Returns true when the set was rebuilt.
+   */
+  rebuildSea(pose) {
+    if (!pose || !Number.isFinite(pose.x) || !Number.isFinite(pose.y) || !Number.isFinite(pose.z))
+      throw new TypeError('rebuildSea needs a finite camera position');
+    if (this.seaAnchor && Math.hypot(pose.x - this.seaAnchor.x, pose.z - this.seaAnchor.z) < SEA_REBUILD_METRES)
+      return false;
+    this.seaAnchor = {x: pose.x, z: pose.z};
+    const P = this.world.planck, C = SEA_CELL_BOXELS, S = C * P;
+    const R = SEA_BUILD_METRES + SEA_REBUILD_METRES;
+    const nx0 = Math.floor((pose.x - R) / S), nx1 = Math.floor((pose.x + R) / S);
+    const nz0 = Math.floor((pose.z - R) / S), nz1 = Math.floor((pose.z + R) / S);
+    const boxes = [];
+    for (let cz = nz0; cz <= nz1; cz++) for (let cx = nx0; cx <= nx1; cx++) {
+      const dx = Math.max(cx * S - pose.x, 0, pose.x - (cx + 1) * S);
+      const dz = Math.max(cz * S - pose.z, 0, pose.z - (cz + 1) * S);
+      if (dx * dx + dz * dz > R * R) continue;
+      const geo = this._seaCell(cx, cz);
+      if (geo) boxes.push(geo);
+    }
+    this.sea.clear();
+    for (const geo of boxes) {
+      const id = this.nextSeaId++;
+      this.sea.set(id, Object.freeze({id, x: geo.x, y: geo.y, z: geo.z, w: geo.w, h: geo.h, l: geo.l, sea: true}));
+    }
+    return true;
+  }
+
+  /** Number of anchored sea boxes currently built. */
+  get seaCount() {
+    return this.sea.size;
+  }
+
+  /** True when the integer Planck lies inside an anchored sea box. */
+  seaAt(wx, wy, wz) {
+    if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz)) return false;
+    for (const s of this.sea.values()) if (boxContains(s, wx, wy, wz)) return true;
+    return false;
+  }
+
+  /**
+   * Frozen nearest-first render list for the shader. Dynamic and anchored sea
+   * boxes are culled to `range` metres (distance from the camera to the
+   * closest point of the box), sorted by that distance, then dynamic before
+   * sea, then by id, and cut at `limit`. Every box carries a `sea` flag for
+   * the sea depth tint, and `underwater` tells the renderer that the camera
+   * is inside water (a box, or the sea volume below sea level above terrain).
    * @param {{x: number, y: number, z: number}} pose camera position in metres
    * @param {{range?: number, limit?: number}} [options]
-   * @returns {Readonly<{revision: number, count: number, boxes: ReadonlyArray<object>}>}
+   * @returns {Readonly<{revision: number, count: number, boxes: ReadonlyArray<object>, underwater: boolean}>}
    */
   renderSnapshot(pose, {range = VIEW_METRES, limit = WATER_RENDER_BOXES} = {}) {
     if (!pose || !Number.isFinite(pose.x) || !Number.isFinite(pose.y) || !Number.isFinite(pose.z))
@@ -1356,27 +2063,46 @@ export class BoxelWater {
       throw new RangeError('Water render snapshot range must be a finite number >= 0');
     if (!Number.isInteger(limit) || limit < 0)
       throw new RangeError('Water render snapshot limit must be an integer >= 0');
-    const P = this.world.planck;
+    const P = this.world.planck, F = this.world.floorMetres ?? 0;
     const range2 = range * range;
     const ranked = [];
-    for (const box of this.boxes.values()) {
+    const rank = (box, sea) => {
       const x0 = box.x * P, x1 = (box.x + box.w) * P;
-      const y0 = box.y * P, y1 = (box.y + box.h) * P;
+      const y0 = box.y * P + F, y1 = (box.y + box.h) * P + F;
       const z0 = box.z * P, z1 = (box.z + box.l) * P;
       const dx = pose.x < x0 ? x0 - pose.x : pose.x > x1 ? pose.x - x1 : 0;
       const dy = pose.y < y0 ? y0 - pose.y : pose.y > y1 ? pose.y - y1 : 0;
       const dz = pose.z < z0 ? z0 - pose.z : pose.z > z1 ? pose.z - z1 : 0;
       const distance2 = dx * dx + dy * dy + dz * dz;
-      if (distance2 <= range2) ranked.push({id: box.id, distance2, box});
-    }
-    ranked.sort((a, b) => a.distance2 - b.distance2 || a.id - b.id);
-    const boxes = ranked.slice(0, limit).map(({box}) => Object.freeze({
-      x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l
+      if (distance2 <= range2) ranked.push({id: box.id, sea: sea ? 1 : 0, distance2, box});
+    };
+    for (const box of this.boxes.values()) rank(box, false);
+    for (const box of this.sea.values()) rank(box, true);
+    ranked.sort((a, b) => a.distance2 - b.distance2 || a.sea - b.sea || a.id - b.id);
+    const boxes = ranked.slice(0, limit).map(({box, sea}) => Object.freeze({
+      x: box.x, y: box.y, z: box.z, w: box.w, h: box.h, l: box.l, sea: sea === 1
     }));
+    // Underwater camera: inside any water box, or in the sea volume (below
+    // sea level and above the terrain top of its column).
+    let underwater = false;
+    for (const {box} of ranked) {
+      if (pose.x >= box.x * P && pose.x < (box.x + box.w) * P &&
+          pose.y >= box.y * P + F && pose.y < (box.y + box.h) * P + F &&
+          pose.z >= box.z * P && pose.z < (box.z + box.l) * P) { underwater = true; break; }
+    }
+    if (!underwater) {
+      const seaBoxels = this._seaLevelBoxels();
+      if (seaBoxels > 0) {
+        const wx = Math.floor(pose.x / P), wz = Math.floor(pose.z / P);
+        const wy = Math.floor((pose.y - F) / P);
+        if (wy >= 0 && wy < seaBoxels && wy > this.world.columnTop(wx, wz)) underwater = true;
+      }
+    }
     return Object.freeze({
       revision: this.revision,
       count: boxes.length,
-      boxes: Object.freeze(boxes)
+      boxes: Object.freeze(boxes),
+      underwater
     });
   }
 }
