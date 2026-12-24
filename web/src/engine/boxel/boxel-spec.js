@@ -1,5 +1,19 @@
 /**
- * BoxelSpec — the one place for the numbers of the cubic-pixel world.
+ * BoxelSpec — stage 0 of the boxel data pipeline: the one place for the
+ * numbers of the cubic-pixel world. Constants and pure color helpers only.
+ *
+ * The shipped world is built as a one-way data pipeline; each stage imports
+ * only the stages before it:
+ *
+ *   stage 0  boxel-spec.js      these constants, material ids and colors
+ *   stage 1  terrain-curve.js   seed -> curve record (height, tone, GLSL)
+ *   stage 2  terrain-field.js   curve -> field record (height, surface, color)
+ *   stage 3  boxel-tile.js      field -> tile record (heights, surface, Mixels)
+ *   stage 4  boxel-streamer.js  tiles + focus -> streamer state record + events
+ *   consumers (OOP classes)     BoxelWorld, BoxelPlayer, BoxelRenderer,
+ *                               Controls, BoxelSandbox
+ *
+ * docs/BOXEL.md is the full architecture spec.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
  * world, one 1 cm cube. A solid boxel fills a Planck and has a `color`

@@ -10,7 +10,10 @@ import {
   SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH
 } from '../../src/engine/boxel/boxel-spec.js';
-import {TerrainField, heightAt} from '../../src/engine/boxel/terrain-field.js';
+import {
+  DEFAULT_FIELD, heightAt, fieldHeightBoxels, fieldSurfaceAt, fieldSurfaceMaterial,
+  fieldGradient, fieldColorAt, fieldSolidAt, fieldColumnTop, fieldColumnTopMetres, fieldGlsl
+} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
@@ -40,29 +43,29 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
     assert.equal(colorRgb(c).length, 3);
     for (const v of colorRgb(c)) assert.ok(v >= 0 && v <= 1);
   }
-  const f = new TerrainField();
+  const f = DEFAULT_FIELD;
   for (const [wx, wz] of [[0, 0], [-37, 112], [400, -250], [-900, -700]]) {
     const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;
-    const h = f.heightBoxels(wx, wz);
+    const h = fieldHeightBoxels(f, wx, wz);
     assert.equal(h, Math.floor(heightAt(cx, cz) / PLANCK_METRES + 0.5));
     assert.ok(h > ROCK_DEPTH + 4, 'column is several boxels tall');
-    const surface = f.surfaceMaterialAt(wx, wz);
-    assert.equal(f.colorAt(wx, h - 1, wz), materialColor(surface), 'top boxel has the surface material color');
+    const surface = fieldSurfaceAt(f, wx, wz);
+    assert.equal(fieldColorAt(f, wx, h - 1, wz), materialColor(surface), 'top boxel has the surface material color');
     const band = surface === ROCK ? ROCK_DEPTH : SOIL_DEPTH;
     const bandColor = surface === ROCK ? ROCK_COLOR : SOIL_COLOR;
     for (let d = 1; d <= band; d++)
-      assert.equal(f.colorAt(wx, h - 1 - d, wz), bandColor, 'band boxel under the top');
-    assert.equal(f.colorAt(wx, h - 2 - band, wz), STONE_COLOR, 'stone below the band');
-    assert.equal(f.colorAt(wx, 0, wz), STONE_COLOR);
-    assert.equal(f.colorAt(wx, h, wz), 0, 'air has color 0');
-    assert.equal(f.colorAt(wx, h + 40, wz), 0);
-    assert.equal(f.solidAt(wx, h - 1, wz), true);
-    assert.equal(f.solidAt(wx, h, wz), false);
-    assert.equal(f.columnTop(wx, wz), h - 1);
-    assert.ok(Math.abs(f.columnTopMetres(wx, wz) - heightAt(cx, cz)) <= PLANCK_METRES * 0.5);
+      assert.equal(fieldColorAt(f, wx, h - 1 - d, wz), bandColor, 'band boxel under the top');
+    assert.equal(fieldColorAt(f, wx, h - 2 - band, wz), STONE_COLOR, 'stone below the band');
+    assert.equal(fieldColorAt(f, wx, 0, wz), STONE_COLOR);
+    assert.equal(fieldColorAt(f, wx, h, wz), 0, 'air has color 0');
+    assert.equal(fieldColorAt(f, wx, h + 40, wz), 0);
+    assert.equal(fieldSolidAt(f, wx, h - 1, wz), true);
+    assert.equal(fieldSolidAt(f, wx, h, wz), false);
+    assert.equal(fieldColumnTop(f, wx, wz), h - 1);
+    assert.ok(Math.abs(fieldColumnTopMetres(f, wx, wz) - heightAt(cx, cz)) <= PLANCK_METRES * 0.5);
   }
   // The GLSL twin answers the same boxel colors from one color rule.
-  const glsl = f.glsl();
+  const glsl = fieldGlsl(f);
   assert.match(glsl, /int baseColor\(ivec3 c\)/);
   assert.match(glsl, /vec2 terrainGrad\(vec2 p, float h0\)/);
   assert.match(glsl, /int surfaceMaterial\(vec2 p, float h, float slope\)/);
@@ -81,15 +84,15 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
 });
 
 test('terrain surface materials vary with height, slope and grass tone across the seeded world', () => {
-  const f = new TerrainField();
+  const f = DEFAULT_FIELD;
   const found = new Map();
   for (let z = -70; z <= 70; z += 1.5) for (let x = -70; x <= 70; x += 1.5) {
     const h = f.curve.heightMetres(x, z);
-    const [gx, gz] = f.gradient(x, z, h);
+    const [gx, gz] = fieldGradient(f, x, z, h);
     const slope = Math.hypot(gx, gz);
     const tone = f.curve.tone(x, z);
     const rough = f.curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z);
-    const m = f.surfaceMaterial(x, z);
+    const m = fieldSurfaceMaterial(f, x, z);
     if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
     else if (h >= SNOW_HEIGHT) assert.equal(m, SNOW, 'high gentle ground is snow');
     else if (h <= SAND_HEIGHT) assert.equal(m, SAND, 'low ground is sand');
@@ -103,29 +106,31 @@ test('terrain surface materials vary with height, slope and grass tone across th
   // A sampled column of each kind has the matching boxel colors and layers.
   for (const [m, p] of found) {
     const wx = Math.round(p.x / PLANCK_METRES), wz = Math.round(p.z / PLANCK_METRES);
-    const surface = f.surfaceMaterialAt(wx, wz);
-    const top = f.columnTop(wx, wz);
-    assert.equal(f.colorAt(wx, top, wz), materialColor(surface), 'top boxel color for material ' + m);
+    const surface = fieldSurfaceAt(f, wx, wz);
+    const top = fieldColumnTop(f, wx, wz);
+    assert.equal(fieldColorAt(f, wx, top, wz), materialColor(surface), 'top boxel color for material ' + m);
     if (surface === ROCK) {
       for (let d = 1; d <= ROCK_DEPTH; d++)
-        assert.equal(f.colorAt(wx, top - d, wz), ROCK_COLOR, 'rock band under a rock top');
-      assert.equal(f.colorAt(wx, top - 1 - ROCK_DEPTH, wz), STONE_COLOR, 'stone under the rock band');
+        assert.equal(fieldColorAt(f, wx, top - d, wz), ROCK_COLOR, 'rock band under a rock top');
+      assert.equal(fieldColorAt(f, wx, top - 1 - ROCK_DEPTH, wz), STONE_COLOR, 'stone under the rock band');
     } else {
       for (let d = 1; d <= SOIL_DEPTH; d++)
-        assert.equal(f.colorAt(wx, top - d, wz), SOIL_COLOR, 'soil band under a soft top');
-      assert.equal(f.colorAt(wx, top - 1 - SOIL_DEPTH, wz), STONE_COLOR, 'stone under the soil band');
+        assert.equal(fieldColorAt(f, wx, top - d, wz), SOIL_COLOR, 'soil band under a soft top');
+      assert.equal(fieldColorAt(f, wx, top - 1 - SOIL_DEPTH, wz), STONE_COLOR, 'stone under the soil band');
     }
   }
   // The default curve has a tone noise in GLSL too.
   assert.equal(f.curve.hasTone, true);
-  assert.match(f.glsl(), /float curveTone\(vec2 p\)/);
-  assert.ok(!f.glsl().includes('float curveTone(vec2 p) { return 0.0; }'));
+  assert.equal(f.hasTone, true);
+  assert.match(fieldGlsl(f), /float curveTone\(vec2 p\)/);
+  assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
 });
 
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {
   const w = new BoxelWorld();
+  assert.equal(w.field, DEFAULT_FIELD, 'the world uses the shared frozen default field');
   const wx = 10, wz = 20;
-  const top = w.field.columnTop(wx, wz);
+  const top = fieldColumnTop(w.field, wx, wz);
   const topColor = w.colorAt(wx, top, wz);
   assert.notEqual(topColor, 0, 'top boxel is solid with a color');
   assert.equal(w.setVoxel(wx, top, wz, 0), true);
@@ -154,14 +159,14 @@ test('BoxelWorld setBlock edits a whole n x n x n cube of boxels', () => {
   assert.ok(BRUSH_MAX >= 16, 'the size slider reaches blocks of many boxels per edge');
   const w = new BoxelWorld();
   const wx = 30, wz = -12;
-  const top = w.field.columnTop(wx, wz);
+  const top = fieldColumnTop(w.field, wx, wz);
   // Dig a 3 x 3 x 3 cube from two boxels under the top up to the top boxel.
   const x0 = wx - 1, y0 = top - 2, z0 = wz - 1, n = 3;
   assert.equal(w.setBlock(x0, y0, z0, n, 0), n * n * n);
   for (let y = 0; y < n; y++) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
     assert.equal(w.colorAt(x0 + x, y0 + y, z0 + z), 0, 'every boxel of the dug cube is air');
   }
-  assert.equal(w.colorAt(x0 - 1, y0, z0), w.field.colorAt(x0 - 1, y0, z0), 'boxels outside the cube stay the same');
+  assert.equal(w.colorAt(x0 - 1, y0, z0), fieldColorAt(w.field, x0 - 1, y0, z0), 'boxels outside the cube stay the same');
   // Place a 2 x 2 x 2 sandstone-colored cube on top of the ground.
   const up = top + 1;
   assert.equal(w.setBlock(wx, up, wz, 2, PLACE_COLOR), 8);
@@ -220,16 +225,16 @@ test('BoxelWorld raycast hits the top cubic pixel and respects colored edits', (
   const origin = {x: (px + 0.5) * PLANCK_METRES, y: 20, z: (pz + 0.5) * PLANCK_METRES};
   const hit = w.raycast(origin, {x: 0, y: -1, z: 0}, 20);
   assert.ok(hit, 'ray hits the ground');
-  const top = w.field.columnTop(px, pz);
+  const top = fieldColumnTop(w.field, px, pz);
   assert.equal(hit.wy, top);
-  assert.equal(hit.color, w.field.colorAt(px, top, pz));
+  assert.equal(hit.color, fieldColorAt(w.field, px, top, pz));
   assert.deepEqual([hit.nx, hit.ny, hit.nz], [0, 1, 0]);
   assert.ok(Math.abs(hit.distance - (20 - (top + 1) * PLANCK_METRES)) < PLANCK_METRES * 2);
   // Dig that pixel: the same ray now hits one boxel lower.
   w.setVoxel(hit.wx, hit.wy, hit.wz, 0);
   const hit2 = w.raycast(origin, {x: 0, y: -1, z: 0}, 20);
   assert.equal(hit2.wy, top - 1);
-  assert.equal(hit2.color, w.field.colorAt(px, top - 1, pz));
+  assert.equal(hit2.color, fieldColorAt(w.field, px, top - 1, pz));
 });
 
 test('BoxelPlayer stands on the cubic-pixel column top and walks and jumps', () => {

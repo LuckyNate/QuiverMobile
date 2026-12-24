@@ -1,5 +1,10 @@
 /**
- * TerrainCurve — the curve that defines solidity.
+ * TerrainCurve — stage 1 of the boxel data pipeline: the curve that defines
+ * solidity.
+ *
+ * Data goes one way: spec -> curve -> field -> tile -> streamer -> consumers.
+ * This module imports only the spec. It is data-oriented: a curve is a data
+ * record, and every calculation is a pure function of that record.
  *
  * Whatever lies below the curve is solid. For a column (wx, wz) of fine cubic
  * pixels (Plancks) the curve height in metres fixes how many boxels are solid:
@@ -7,17 +12,25 @@
  *   heightBoxels(wx, wz) = floor(heightMetres(column centre) / P + 0.5)
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
  *
- * Any curve works: subclass TerrainCurve and give `heightMetres(x, z)` for the
- * CPU mirror and a matching `glsl()` that defines `float terrainHeight(vec2 p)`
- * for the GPU renderer. `slopeBound` is an upper bound of the horizontal
- * gradient |grad height| in metres per metre; the ray marcher uses it to pick
- * safe step sizes (`marchSlope` is the tighter slope estimate it steps with).
+ * A curve record has this interface:
  *
- * SeededCurve is the default curve: seeded value noise with smooth
- * interpolation, a few big octaves for landforms and hills, and a ridged
- * octave (1 - |noise|) for sharp mountain ridges. One text seed always gives
- * the same landscape on the CPU and on the GPU. `tone(x, z)` is a second
- * seeded noise for grass colour patches.
+ *   heightMetres(x, z)  curve height in metres at world metres (x, z)
+ *   tone(x, z)          grass-tone noise in [-1, 1] (optional)
+ *   glsl()              GLSL that defines `float terrainHeight(vec2 p)` and,
+ *                       when the curve has a tone, `float curveTone(vec2 p)`
+ *   slopeBound          upper bound of |grad height| in metres per metre
+ *   marchSlope          slope estimate the ray marcher steps with (optional;
+ *                       defaults to slopeBound)
+ *   hasTone             true when tone(x, z) exists
+ *
+ * SeededCurve data is the default curve: seeded value noise with smooth
+ * interpolation, four octaves for landforms and hills, and a ridged octave
+ * (1 - |noise|) for sharp mountain ridges. One text seed always gives the same
+ * landscape on the CPU and on the GPU. `curveLattice`, `curveNoise`,
+ * `curveHeightMetres`, `curveTone` and `curveGlsl` are the pure functions that
+ * read a seeded curve record; `createSeededCurve` returns the frozen record
+ * with those functions bound as its interface methods. A custom curve can be
+ * any plain record with `heightMetres`, `glsl` and `slopeBound`.
  */
 import {TERRAIN_SEED} from './boxel-spec.js';
 
@@ -58,133 +71,54 @@ const glFloat = value => {
   return /[.eE]/.test(s) ? s : s + '.0';
 };
 
-export class TerrainCurve {
-  /** True when the curve's GLSL also defines `float curveTone(vec2 p)`. */
-  hasTone = false;
-
-  /** Curve height in metres at world metres (x, z). */
-  heightMetres(x, z) {
-    throw new Error('TerrainCurve.heightMetres must be implemented by a subclass');
-  }
-
-  /** Upper bound of |grad height| in metres per metre. */
-  get slopeBound() { return NaN; }
-
-  /** Slope estimate the ray marcher steps with; defaults to the upper bound. */
-  get marchSlope() { return this.slopeBound; }
-
-  /** GLSL that defines `float terrainHeight(vec2 p)` with the same curve. */
-  glsl() {
-    throw new Error('TerrainCurve.glsl must be implemented by a subclass');
-  }
+/**
+ * Seeded lattice value in [-1, 1) at integer point (ix, iz). Pure function of
+ * the curve record's `hash`.
+ */
+export function curveLattice(curve, ix, iz) {
+  let h = curve.hash;
+  h = Math.imul(h ^ (ix | 0), 0x85ebca6b);
+  h = Math.imul(h ^ (iz | 0), 0xc2b2ae35);
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  return ((h ^ (h >>> 16)) >>> 0) / 2147483648 - 1;
 }
 
-export class SeededCurve extends TerrainCurve {
-  hasTone = true;
+/** Smooth seeded value noise at curve coordinates (x, z). Pure. */
+export function curveNoise(curve, x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+  const a = curveLattice(curve, ix, iz), b = curveLattice(curve, ix + 1, iz);
+  const c = curveLattice(curve, ix, iz + 1), d = curveLattice(curve, ix + 1, iz + 1);
+  const ab = a + (b - a) * u, cd = c + (d - c) * u;
+  return ab + (cd - ab) * v;
+}
 
-  /**
-   * @param {object} [options]
-   * @param {string} [options.seed] any text; the same seed gives the same world
-   * @param {{frequency: number, amplitude: number}[]} [options.octaves]
-   * @param {{frequency: number, amplitude: number, offsetX?: number, offsetZ?: number}[]} [options.ridges]
-   * @param {number} [options.base] mean height in metres
-   * @param {number} [options.toneFrequency] grass-tone noise frequency
-   * @param {number} [options.toneOffsetX]
-   * @param {number} [options.toneOffsetZ]
-   */
-  constructor({
-    seed = TERRAIN_SEED, octaves = CURVE_OCTAVES, ridges = CURVE_RIDGES,
-    base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
-    toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z
-  } = {}) {
-    super();
-    if (!Array.isArray(octaves) || !octaves.length)
-      throw new TypeError('SeededCurve needs at least one octave');
-    for (const o of octaves) {
-      if (!(o.frequency > 0) || !(o.amplitude >= 0))
-        throw new RangeError('SeededCurve octaves need frequency > 0 and amplitude >= 0');
-    }
-    if (!Array.isArray(ridges))
-      throw new TypeError('SeededCurve ridges must be an array');
-    for (const r of ridges) {
-      if (!(r.frequency > 0) || !(r.amplitude >= 0))
-        throw new RangeError('SeededCurve ridges need frequency > 0 and amplitude >= 0');
-    }
-    if (!(toneFrequency > 0))
-      throw new RangeError('SeededCurve toneFrequency must be > 0');
-    this.seed = String(seed);
-    this.hash = seedHash(this.seed);
-    this.octaves = octaves;
-    this.ridges = ridges.map(r => ({
-      frequency: r.frequency, amplitude: r.amplitude,
-      offsetX: Number.isFinite(r.offsetX) ? r.offsetX : 0,
-      offsetZ: Number.isFinite(r.offsetZ) ? r.offsetZ : 0
-    }));
-    this.base = base;
-    this.toneFrequency = toneFrequency;
-    this.toneOffsetX = toneOffsetX;
-    this.toneOffsetZ = toneOffsetZ;
-    // Value noise changes by at most 2 per cell and smoothstep has slope <= 1.5
-    // along each axis, so |d noise / dx| <= 3 per octave; a ridge 1 - |noise|
-    // has the same gradient bound. Sum with sqrt(2).
-    const reach = octaves.reduce((sum, o) => sum + o.amplitude * o.frequency, 0) +
-      this.ridges.reduce((sum, r) => sum + r.amplitude * r.frequency, 0);
-    this._slopeBound = 3 * Math.SQRT2 * reach * 1.02 + 0.002;
-  }
+/** Seeded curve height in metres at world metres (x, z). Pure. */
+export function curveHeightMetres(curve, x, z) {
+  let y = curve.base;
+  for (const o of curve.octaves) y += o.amplitude * curveNoise(curve, x * o.frequency, z * o.frequency);
+  for (const r of curve.ridges)
+    y += r.amplitude * (1 - Math.abs(curveNoise(curve, x * r.frequency + r.offsetX, z * r.frequency + r.offsetZ)));
+  return y;
+}
 
-  get slopeBound() { return this._slopeBound; }
+/** Seeded grass-tone noise in [-1, 1]: positive is drier, negative is lusher. Pure. */
+export function curveTone(curve, x, z) {
+  return curveNoise(curve, x * curve.toneFrequency + curve.toneOffsetX, z * curve.toneFrequency + curve.toneOffsetZ);
+}
 
-  /**
-   * Slope estimate for ray step sizing: the proven bound is worst case, and
-   * seeded value noise stays below about 0.4 of it (1.04 measured against
-   * 2.68 over a 400 m square), so half the bound leaves a wide margin.
-   */
-  get marchSlope() { return this._slopeBound * 0.5; }
-
-  /** Seeded integer lattice value in [-1, 1) at integer point (ix, iz). */
-  lattice(ix, iz) {
-    let h = this.hash;
-    h = Math.imul(h ^ (ix | 0), 0x85ebca6b);
-    h = Math.imul(h ^ (iz | 0), 0xc2b2ae35);
-    h = Math.imul(h ^ (h >>> 16), 0x7feb352);
-    h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
-    return ((h ^ (h >>> 16)) >>> 0) / 2147483648 - 1;
-  }
-
-  /** Smooth value noise at curve coordinates (x, z). */
-  noise(x, z) {
-    const ix = Math.floor(x), iz = Math.floor(z);
-    const fx = x - ix, fz = z - iz;
-    const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
-    const a = this.lattice(ix, iz), b = this.lattice(ix + 1, iz);
-    const c = this.lattice(ix, iz + 1), d = this.lattice(ix + 1, iz + 1);
-    const ab = a + (b - a) * u, cd = c + (d - c) * u;
-    return ab + (cd - ab) * v;
-  }
-
-  heightMetres(x, z) {
-    let y = this.base;
-    for (const o of this.octaves) y += o.amplitude * this.noise(x * o.frequency, z * o.frequency);
-    for (const r of this.ridges)
-      y += r.amplitude * (1 - Math.abs(this.noise(x * r.frequency + r.offsetX, z * r.frequency + r.offsetZ)));
-    return y;
-  }
-
-  /** Grass-tone noise in [-1, 1]: positive is drier, negative is lusher. */
-  tone(x, z) {
-    return this.noise(x * this.toneFrequency + this.toneOffsetX, z * this.toneFrequency + this.toneOffsetZ);
-  }
-
-  /** GLSL twin of lattice, noise, heightMetres and tone (uint hash, same seed). */
-  glsl() {
-    const terms = this.octaves
-      .map(o => `  h += ${glFloat(o.amplitude)} * curveNoise(p * ${glFloat(o.frequency)});`)
-      .concat(this.ridges.map(r =>
-        `  h += ${glFloat(r.amplitude)} * (1.0 - abs(curveNoise(p * ${glFloat(r.frequency)} + vec2(${glFloat(r.offsetX)}, ${glFloat(r.offsetZ)}))));`))
-      .join('\n');
-    return `
+/** GLSL twin of a seeded curve record: `terrainHeight` and `curveTone`. Pure. */
+export function curveGlsl(curve) {
+  const terms = curve.octaves
+    .map(o => `  h += ${glFloat(o.amplitude)} * curveNoise(p * ${glFloat(o.frequency)});`)
+    .concat(curve.ridges.map(r =>
+      `  h += ${glFloat(r.amplitude)} * (1.0 - abs(curveNoise(p * ${glFloat(r.frequency)} + vec2(${glFloat(r.offsetX)}, ${glFloat(r.offsetZ)}))));`))
+    .join('\n');
+  return `
 float curveLattice(ivec2 p) {
-  uint h = ${this.hash}u;
+  uint h = ${curve.hash}u;
   h = (h ^ uint(p.x)) * 0x85ebca6bu;
   h = (h ^ uint(p.y)) * 0xc2b2ae35u;
   h = (h ^ (h >> 16u)) * 0x7feb352u;
@@ -207,16 +141,117 @@ float curveNoise(vec2 p) {
 }
 
 float terrainHeight(vec2 p) {
-  float h = ${glFloat(this.base)};
+  float h = ${glFloat(curve.base)};
 ${terms}
   return h;
 }
 
 float curveTone(vec2 p) {
-  return curveNoise(p * ${glFloat(this.toneFrequency)} + vec2(${glFloat(this.toneOffsetX)}, ${glFloat(this.toneOffsetZ)}));
+  return curveNoise(p * ${glFloat(curve.toneFrequency)} + vec2(${glFloat(curve.toneOffsetX)}, ${glFloat(curve.toneOffsetZ)}));
 }`;
+}
+
+/** True when a curve record defines a grass-tone function. */
+export function curveHasTone(curve) {
+  return typeof curve?.tone === 'function';
+}
+
+/** Slope estimate the ray marcher steps with: `marchSlope`, or `slopeBound`. */
+export function curveMarchSlope(curve) {
+  return Number.isFinite(curve?.marchSlope) ? curve.marchSlope : curve?.slopeBound;
+}
+
+/**
+ * Validate a curve record and return it unchanged. Any record with
+ * `heightMetres(x, z)`, `glsl()` and a finite `slopeBound` is a valid curve.
+ */
+export function normalizeCurve(curve) {
+  if (!curve || typeof curve.heightMetres !== 'function' || typeof curve.glsl !== 'function' ||
+      !Number.isFinite(curve.slopeBound) || curve.slopeBound < 0)
+    throw new TypeError('TerrainCurve needs heightMetres(), glsl() and a finite slopeBound');
+  return curve;
+}
+
+/**
+ * Build a frozen seeded-curve record.
+ * @param {object} [options]
+ * @param {string} [options.seed] any text; the same seed gives the same world
+ * @param {{frequency: number, amplitude: number}[]} [options.octaves]
+ * @param {{frequency: number, amplitude: number, offsetX?: number, offsetZ?: number}[]} [options.ridges]
+ * @param {number} [options.base] mean height in metres
+ * @param {number} [options.toneFrequency] grass-tone noise frequency
+ * @param {number} [options.toneOffsetX]
+ * @param {number} [options.toneOffsetZ]
+ * @returns {Readonly<object>} curve record with heightMetres, tone, lattice,
+ *   noise and glsl bound to the pure functions above
+ */
+export function createSeededCurve({
+  seed = TERRAIN_SEED, octaves = CURVE_OCTAVES, ridges = CURVE_RIDGES,
+  base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
+  toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z
+} = {}) {
+  if (!Array.isArray(octaves) || !octaves.length)
+    throw new TypeError('SeededCurve needs at least one octave');
+  for (const o of octaves) {
+    if (!(o.frequency > 0) || !(o.amplitude >= 0))
+      throw new RangeError('SeededCurve octaves need frequency > 0 and amplitude >= 0');
   }
+  if (!Array.isArray(ridges))
+    throw new TypeError('SeededCurve ridges must be an array');
+  for (const r of ridges) {
+    if (!(r.frequency > 0) || !(r.amplitude >= 0))
+      throw new RangeError('SeededCurve ridges need frequency > 0 and amplitude >= 0');
+  }
+  if (!(toneFrequency > 0))
+    throw new RangeError('SeededCurve toneFrequency must be > 0');
+
+  const seedText = String(seed);
+  const octaveData = Object.freeze(octaves.map(o => Object.freeze({
+    frequency: o.frequency, amplitude: o.amplitude
+  })));
+  const ridgeData = Object.freeze(ridges.map(r => Object.freeze({
+    frequency: r.frequency, amplitude: r.amplitude,
+    offsetX: Number.isFinite(r.offsetX) ? r.offsetX : 0,
+    offsetZ: Number.isFinite(r.offsetZ) ? r.offsetZ : 0
+  })));
+  // Value noise changes by at most 2 per cell and smoothstep has slope <= 1.5
+  // along each axis, so |d noise / dx| <= 3 per octave; a ridge 1 - |noise|
+  // has the same gradient bound. Sum with sqrt(2).
+  const reach = octaveData.reduce((sum, o) => sum + o.amplitude * o.frequency, 0) +
+    ridgeData.reduce((sum, r) => sum + r.amplitude * r.frequency, 0);
+  const slopeBound = 3 * Math.SQRT2 * reach * 1.02 + 0.002;
+
+  // Pure data: numbers and frozen term lists only. Every curve function below
+  // reads this record and nothing else.
+  const data = Object.freeze({
+    kind: 'seeded-curve',
+    seed: seedText,
+    hash: seedHash(seedText),
+    octaves: octaveData,
+    ridges: ridgeData,
+    base,
+    toneFrequency,
+    toneOffsetX,
+    toneOffsetZ,
+    slopeBound,
+    /**
+     * Slope estimate for ray step sizing: the proven bound is worst case, and
+     * seeded value noise stays below about 0.4 of it (1.04 measured against
+     * 2.68 over a 400 m square), so half the bound leaves a wide margin.
+     */
+    marchSlope: slopeBound * 0.5,
+    hasTone: true
+  });
+
+  return Object.freeze({
+    ...data,
+    heightMetres: (x, z) => curveHeightMetres(data, x, z),
+    tone: (x, z) => curveTone(data, x, z),
+    lattice: (ix, iz) => curveLattice(data, ix, iz),
+    noise: (x, z) => curveNoise(data, x, z),
+    glsl: () => curveGlsl(data)
+  });
 }
 
 /** Curve used when no other curve is given. */
-export const DEFAULT_CURVE = new SeededCurve();
+export const DEFAULT_CURVE = createSeededCurve();

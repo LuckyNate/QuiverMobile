@@ -1,23 +1,29 @@
 /**
- * Boxel sandbox — the shipped experiment: a cubic-pixel world.
+ * BoxelSandbox — the shipped app shell for the cubic-pixel world (OOP).
  *
- * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world
- * is a boxel height field (web/src/engine/boxel/terrain-field.js) populated on
- * demand on the GPU from a seeded random curve: whatever lies below the curve
- * is solid. Each solid boxel fills one Planck and has a `color` property
- * (sRGB hex). BoxelStreamer streams colored boxel tiles around the player and
- * BoxelRenderer draws the curve with ray-marched levels of detail: level 0
- * cells are 1x1x1 Plancks, higher levels are boxel-averaged cells.
+ * The world generator and streamer are a one-way data pipeline (stage 1
+ * curve -> stage 2 field -> stage 3 tile -> stage 4 streamer). This class is
+ * the top consumer: it owns the player, renderer, controls and the current
+ * streamer state record, and it wires them together once per frame:
  *
- * The terrain is a landscape of rolling hills, ridges and peaks. The top
- * boxel of a column is grass (three tones), rock on steep slopes, snow on
- * high gentle ground or sand in low valleys; soil and stone lie below. Walk,
- * look, jump and fly work as in the simple sandbox.
+ *   1. `BoxelPlayer.advance` moves the player on the CPU mirror (`BoxelWorld`).
+ *   2. `stepStreamer` takes the streamer record and the player position and
+ *      returns the next record plus events; the record goes to the world.
+ *   3. `BoxelRenderer.render` draws the view from the field record directly.
+ *   4. The HUD shows position, streamed tiles, boxels, cache size and fps.
+ *
+ * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
+ * a boxel height field (stage 2) populated on demand on the GPU from a seeded
+ * curve: whatever lies below the curve is solid. Each solid boxel fills one
+ * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
+ * rolling hills, ridges and peaks: grass in three tones, rock on steep
+ * slopes, snow on high gentle ground, sand in low valleys, soil and stone
+ * below. The app shows terrain only; it has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
 import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
-import {BoxelStreamer} from '../engine/boxel/boxel-streamer.js';
+import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
 
@@ -51,100 +57,145 @@ const MARKUP = `<style>
  <button id="fly">Fly</button><button id="down" hidden>↓</button><button id="up">Jump</button>
  </div></footer>`;
 
-export function startBoxelSandbox(app) {
-  if (!app || typeof app.querySelector !== 'function')
-    throw new TypeError('Boxel sandbox needs an app container');
-  app.innerHTML = MARKUP;
-  const q = selector => {
-    const el = app.querySelector(selector);
-    if (!el) throw new Error(`Boxel HUD markup is missing ${selector}`);
-    return el;
-  };
-  const canvas = q('canvas');
-  const stick = q('#stick');
-  const posEl = q('#pos');
-  const specEl = q('#spec');
-  const streamEl = q('#stream');
-  const statsEl = q('#stats');
-  const hintEl = q('#hint');
-  const homeBtn = q('#home');
-  const flyBtn = q('#fly');
-  const downBtn = q('#down');
-  const upBtn = q('#up');
+const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
 
-  let until = 0;
-  const message = (text, ms = 2400) => {
-    hintEl.textContent = text;
-    hintEl.hidden = false;
-    until = performance.now() + ms;
-  };
-
-  const world = new BoxelWorld();
-  const streamer = new BoxelStreamer({field: world.field});
-  world.streamer = streamer;
-  let renderer;
-  try {
-    renderer = new BoxelRenderer({canvas, world});
-  } catch (err) {
-    message('Cannot start the boxel renderer: ' + err.message + '\nWebGL2 is required.', 1e9);
-    hintEl.style.whiteSpace = 'pre-wrap';
-    throw err;
-  }
-  const player = new BoxelPlayer({world});
-
-  function updateFly() {
-    flyBtn.classList.toggle('active', player.flying);
-    flyBtn.textContent = player.flying ? 'Walk' : 'Fly';
-    downBtn.hidden = !player.flying;
-    upBtn.textContent = player.flying ? '↑' : 'Jump';
+export class BoxelSandbox {
+  /** @param {HTMLElement} app container element that receives the markup */
+  constructor(app) {
+    if (!app || typeof app.querySelector !== 'function')
+      throw new TypeError('Boxel sandbox needs an app container');
+    this.app = app;
+    this.until = 0;
+    this.last = 0;
+    this.tick = 0;
+    this.frames = 0;
+    this.fps = 0;
+    this.frame = this.frame.bind(this);
   }
 
-  function goHome() {
-    player.home();
-    updateFly();
-    message('Drag to look · Walk with W A S D or the stick · Fly to explore the hills', 5200);
-  }
-
-  const controls = new Controls({
-    canvas,
-    stick,
-    buttons: {up: upBtn, down: downBtn, fly: flyBtn, home: homeBtn},
-    target: window,
-    onLook: (dx, dy) => player.look(dx, dy),
-    onJump: () => player.jump(),
-    onFly: () => {
-      player.flight(!player.flying);
-      updateFly();
-    },
-    onHome: goHome
-  });
-
-  goHome();
-  renderer.resize();
-  window.onresize = () => renderer.resize();
-  specEl.textContent = `${CM} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
-
-  let last = performance.now(), tick = 0, frames = 0, fps = 0;
-  const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
-  function frame(now) {
-    const dt = Math.min(.05, Math.max(0, (now - last) / 1000));
-    last = now;
-    player.advance(dt, controls.input());
-    streamer.update(player.x, player.z);
-    renderer.render({x: player.x, y: player.y, z: player.z, yaw: player.yaw, pitch: player.pitch});
-    frames++;
-    if (now > until) hintEl.hidden = true;
-    if (now - tick > 400) {
-      fps = frames > 1 ? Math.round(1000 * frames / (now - tick)) : 0;
-      frames = 0;
-      tick = now;
-      posEl.textContent = 'XYZ ' + [player.x, player.feet, player.z].map(v => v.toFixed(2)).join(' ');
-      streamEl.textContent = streamer.loaded + '/' + (streamer.window * streamer.window) + ' tiles · ' +
-        compact(streamer.boxelCount) + ' boxels · ' + streamer.cached + ' cached';
-      statsEl.textContent = fps + ' fps';
+  /** Mount the HUD, build the world and start the animation loop. */
+  start() {
+    this.mount();
+    this.world = new BoxelWorld();
+    this.streamer = createStreamer(this.world.field);
+    this.world.setStreamer(this.streamer);
+    try {
+      this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
+    } catch (err) {
+      this.message('Cannot start the boxel renderer: ' + err.message + '\nWebGL2 is required.', 1e9);
+      this.hintEl.style.whiteSpace = 'pre-wrap';
+      throw err;
     }
-    requestAnimationFrame(frame);
+    this.player = new BoxelPlayer({world: this.world});
+    this.controls = new Controls({
+      canvas: this.canvas,
+      stick: this.stick,
+      buttons: {up: this.upBtn, down: this.downBtn, fly: this.flyBtn, home: this.homeBtn},
+      target: window,
+      onLook: (dx, dy) => this.player.look(dx, dy),
+      onJump: () => this.player.jump(),
+      onFly: () => {
+        this.player.flight(!this.player.flying);
+        this.updateFly();
+      },
+      onHome: () => this.goHome()
+    });
+    this.goHome();
+    this.renderer.resize();
+    window.onresize = () => this.renderer.resize();
+    this.specEl.textContent = `${CM} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
+    this.last = performance.now();
+    this.tick = this.last;
+    requestAnimationFrame(this.frame);
+    return this;
   }
-  requestAnimationFrame(frame);
-  return {world, player, renderer, controls, streamer};
+
+  /** Write the HUD markup and look up its elements. */
+  mount() {
+    this.app.innerHTML = MARKUP;
+    const q = selector => {
+      const el = this.app.querySelector(selector);
+      if (!el) throw new Error(`Boxel HUD markup is missing ${selector}`);
+      return el;
+    };
+    this.canvas = q('canvas');
+    this.stick = q('#stick');
+    this.posEl = q('#pos');
+    this.specEl = q('#spec');
+    this.streamEl = q('#stream');
+    this.statsEl = q('#stats');
+    this.hintEl = q('#hint');
+    this.homeBtn = q('#home');
+    this.flyBtn = q('#fly');
+    this.downBtn = q('#down');
+    this.upBtn = q('#up');
+  }
+
+  /** Show a short hint line for `ms` milliseconds. */
+  message(text, ms = 2400) {
+    this.hintEl.textContent = text;
+    this.hintEl.hidden = false;
+    this.until = performance.now() + ms;
+  }
+
+  /** Sync the Fly / Walk / Jump / Down button labels with the player mode. */
+  updateFly() {
+    const flying = this.player.flying;
+    this.flyBtn.classList.toggle('active', flying);
+    this.flyBtn.textContent = flying ? 'Walk' : 'Fly';
+    this.downBtn.hidden = !flying;
+    this.upBtn.textContent = flying ? '↑' : 'Jump';
+  }
+
+  /** Return the player to the home rise and show the controls hint. */
+  goHome() {
+    this.player.home();
+    this.updateFly();
+    this.message('Drag to look · Walk with W A S D or the stick · Fly to explore the hills', 5200);
+  }
+
+  /**
+   * Advance the simulation by `dt` seconds: move the player, then step the
+   * streamer around the new position. Returns the streamer events.
+   */
+  advance(dt) {
+    this.player.advance(dt, this.controls.input());
+    const {streamer, events} = stepStreamer(this.streamer, this.player.x, this.player.z);
+    this.streamer = streamer;
+    if (events.changed) this.world.setStreamer(streamer);
+    return events;
+  }
+
+  /** One animation frame: advance, draw, refresh the HUD. */
+  frame(now) {
+    const dt = Math.min(.05, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
+    this.advance(dt);
+    this.renderer.render({
+      x: this.player.x, y: this.player.y, z: this.player.z,
+      yaw: this.player.yaw, pitch: this.player.pitch
+    });
+    this.updateHud(now);
+    requestAnimationFrame(this.frame);
+  }
+
+  /** Update the hint timer and the 2.5 Hz stats plate. */
+  updateHud(now) {
+    this.frames++;
+    if (now > this.until) this.hintEl.hidden = true;
+    if (now - this.tick <= 400) return;
+    this.fps = this.frames > 1 ? Math.round(1000 * this.frames / (now - this.tick)) : 0;
+    this.frames = 0;
+    this.tick = now;
+    const player = this.player, streamer = this.streamer;
+    this.posEl.textContent = 'XYZ ' + [player.x, player.feet, player.z].map(v => v.toFixed(2)).join(' ');
+    this.streamEl.textContent = streamer.tiles.size + '/' + (streamer.window * streamer.window) + ' tiles · ' +
+      compact(streamer.boxelCount) + ' boxels · ' + streamer.cache.size + ' cached';
+    this.statsEl.textContent = this.fps + ' fps';
+  }
+}
+
+/** Create the sandbox on `app`, start it and return the running instance. */
+export function startBoxelSandbox(app) {
+  return new BoxelSandbox(app).start();
 }

@@ -1,27 +1,48 @@
 /**
- * BoxelWorld — the CPU mirror of the cubic-pixel world: base TerrainField plus
- * spare BoxelEdits. A Planck is the atomic volumetric spatial unit; it answers
- * the color of the solid boxel that fills a Planck (0 is air), solidity,
- * column tops, boxel edits and a fine boxel DDA raycast for digging and
- * placing one 1 cm cube or an n x n x n cube of boxels.
+ * BoxelWorld — OOP consumer of the boxel data pipeline: the CPU mirror of the
+ * cubic-pixel world, with spare BoxelEdits.
+ *
+ * The generator and streamer are a one-way data pipeline; this class is a
+ * consumer. It owns the data records it was given (`field`, the `streamer`
+ * state record set by `setStreamer`, and `edits`) and reads them through the
+ * pure generator functions. It never builds tiles or steps the streamer.
+ *
+ * A Planck is the atomic volumetric spatial unit; it answers the color of the
+ * solid boxel that fills a Planck (0 is air), solidity, column tops, boxel
+ * edits and a fine boxel DDA raycast for digging and placing one 1 cm cube or
+ * an n x n x n cube of boxels.
+ *
+ * Lookup order: a stored edit wins, then a loaded streamed tile, then the
+ * field rule.
  */
-
 import {
   PLANCK_METRES, MAX_COLOR, AIR, SOIL, GRASS, STONE,
   GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR
 } from './boxel-spec.js';
-import {TerrainField} from './terrain-field.js';
+import {
+  DEFAULT_FIELD, createTerrainField, fieldColorAt, fieldColumnTop
+} from './terrain-field.js';
+import {streamerColorAt, streamerColumnTop} from './boxel-streamer.js';
 import {BoxelEdits} from './boxel-edits.js';
 
 /** Canonical positive remainder in [0, n). */
 const mod = (a, n) => ((a % n) + n) % n;
 
 export class BoxelWorld {
+  /**
+   * @param {object} [options]
+   * @param {object} [options.field] terrain field record; default is the
+   *   seeded field at `planck`
+   * @param {BoxelEdits} [options.edits] colored boxel edits
+   * @param {number} [options.planck=PLANCK_METRES] fine Planck edge in metres
+   * @param {object|null} [options.streamer] streamer state record from
+   *   `stepStreamer`; null means the field answers every column
+   */
   constructor({field, edits, planck = PLANCK_METRES, streamer = null} = {}) {
     this.planck = planck;
-    this.field = field ?? new TerrainField(planck);
+    this.field = field ?? (planck === PLANCK_METRES ? DEFAULT_FIELD : createTerrainField(planck));
     this.edits = edits ?? new BoxelEdits();
-    /** Optional BoxelStreamer; loaded tiles answer before the field does. */
+    /** Streamer state record (read only) or null; loaded tiles answer before the field does. */
     this.streamer = streamer;
     /** Highest world Y a place edit may reach, in boxels (30 m). */
     this.maxBoxelY = Math.round(30 / planck);
@@ -32,13 +53,24 @@ export class BoxelWorld {
     return this.edits.count;
   }
 
+  /**
+   * Attach or replace the streamed tile window. Pass the streamer record that
+   * `stepStreamer` returned.
+   */
+  setStreamer(streamer) {
+    this.streamer = streamer;
+    return this;
+  }
+
   /** Color at a world boxel: edit override, else a streamed tile, else the field; 0 is air. */
   colorAt(wx, wy, wz) {
     const e = this.edits.colorAt?.(wx, wy, wz);
     if (e !== undefined) return e;
-    const s = this.streamer?.colorAt?.(wx, wy, wz);
-    if (s !== undefined) return s;
-    return this.field.colorAt(wx, wy, wz);
+    if (this.streamer) {
+      const s = streamerColorAt(this.streamer, wx, wy, wz);
+      if (s !== undefined) return s;
+    }
+    return fieldColorAt(this.field, wx, wy, wz);
   }
 
   /** True when the boxel holds solid matter. */
@@ -48,7 +80,8 @@ export class BoxelWorld {
 
   /** Highest solid boxel index of a column, or -1 when empty. */
   columnTop(wx, wz) {
-    let top = this.streamer?.columnTop?.(wx, wz) ?? this.field.columnTop(wx, wz);
+    const streamed = this.streamer ? streamerColumnTop(this.streamer, wx, wz) : undefined;
+    let top = streamed ?? fieldColumnTop(this.field, wx, wz);
     const col = this.edits.column?.(wx, wz);
     if (col) {
       for (const [wy, color] of col) if (color !== 0 && wy > top) top = wy;
@@ -73,7 +106,7 @@ export class BoxelWorld {
     if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
       throw new RangeError(`Boxel color must be an integer 0..${MAX_COLOR}`);
     if (wy < 0 || wy > this.maxBoxelY) return false;
-    const base = this.field.colorAt(wx, wy, wz);
+    const base = fieldColorAt(this.field, wx, wy, wz);
     return this.edits.set(wx, wy, wz, color, base);
   }
 

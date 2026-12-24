@@ -1,11 +1,19 @@
 /**
- * BoxelRenderer — draws the cubic-pixel terrain with one ray per screen pixel.
+ * BoxelRenderer — OOP consumer of the boxel data pipeline: draws the
+ * cubic-pixel terrain with one ray per screen pixel.
+ *
+ * The generator is a one-way data pipeline (stage 1 curve -> stage 2 field ->
+ * stage 3 tile -> stage 4 streamer). This class owns the WebGL program and
+ * reads the frozen field record (stage 2); it never changes the field or asks
+ * the streamer for tiles. The shader is built from the field's GLSL twin
+ * (`fieldGlsl`), so the GPU and the CPU mirror evaluate the same curve and
+ * material numbers.
  *
  * The world is a boxel height field populated on demand on the GPU: for any
- * boxel the shader evaluates the field curve (any TerrainCurve supplies the
- * GLSL `terrainHeight` and its slope bound) and never reads a 3D array. Rays
- * march the smooth curve with clearance-sized steps, then snap the hit to the
- * exact boxel of its level of detail:
+ * boxel the shader evaluates the field curve (any curve record supplies the
+ * GLSL `terrainHeight`, its slope bound and optional tone) and never reads a
+ * 3D array. Rays march the smooth curve with clearance-sized steps, then snap
+ * the hit to the exact boxel of its level of detail:
  *
  *   level k cell edge = PLANCK_METRES * 2^k
  *   level k is used while one cell covers at least SCREEN_PIXEL_SIZE pixels
@@ -35,6 +43,7 @@ import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
   CLEAR_METRES, BLUR_METRES, HAZE_METRES
 } from '../engine/boxel/boxel-spec.js';
+import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 
 const MAX_PIXELS = 700000;
 const MIN_QUALITY = 0.5;
@@ -46,7 +55,7 @@ void main(){
 }`;
 
 const fragmentSource = field => {
-  const slope = field.curve?.marchSlope ?? field.slopeBound;
+  const slope = field.marchSlope;
   return `#version 300 es
 precision highp float;
 precision highp int;
@@ -70,7 +79,7 @@ const float HAZE_END = ${HAZE_METRES.toFixed(1)};
 const float SLOPE = ${Number(slope).toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 const vec3 SUN = normalize(vec3(-0.45, 0.82, -0.36));
-${field.glsl()}
+${fieldGlsl(field)}
 
 struct Hit {
   bool got;
@@ -295,13 +304,13 @@ export class BoxelRenderer {
   /**
    * @param {object} options
    * @param {HTMLCanvasElement} options.canvas canvas to draw on
-   * @param {import('../engine/boxel/boxel-world.js').BoxelWorld|import('../engine/boxel/terrain-field.js').TerrainField} options.world
-   *   world with a terrain field, or the terrain field itself
+   * @param {import('../engine/boxel/boxel-world.js').BoxelWorld|object} options.world
+   *   world with a terrain field record, or the field record itself
    */
   constructor({canvas, world}) {
     if (!canvas) throw new TypeError('BoxelRenderer needs a canvas');
-    const field = world && typeof world.glsl === 'function' ? world : world?.field;
-    if (!field || typeof field.glsl !== 'function')
+    const field = isTerrainField(world) ? world : world?.field;
+    if (!isTerrainField(field))
       throw new TypeError('BoxelRenderer needs a BoxelWorld or a TerrainField');
     const gl = canvas.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, stencil: false,

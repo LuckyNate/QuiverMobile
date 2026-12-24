@@ -1,11 +1,39 @@
 /**
- * TerrainField — the cubic-pixel height field that fills Plancks with colored
- * solid boxels.
+ * TerrainField — stage 2 of the boxel data pipeline: the cubic-pixel height
+ * field that fills Plancks with colored solid boxels.
+ *
+ * Data goes one way: spec -> curve -> field -> tile -> streamer -> consumers.
+ * This module imports only the spec and the curve stage. A field is a frozen
+ * data record:
+ *
+ *   {
+ *     kind: 'terrain-field',
+ *     planck,              edge of one Planck in metres
+ *     curve,               the curve record that defines solidity
+ *     slopeBound,          upper bound of |grad height| in metres per metre
+ *     marchSlope,          slope the ray marcher steps with
+ *     hasTone              true when the curve has a grass-tone noise
+ *   }
+ *
+ * The field holds no boxels and no caches. Every query is a pure function of
+ * the record:
+ *
+ *   fieldHeightMetres(field, wx, wz)    curve height at a Planck column centre
+ *   fieldHeightBoxels(field, wx, wz)    solid boxels stacked in that column
+ *   fieldColumnTop(field, wx, wz)       highest solid boxel index, or -1
+ *   fieldColumnTopMetres(field, wx, wz) top surface height in metres
+ *   fieldGradient(field, x, z, h0)      (d height / dx, d height / dz)
+ *   fieldSurfaceMaterial(field, x, z)   top material id from the surface rule
+ *   fieldSurfaceAt(field, wx, wz)       surface material of a Planck column
+ *   fieldMaterialAt(field, wx, wy, wz)  material id of a boxel
+ *   fieldColorAt(field, wx, wy, wz)     boxel color 0xRRGGBB; 0 is air
+ *   fieldSolidAt(field, wx, wy, wz)     true when the boxel is solid
+ *   fieldGlsl(field)                    GLSL twin of the whole field
  *
  * A Planck is the atomic volumetric spatial unit: one 1 x 1 x 1 fine cell.
- * The base world is a curve: any TerrainCurve gives a height in metres for
- * each Planck column (wx, wz), and whatever lies below the curve is solid.
- * Solid boxels stack from y = 0 and each has a `color` property (sRGB hex
+ * The base world is a curve: any curve gives a height in metres for each
+ * Planck column (wx, wz), and whatever lies below the curve is solid. Solid
+ * boxels stack from y = 0 and each has a `color` property (sRGB hex
  * `0xRRGGBB`):
  *
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
@@ -24,9 +52,9 @@
  * top: depth 1..ROCK_DEPTH is rock, then stone. Air has color 0.
  *
  * That rule populates every Planck in O(1) from one curve sample, so no 3D
- * array is ever filled: the GPU evaluates the curve's GLSL twin inside the
- * ray shader (`baseColor` answers the boxel color), and the CPU mirror answers
- * collision, raycasts, streamed tiles and edits with the same numbers.
+ * array is ever filled: the GPU evaluates the field's GLSL twin inside the
+ * ray shader (`baseColor` answers the boxel color), and the CPU mirror,
+ * streamed tiles and edits read the same numbers through the functions above.
  */
 
 import {
@@ -37,7 +65,9 @@ import {
   ROCK_EDGE_SHIFT_Z, SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   materialColor
 } from './boxel-spec.js';
-import {DEFAULT_CURVE} from './terrain-curve.js';
+import {
+  DEFAULT_CURVE, curveHasTone, curveMarchSlope, normalizeCurve
+} from './terrain-curve.js';
 
 /** Terrain height in metres at world metres (x, z) for the default curve. */
 export function heightAt(x, z) {
@@ -49,10 +79,10 @@ export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
 
 /**
  * Surface material of a column at world metres (x, z) from its height,
- * slope and the curve's grass-tone noise.
+ * slope and the curve's grass-tone noise. Pure.
  */
 export function surfaceMaterialFor(curve, h, slope, x, z) {
-  const hasTone = typeof curve.tone === 'function';
+  const hasTone = curveHasTone(curve);
   // Rock edges are broken up with the tone noise at a higher frequency.
   const rough = hasTone ?
     curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z) : 0;
@@ -69,6 +99,7 @@ export function surfaceMaterialFor(curve, h, slope, x, z) {
  * Material of a boxel `depth` cells below the top of a column with surface
  * material `surface`, at detail level `level` (level 0 = 1 cm boxels).
  * The soil and rock bands average away at coarse levels (SOIL_DEPTH >> level).
+ * Pure.
  */
 export function layerMaterial(surface, depth, level = 0) {
   if (depth <= 0) return surface;
@@ -82,95 +113,103 @@ const glFloat = value => {
   return /[.eE]/.test(s) ? s : s + '.0';
 };
 
-export class TerrainField {
-  /**
-   * @param {number} [planck] edge of one Planck in metres
-   * @param {import('./terrain-curve.js').TerrainCurve|{curve?: object}} [curve]
-   *   any curve that defines solidity; default is the seeded curve
-   */
-  constructor(planck = PLANCK_METRES, curve = DEFAULT_CURVE) {
-    if (!(planck > 0)) throw new RangeError('TerrainField needs a positive Planck size');
-    const chosen = curve && typeof curve.heightMetres === 'function' ? curve : curve?.curve;
-    if (!chosen || typeof chosen.heightMetres !== 'function' || typeof chosen.glsl !== 'function' ||
-        !Number.isFinite(chosen.slopeBound) || chosen.slopeBound < 0)
-      throw new TypeError('TerrainField needs a TerrainCurve with heightMetres(), glsl() and a finite slopeBound');
-    this.planck = planck;
-    /** The curve that defines solidity. */
-    this.curve = chosen;
-  }
+/** True when `value` is a terrain field record. */
+export function isTerrainField(value) {
+  return Boolean(value && value.kind === 'terrain-field');
+}
 
-  /** Upper bound of the curve slope in metres per metre. */
-  get slopeBound() { return this.curve.slopeBound; }
+/**
+ * Build a frozen terrain field record.
+ * @param {number} [planck] edge of one Planck in metres
+ * @param {object} [curve] any curve record that defines solidity; default is
+ *   the seeded curve
+ * @returns {Readonly<object>} field record
+ */
+export function createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE) {
+  if (!(planck > 0)) throw new RangeError('TerrainField needs a positive Planck size');
+  const chosen = normalizeCurve(curve);
+  return Object.freeze({
+    kind: 'terrain-field',
+    planck,
+    curve: chosen,
+    slopeBound: chosen.slopeBound,
+    marchSlope: curveMarchSlope(chosen),
+    hasTone: curveHasTone(chosen)
+  });
+}
 
-  /** Terrain height in metres at Planck column centre (wx, wz). */
-  heightMetres(wx, wz) {
-    return this.curve.heightMetres((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
-  }
+/** Terrain field record with the default 1 cm Planck and the seeded curve. */
+export const DEFAULT_FIELD = createTerrainField();
 
-  /** Number of solid boxels stacked in a Planck column: top surface at height * planck. */
-  heightBoxels(wx, wz) {
-    return Math.floor(this.heightMetres(wx, wz) / this.planck + 0.5);
-  }
+/** Terrain height in metres at Planck column centre (wx, wz). Pure. */
+export function fieldHeightMetres(field, wx, wz) {
+  return field.curve.heightMetres((wx + 0.5) * field.planck, (wz + 0.5) * field.planck);
+}
 
-  /** Highest solid boxel index of a column (heightBoxels - 1), or -1 if empty. */
-  columnTop(wx, wz) {
-    return this.heightBoxels(wx, wz) - 1;
-  }
+/** Number of solid boxels stacked in a Planck column. Pure. */
+export function fieldHeightBoxels(field, wx, wz) {
+  return Math.floor(fieldHeightMetres(field, wx, wz) / field.planck + 0.5);
+}
 
-  /** Top surface height in metres of a column. */
-  columnTopMetres(wx, wz) {
-    return this.heightBoxels(wx, wz) * this.planck;
-  }
+/** Highest solid boxel index of a column (heightBoxels - 1), or -1 if empty. Pure. */
+export function fieldColumnTop(field, wx, wz) {
+  return fieldHeightBoxels(field, wx, wz) - 1;
+}
 
-  /**
-   * Terrain gradient (d height / dx, d height / dz) in metres per metre at
-   * world metres (x, z), as forward differences over `SLOPE_SAMPLE_METRES`.
-   * @param {number} [h0] height at (x, z) when the caller already has it
-   */
-  gradient(x, z, h0 = this.curve.heightMetres(x, z)) {
-    const e = SLOPE_SAMPLE_METRES, c = this.curve;
-    return [(c.heightMetres(x + e, z) - h0) / e, (c.heightMetres(x, z + e) - h0) / e];
-  }
+/** Top surface height in metres of a column. Pure. */
+export function fieldColumnTopMetres(field, wx, wz) {
+  return fieldHeightBoxels(field, wx, wz) * field.planck;
+}
 
-  /** Surface material of the column at world metres (x, z). */
-  surfaceMaterial(x, z) {
-    const h = this.curve.heightMetres(x, z);
-    const [gx, gz] = this.gradient(x, z, h);
-    return surfaceMaterialFor(this.curve, h, Math.hypot(gx, gz), x, z);
-  }
+/**
+ * Terrain gradient (d height / dx, d height / dz) in metres per metre at
+ * world metres (x, z), as forward differences over `SLOPE_SAMPLE_METRES`.
+ * Pass `h0` when the caller already has the height at (x, z). Pure.
+ */
+export function fieldGradient(field, x, z, h0 = field.curve.heightMetres(x, z)) {
+  const e = SLOPE_SAMPLE_METRES, c = field.curve;
+  return [(c.heightMetres(x + e, z) - h0) / e, (c.heightMetres(x, z + e) - h0) / e];
+}
 
-  /** Surface material of Planck column (wx, wz). */
-  surfaceMaterialAt(wx, wz) {
-    return this.surfaceMaterial((wx + 0.5) * this.planck, (wz + 0.5) * this.planck);
-  }
+/** Surface material of the column at world metres (x, z). Pure. */
+export function fieldSurfaceMaterial(field, x, z) {
+  const h = field.curve.heightMetres(x, z);
+  const [gx, gz] = fieldGradient(field, x, z, h);
+  return surfaceMaterialFor(field.curve, h, Math.hypot(gx, gz), x, z);
+}
 
-  /** Terrain material of the boxel at world boxel (wx, wy, wz). */
-  materialAt(wx, wy, wz) {
-    const depth = this.columnTop(wx, wz) - wy;
-    if (depth < 0) return AIR;
-    const surface = this.surfaceMaterialAt(wx, wz);
-    return depth === 0 ? surface : layerMaterial(surface, depth, 0);
-  }
+/** Surface material of Planck column (wx, wz). Pure. */
+export function fieldSurfaceAt(field, wx, wz) {
+  return fieldSurfaceMaterial(field, (wx + 0.5) * field.planck, (wz + 0.5) * field.planck);
+}
 
-  /** Color (`0xRRGGBB`) of the boxel at world boxel (wx, wy, wz); 0 for air. */
-  colorAt(wx, wy, wz) {
-    return materialColor(this.materialAt(wx, wy, wz));
-  }
+/** Terrain material of the boxel at world boxel (wx, wy, wz). Pure. */
+export function fieldMaterialAt(field, wx, wy, wz) {
+  const depth = fieldColumnTop(field, wx, wz) - wy;
+  if (depth < 0) return AIR;
+  const surface = fieldSurfaceAt(field, wx, wz);
+  return depth === 0 ? surface : layerMaterial(surface, depth, 0);
+}
 
-  /** True when the boxel holds solid matter. */
-  solidAt(wx, wy, wz) {
-    return this.colorAt(wx, wy, wz) !== 0;
-  }
+/** Color (`0xRRGGBB`) of the boxel at world boxel (wx, wy, wz); 0 for air. Pure. */
+export function fieldColorAt(field, wx, wy, wz) {
+  return materialColor(fieldMaterialAt(field, wx, wy, wz));
+}
 
-  /**
-   * GLSL for this field: the curve's `float terrainHeight(vec2 p)`, the boxel
-   * color constants, the slope and surface material rule and
-   * `int baseColor(ivec3 c)` (`0` is air). `P` must already be defined in the
-   * shader.
-   */
-  glsl() {
-    const tone = this.curve.hasTone ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
-    return `${this.curve.glsl()}
+/** True when the boxel holds solid matter. Pure. */
+export function fieldSolidAt(field, wx, wy, wz) {
+  return fieldColorAt(field, wx, wy, wz) !== 0;
+}
+
+/**
+ * GLSL twin of a field: the curve's `float terrainHeight(vec2 p)`, the boxel
+ * color constants, the slope and surface material rule, `layerColor` and
+ * `int baseColor(ivec3 c)` (`0` is air). `P` must already be defined in the
+ * shader. Pure.
+ */
+export function fieldGlsl(field) {
+  const tone = curveHasTone(field.curve) ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
+  return `${field.curve.glsl()}
 ${tone}
 const int GRASS_COLOR = ${GRASS_COLOR};
 const int GRASS_DRY_COLOR = ${GRASS_DRY_COLOR};
@@ -233,10 +272,4 @@ int baseColor(ivec3 c) {
   int surf = surfaceMaterial(ctr, hm, length(grad));
   return layerColor(surf, depth, 0);
 }`;
-  }
-
-  /** GLSL of the default curve with the fine boxel color rule. */
-  static glsl() {
-    return new TerrainField(PLANCK_METRES, DEFAULT_CURVE).glsl();
-  }
 }
