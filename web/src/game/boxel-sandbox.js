@@ -14,8 +14,9 @@
  *   4. The HUD shows position, streamed tiles, boxels, cache size and fps.
  *
  * docs/WATER.md adds one demo pond (DEMO_POND) ahead of the home rise and
- * steps it with the W2 baseline (`BoxelWater.step`: gravity, free-surface
- * side flow, exact integer count). There is no pressure or wave model yet.
+ * steps it with W3 (`BoxelWater.step`: sparse pressure projection, momentum
+ * and free-surface integer transport, exact integer count). The pond is a
+ * level pool on the flat floor of the dip, so it rests and sleeps at once.
  *
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
@@ -70,12 +71,13 @@ const MARKUP = `<style>
 const compact = n => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
 
 /**
- * W1 demo pond: one water box in the low dip about 6 m ahead of the home
- * rise. Boxel row 0 is elevation -30 m, so row 3701 is 7.01 m. Every column
- * under the footprint has terrain top <= 3700, so the box is air-only; its
- * surface is at 7.07 m (about 6-8 cm above the dip).
+ * Demo pond: one level water box on the flat floor of the low dip about 6 m
+ * ahead of the home rise. Boxel row 0 is elevation -30 m, so row 3699 is
+ * 6.99 m. The rectangle is the largest one whose columns all have terrain top
+ * 3698 (the flat part of the dip floor); the dip rim is at 3699-3700, so the
+ * film rests as a level pool with no spill and no drift (docs/WATER.md, W3).
  */
-export const DEMO_POND = Object.freeze({x: 813, y: 3701, z: -61, w: 110, h: 6, l: 91});
+export const DEMO_POND = Object.freeze({x: 840, y: 3699, z: -35, w: 56, h: 1, l: 46});
 
 export class BoxelSandbox {
   /** @param {HTMLElement} app container element that receives the markup */

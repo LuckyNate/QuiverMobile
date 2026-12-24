@@ -196,14 +196,16 @@ test('a one-Planck film on flat ground is stable; a two-layer column spreads to 
   water.addBox({x: 0, y: 100, z: 0, w: 1, h: 1, l: 1});
   for (let i = 0; i < 100; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'a film cell does not spread');
   assert.equal(water.units, 1);
-  // A two-layer column beside it: head 2 drives the top cell sideways, then it falls.
+  // A two-layer column beside it: the head of 2 drives the top cell sideways in W3
+  // (pressure flow in every direction), then it falls to the ground.
   water.addBox({x: 0, y: 100, z: 3, w: 1, h: 2, l: 1});
   settle(water);
   assert.equal(water.units, 3);
   assert.equal(water.waterAt(0, 100, 0), true);
   assert.equal(water.waterAt(0, 100, 3), true, 'lower layer stays');
-  assert.equal(water.waterAt(1, 100, 3), true, 'top layer moved +X and landed');
+  const sides = [[-1, 100, 3], [1, 100, 3], [0, 100, 2], [0, 100, 4]];
+  assert.equal(sides.filter(c => water.waterAt(c[0], c[1], c[2])).length, 1, 'top layer moved one cell sideways and landed');
   assert.equal(water.waterAt(0, 101, 3), false, 'no water floats');
-  assert.equal(water.boxes.size, 2, 'the two touching cells merged into one box');
+  assert.equal(water.boxes.size, 2, 'the moved cell merged with the lower layer into one box');
   for (let i = 0; i < 50; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'level water stays still');
 });

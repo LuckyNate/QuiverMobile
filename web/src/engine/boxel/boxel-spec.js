@@ -126,6 +126,20 @@ export const WATER_MAX_SUBSTEPS = 4;
 export const WATER_MAX_FALL_LAYERS = 8;
 /** Minimum surface head in Plancks that drives a sideways water transfer. */
 export const WATER_MIN_HEAD = 2;
+/** Water density in kg/m^3 (W3 pressure and momentum). */
+export const WATER_DENSITY = 1000;
+/** Height in boxels of one pressure layer of a tall water box (20 cm). */
+export const WATER_PRESSURE_LAYER_BOXELS = 20;
+/** Sparse pressure solver: iteration cap and relative residual tolerance. */
+export const WATER_PRESSURE_MAX_ITERATIONS = 200;
+export const WATER_PRESSURE_TOLERANCE = 1e-7;
+/** Speeds below this (m/s) count as rest; quiet substeps before a region sleeps. */
+export const WATER_REST_SPEED = 1e-3;
+export const WATER_SLEEP_STEPS = 2;
+/** Fraction of relative normal speed exchanged across a water-water contact per step. */
+export const WATER_VISCOSITY = 0.2;
+/** Wall shear drag on water that touches solid faces, in kg/(m^2 s). */
+export const WATER_WALL_FRICTION = 20;
 
 /** Sea surface elevation in metres: water fills every column below it. */
 export const SEA_LEVEL_METRES = 0;

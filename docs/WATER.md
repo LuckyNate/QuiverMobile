@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: W1 (water store and render) and W2 (gravity, free-surface integer transport, residual accumulation) are implemented. W3–W5 are design only.**
+**Status: W1 (water store and render), W2 (gravity, free-surface integer transport, residual accumulation) and W3 (sparse layered pressure, momentum ledger, solid moves) are implemented. W4–W5 are design only.**
 
 This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -284,7 +284,7 @@ sum over patches of (A_ij * u_ij) + prescribed_solid_flux = 0
 
 The system is sparse: a matrix-free operator, cached adjacency, warm-started preconditioned conjugate gradients, and a pinned pressure or mean-zero gauge for a fully closed component.
 
-At the air interface the gauge pressure starts at zero, plus optional capillary pressure. Gravity must be balanced by pressure at hydrostatic equilibrium. A single pressure per tall box is wrong: the hydrostatic gradient over 1 m is 10 kPa. Fix in this revision: a box keeps its geometry whole, but its pressure unknown is split into horizontal layers of `WATER_PRESSURE_LAYER_BOXELS` (proposed 20 cm, 20 Plancks) when the box is taller than one layer. Pressure is sampled at each layer and interpolated on the patches. The first working version uses one layer per box and only claims pools that are shallow or split into several boxes; layered pressure is switched on before the W3 wave acceptance tests.
+At the air interface the gauge pressure starts at zero, plus optional capillary pressure. Gravity must be balanced by pressure at hydrostatic equilibrium. A single pressure per tall box is wrong: the hydrostatic gradient over 1 m is 10 kPa. Fix in this revision: a box keeps its geometry whole, but its pressure unknown is split into horizontal layers of `WATER_PRESSURE_LAYER_BOXELS` (20 Plancks, 20 cm) when the box is taller than one layer. Each layer has one node at layer mid-height, with a face per pair of touching layer patches. W3 implements layers; a 45-Planck column has 3 nodes and holds at rest, and the dam-break wave test runs on boxes of 8 Plancks (1 node) and taller stacks.
 
 The two-point stencil assumes suitable orthogonal geometry. Rectangular boxes can have tangentially offset centers and extreme aspect ratios. Benchmark the area over distance stencil first; replace it with a compatible face interpolation or a variational pressure operator if surface errors appear. The operator stays symmetric and positive semidefinite for CG, with nullspace handling.
 
@@ -415,7 +415,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 
 ### 9.4 Render limits and later options
 
-- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box. W2 makes this limit visible: the demo pond (60,060 units) settles into about 735 boxes, so only the nearest 64 draw (about 3% of the units) until the texture-backed list replaces the uniform list.
+- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box. In W2 the 60,060-unit demo pond settled into about 735 boxes, so only the nearest 64 drew. In W3 the demo pond is a resting level pool of one box (2,576 units) on the flat floor of the dip, so the uniform list still draws the small demo body whole.
 - The shader draws water opaque. Transparency through water to terrain is not drawn in W1; an alpha blend of the terrain result behind a water hit is a later visual step.
 - No underwater camera tint in W1.
 - A real GPU and the Android device are unverified; performance of the slab loop is unmeasured.
@@ -519,6 +519,8 @@ step(dt, input):
 
 W2 runs the same sequence with no pressure solve and a gravity and free-surface rule in place of projected patch velocities. In W2 the transport proposals come from simple head differences: a water box next to air or lower water at a side or the bottom proposes a one-layer transfer; a top free surface with air above does not rise. That baseline is deliberately not a wave model; its job is to prove the integer transaction, conservation and the box store. Measure geometry cost before adding pressure.
 
+W3 runs the full sequence above: a sparse layered pressure projection with Jacobi-preconditioned CG, a kinematic box velocity from the projected face velocities, a gravity and boundary momentum ledger, scripted solid moves and per-column flux residuals. Implementation notes are in section 14.
+
 ## 13. Expected performance
 
 At 1 cm:
@@ -554,7 +556,7 @@ Measured basis today: the shipped page runs at about 5–6 fps in the VM's softw
 
 ## 14. Implementation and acceptance plan
 
-W1 and W2 are implemented. W3–W5 have no code yet. Each phase is a separate approved change.
+W1, W2 and W3 are implemented. W4–W5 have no code yet. Each phase is a separate approved change.
 
 ### W1 — Water store, index and render (implemented)
 
@@ -586,16 +588,16 @@ Implementation notes:
 - Gravity is per column: a column whose water has air directly below advances `v += GRAVITY * dt` and `r += v * dt / PLANCK_METRES`, so a 1 cm layer moves only when its residual reaches one Planck. Free footprint cells of a box are grouped into maximal rectangles; each rectangle moves down as one whole-height block by `min(WATER_MAX_FALL_LAYERS = 8, box height, floor(r))` layers where the target cells are air. Committed layers are subtracted from the column residual; a column that rests drops its fall state.
 - Side flow moves a one-Planck-thick top edge strip of a box one Planck sideways across a face when the neighbor cell at that level is air and the donor surface is at least `WATER_MIN_HEAD` (2) Plancks above the neighbor surface (the higher of neighbor water top and ground top). Only the topmost, supported cell of a donor column can flow; a floating cell falls first. A one-Planck film on flat ground is therefore stable, and a pile settles with one-Planck terraces.
 - Proposals come from a snapshot of the boxes; each paired transfer is checked against the current state before any change: the remove prism must be full water, and the insert box (the same volume) must be solid-free and clear of water outside the water the remove prism cuts. Accepted transfers cut the remove prism, insert one box, bump `revision`, and merge the new box with compatible neighbors. A rejected move changes nothing, so the integer count is exact.
-- `transfer(remove, insert)` exposes one paired local transfer with the same checks (equal volumes, all-or-nothing, merged); solid moves (`input.solidMoves`) remain W3.
+- `transfer(remove, insert)` exposes one paired local transfer with the same checks (equal volumes, all-or-nothing, merged); solid moves (`input.solidMoves`) are W3 (below).
 - The sealed-container acceptance is checked at the transaction level: a full dug cavity rejects `addBox` and rejects every impossible `transfer` (into solid or into occupied water) and does not move in `step`.
-- Snapshot queries use per-column numeric maps and a ground-top cache keyed on `world.edits.count`; a column occupancy mask answers air and water tests in O(1). Measured in Node on the VM CPU with the demo pond (`DEMO_POND`, 60,060 units, 735 boxes after settling at step 53): about 9 ms per active substep, about 6 ms per idle substep (median 5.5 ms), 0 transfers in later steps. A 30 Hz frame with `dt` capped at 0.05 s runs up to 3 substeps, so the idle pond costs about 17 ms per frame on the main thread. On-device cost is not measured.
+- Snapshot queries use per-column numeric maps and a ground-top cache keyed on `world.edits.count`; a column occupancy mask answers air and water tests in O(1). The W2 baseline was measured with the old 60,060-unit floating demo pond (about 735 boxes after settling at step 53, about 9 ms per active substep, about 6 ms per idle substep). Under W3 that floating box is not stable, so the demo pond is now a resting level pool of 2,576 units on the flat floor of the dip (see the W3 notes). On-device cost is not measured.
 - The renderer and `WATER_RENDER_BOXES` are unchanged; see section 9.4 for the 64-box limit that W2 settling exposes.
 
-### W3 — Sparse pressure and momentum, solid moves
+### W3 — Sparse pressure and momentum, solid moves (implemented)
 
-Files: `boxel-water.js` pressure solve, layered pressure, solid-move transactions, momentum ledger, tests.
+Files: `boxel-water.js` pressure solve, layered pressure, solid-move transactions, momentum ledger, tests (`web/test/boxel/boxel-water-pressure.test.js`).
 
-Acceptance:
+Acceptance (each line is covered by a test in `boxel-water-pressure.test.js`):
 
 - A level pool stays level at rest, with no numerical current or volume drift.
 - A released block forms a dam-break wave; waves travel and reflect instead of flattening at once.
@@ -604,6 +606,21 @@ Acceptance:
 - A fully sealed full container rejects impossible displacement.
 - Equal scenes on both sides of a water cell or streamer-window boundary give equal results.
 - Pressure residual, solver iteration count and mean/max velocity are recorded.
+
+Implementation notes:
+
+- New constants in `boxel-spec.js`: `WATER_DENSITY = 1000`, `WATER_PRESSURE_LAYER_BOXELS = 20`, `WATER_PRESSURE_MAX_ITERATIONS = 200`, `WATER_PRESSURE_TOLERANCE = 1e-7`, `WATER_REST_SPEED = 1e-3`, `WATER_SLEEP_STEPS = 2`, `WATER_VISCOSITY = 0.2`, `WATER_WALL_FRICTION = 20`.
+- Each fixed substep builds a column snapshot (`top`, `bot`, owner box, occupancy mask, box list per column). Every box splits into pressure nodes of `WATER_PRESSURE_LAYER_BOXELS` (20) Plancks; node centers sit at layer mid-height and the geometry boxes stay whole. A 45-Planck column has 3 nodes and 2 faces; a 3-layer pool has 1 node.
+- Faces: layer faces inside a box, box-box contacts (candidates from the column lists, ids sorted ascending), and free faces (top, bottom, open side faces). A side air cell counts only when the donor column head is at least `WATER_MIN_HEAD` (2) Plancks above the support under that cell; other side air cells and solid faces are zero-flux planes.
+- Face flux: `u = u* + dt / (rho d) (p_a - p_b) + fGrav`, where `u*` is the mean of the two box tentative velocities and `fGrav = -g dt (yc_b - yc_a) / d` on horizontal faces. With this term a level pool is hydrostatic for any box heights (zero flux, zero velocity). Open components (those with at least one free face) are solved with Jacobi-preconditioned CG up to `WATER_PRESSURE_MAX_ITERATIONS` (200) or relative residual `WATER_PRESSURE_TOLERANCE` (1e-7). Closed components hold `p = 0` and stop.
+- Momentum: gravity adds `-m g dt` to each box of an open component and to `ledger.gravity`. Viscosity `WATER_VISCOSITY` (0.2) exchanges momentum across water-water faces (pairwise, momentum-conserving). After the solve, a box velocity is the mean of its projected face velocities per axis (kinematic update); solid faces give a zero sample and block motion into the wall. Wall shear drag `WATER_WALL_FRICTION` (20) damps tangential motion on solid faces. Speeds below `WATER_REST_SPEED` (1e-3) become zero. The change from the tentative velocity is added to `ledger.boundary`, so `momentum() == gravity + boundary` holds to about 1e-12 at every step.
+- Transport: per column, a floating segment falls by removing its top cell and inserting below its bottom (rate from its own node, up to `WATER_MAX_FALL_LAYERS` (8) cells per substep). A supported column uses top-face rise and recede flux, and side air inserts when the head is at least `WATER_MIN_HEAD`. Submerged side air cells below the column top emit side inserts as well, so water flows around pillars, through gaps and tunnels under obstacles. Residuals (`fall`, `riseRes`, `recedeRes`, `sideRes`, cap `MAX_RESIDUAL` = 4) carry sub-Planck flux between substeps. Removes and inserts pair in sorted order; an unmatched or failed move restores its residual.
+- Sleep: after `WATER_SLEEP_STEPS` (2) quiet substeps (no transfer, max speed 0, max surface flux under `WATER_REST_SPEED`) the water sleeps. A sleeping store returns at once from later steps until a solid move, an edit or an add wakes it.
+- Solid moves: `step(dt, {solidMoves: [{from, to}]})` checks each move first: integer prisms, equal volume, `from` all solid, `to` solid-free, no overlap. A BFS through water and air cells from `to` collects the nearest free destinations (air or cells freed by `from`). If fewer destinations exist than displaced cells, the move is rejected and the store, revision and world stay unchanged. An accepted move removes water in `to`, writes the stone into the world (world edits, cache clear, wake), inserts the displaced unit cells at the destinations with `_motionIn`, merges, bumps `revision` and wakes. A malformed geometry throws `TypeError` or `RangeError`. The event records `solidMoves: {applied, rejected}`.
+- Step event: `{steps, transfers, unitsMoved, changed, revision, units, iterations, pressureResidual, meanSpeed, maxSpeed, asleep, solidMoves}`. `water.pressureInfo` holds `{residual, iterations, nodes, faces, open}` of the last solve.
+- Hash cells are capped at 8 boxels (`min(cellBoxels, 8)`) and contact candidates come from the column lists, so a dense store with thousands of small boxes keeps fast lookups.
+- The demo pond `DEMO_POND` is one level box on the flat floor of the dip: `{x: 840, y: 3699, z: -35, w: 56, h: 1, l: 46}`, 2,576 units. It rests with 0 transfers for 10,000 steps and sleeps after 2 steps (about 0.003 ms per idle substep in Node on the VM CPU). It is 5.3 degrees wide from the home rise and lies near the lower-left of the home view.
+- Measured in Node on the VM CPU: level pool (6 x 6 x 3, 10,000 steps) about 13 ms; dam-break tank (30 x 14 x 1, 48 units, 700 steps) about 130 ms; the W3 test file about 0.5 s; all 40 boxel tests pass. Known cost: a broad shallow pool at 2,000-5,000 boxes costs about 110-170 ms per active substep on this CPU and does not sleep while its surface sits between two integer levels (section 15).
 
 ### W4 — Waves, surface cohesion, detached drops
 
@@ -627,10 +644,12 @@ Acceptance:
 
 ## 15. Open questions and known limits
 
-- W1 has no dynamics and no benchmark. Every performance number above is a target or a target-device observation, not a water measurement.
+- W1 has no dynamics and no benchmark. Every performance number in sections 13 and 14 is a target or a measurement on the VM CPU, not an on-device result.
+- W3 limit: the free surface is integer. A broad shallow pool whose surface sits between two integer levels (a 2-layer column next to a 1-layer column) keeps exchanging its top cell: the count stays exact, but the water does not sleep. A single-box pond rests only on a flat floor patch whose rim is within one Planck of its surface, which is why the demo pond is one Planck deep. Surface regularization and cohesion are W4 work.
+- W3 limit: box motion is kinematic (the mean of projected face velocities), not a Newtonian force balance per box. Momentum is tracked exactly in the gravity and boundary ledgers, but pressure forces are not stored as impulses per face. The sea stays analytic and never enters `BoxelWater`.
 - Direct coupling of arbitrary affine rectangular regions is a Plancks-specific open problem. The papers are references, not a drop-in solver.
 - The pressure stencil for arbitrary rectangular boxes with offset centroids and extreme aspect ratios is unsettled; benchmark first, use a variational operator if needed.
-- Layered pressure keeps geometry boxes whole. The interface between layers of different boxes and the free-surface treatment need care in W3.
+- Layered pressure keeps geometry boxes whole. Layers are 20 Plancks and a shorter box has one node. Pressure seams between boxes of very different heights are reduced by the face gravity term and are not compared with a reference solver yet.
 - The render cap is 64 boxes per frame. Beyond that, only the nearest boxes draw. The upgrade path is a texture-backed box list or a 3D occupancy texture.
 - The app has no water source, sink, demo body or control yet. Where the demo water sits and how the user interacts with it is part of W1/W5 approval, not this proposal.
 - Player-water interaction (wading, swimming, the player displacing water, water pushing the player) is undecided. `BoxelPlayer` currently only stands on `columnTopMetres`, and water is not walkable or swimmable.

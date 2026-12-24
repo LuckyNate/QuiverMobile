@@ -13,7 +13,16 @@
  * the same volume as one box into free air. Proposed moves come from a
  * snapshot; each is validated against the current state before it commits,
  * so a rejected move changes nothing and the integer count never drifts.
- * There is no pressure solver and no momentum yet; those are W3.
+ * W3 adds sparse pressure and momentum with solid moves. Every box carries a
+ * linear velocity; a box is split into horizontal pressure layers
+ * (`WATER_PRESSURE_LAYER_BOXELS`). Shared water-water faces and free-surface
+ * faces build a symmetric sparse pressure system, solved with Jacobi
+ * preconditioned conjugate gradients. Pressure drives face velocities, and
+ * free-surface flux accumulates in sub-Planck residuals keyed by column; when
+ * a residual reaches one Planck a paired unit transfer commits (fall conveyor,
+ * rise, side flow). Momentum moves with each water unit, and the ledger tracks
+ * gravity and wall impulses. `input.solidMoves` moves scripted stones and
+ * displaces the water they push. Quiet substeps put the water to sleep.
  *
  * A water box is `{id, x, y, z, w, h, l}` and covers the half-open range
  * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 1 cm Planck coordinates. All water
@@ -38,8 +47,10 @@
  * streamer or edits.
  */
 import {
-  GRAVITY, PLANCK_METRES, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES,
-  WATER_FIXED_STEP, WATER_MAX_SUBSTEPS, WATER_MAX_FALL_LAYERS, WATER_MIN_HEAD
+  GRAVITY, PLANCK_METRES, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR,
+  WATER_FIXED_STEP, WATER_MAX_SUBSTEPS, WATER_MAX_FALL_LAYERS, WATER_MIN_HEAD,
+  WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS, WATER_PRESSURE_MAX_ITERATIONS,
+  WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION
 } from './boxel-spec.js';
 
 const AXES = [['x', 'w'], ['y', 'h'], ['z', 'l']];
@@ -58,6 +69,8 @@ function columnKey(wx, wz) {
  * cells on each axis, else a string key (a number never collides with a string
  * in a Map).
  */
+const WATER_HASH_BOXELS = 8;
+
 function cellKey(cx, cy, cz) {
   if (cx < -65536 || cx >= 65536 || cy < -65536 || cy >= 65536 || cz < -65536 || cz >= 65536)
     return cx + ',' + cy + ',' + cz;
@@ -183,7 +196,9 @@ export class BoxelWater {
     if (!Number.isInteger(cellBoxels) || cellBoxels < 1)
       throw new RangeError('BoxelWater cellBoxels must be a positive integer');
     this.world = world;
-    this.cellBoxels = cellBoxels;
+    // Hash cells stay small even with the 1 m default: a store that holds
+    // thousands of small boxes in one square metre must keep O(1) lookup.
+    this.cellBoxels = Math.min(cellBoxels, WATER_HASH_BOXELS);
     /** id -> frozen water box `{id, x, y, z, w, h, l}`. */
     this.boxes = new Map();
     /** Coarse cell key -> Set of ids of boxes that intersect the cell. */
@@ -202,6 +217,41 @@ export class BoxelWater {
     /** Column key -> cached ground top, valid while `world.edits.count` is unchanged. */
     this.groundCache = new Map();
     this.groundEdits = -1;
+    /** Box id -> linear velocity `{vx, vy, vz}` in m/s (W3 momentum). */
+    this.motion = new Map();
+    /** Column key -> sub-Planck rise residual in Plancks (W3 surface flux). */
+    this.riseRes = new Map();
+    /** Side residual key (column key * 4 + direction) -> Plancks. */
+    this.sideRes = new Map();
+    /** Column key -> sub-Planck receding (removal) residual in Plancks. */
+    this.recedeRes = new Map();
+    /** Cumulative impulses received by water: gravity and walls (kg m/s). */
+    this.ledger = {gravity: [0, 0, 0], boundary: [0, 0, 0]};
+    /** Last pressure solve record and sleep state (W3). */
+    this.pressureInfo = {residual: 0, iterations: 0, nodes: 0, faces: 0, open: 0};
+    this.asleep = false;
+    this.quiet = 0;
+  }
+
+  /** Zero velocity record. */
+  static _zeroMotion() {
+    return {vx: 0, vy: 0, vz: 0};
+  }
+
+  /** Copy of a motion record (or zero). */
+  _copyMotion(m) {
+    return m ? {vx: m.vx, vy: m.vy, vz: m.vz} : BoxelWater._zeroMotion();
+  }
+
+  /** Mass of a box in kg. */
+  _mass(box) {
+    return WATER_DENSITY * box.w * box.h * box.l * PLANCK_METRES * PLANCK_METRES * PLANCK_METRES;
+  }
+
+  /** Wake the water so the next substep solves pressure and transport again. */
+  _wake() {
+    this.asleep = false;
+    this.quiet = 0;
   }
 
   /** Number of water boxes. */
@@ -255,8 +305,8 @@ export class BoxelWater {
     }
   }
 
-  /** Register validated geometry under a new id; no world checks. */
-  _insert(geometry) {
+  /** Register validated geometry under a new id with a velocity; no world checks. */
+  _insert(geometry, motion = null) {
     const id = this.nextId++;
     const box = Object.freeze({
       id, x: geometry.x, y: geometry.y, z: geometry.z,
@@ -265,6 +315,7 @@ export class BoxelWater {
     this.boxes.set(id, box);
     this._indexAdd(id, box);
     this.units += box.w * box.h * box.l;
+    this.motion.set(id, this._copyMotion(motion));
     return id;
   }
 
@@ -275,7 +326,51 @@ export class BoxelWater {
     this.boxes.delete(id);
     this._indexRemove(id, box);
     this.units -= box.w * box.h * box.l;
+    this.motion.delete(id);
     return box;
+  }
+
+  /** Volume-weighted average velocity of the boxes that meet `prism`. */
+  _motionIn(prism) {
+    let mx = 0, my = 0, mz = 0, mass = 0;
+    for (const id of this._idsInCells(prism)) {
+      const box = this.boxes.get(id);
+      if (!box || !boxesIntersect(prism, box)) continue;
+      const w = Math.min(prism.x + prism.w, box.x + box.w) - Math.max(prism.x, box.x);
+      const h = Math.min(prism.y + prism.h, box.y + box.h) - Math.max(prism.y, box.y);
+      const l = Math.min(prism.z + prism.l, box.z + box.l) - Math.max(prism.z, box.z);
+      const m = w * h * l;
+      const v = this.motion.get(id) ?? BoxelWater._zeroMotion();
+      mx += v.vx * m; my += v.vy * m; mz += v.vz * m; mass += m;
+    }
+    if (mass === 0) return BoxelWater._zeroMotion();
+    return {vx: mx / mass, vy: my / mass, vz: mz / mass};
+  }
+
+  /** Exact total linear momentum of all water in kg m/s. */
+  momentum() {
+    const P = this.world.planck;
+    const unit = WATER_DENSITY * P * P * P;
+    let px = 0, py = 0, pz = 0;
+    for (const box of this.boxes.values()) {
+      const m = unit * box.w * box.h * box.l;
+      const v = this.motion.get(box.id);
+      if (!v) continue;
+      px += m * v.vx; py += m * v.vy; pz += m * v.vz;
+    }
+    return [px, py, pz];
+  }
+
+  /** Mean and maximum box speed in m/s. */
+  speedStats() {
+    let max = 0, sum = 0, n = 0;
+    for (const box of this.boxes.values()) {
+      const v = this.motion.get(box.id);
+      const s = v ? Math.hypot(v.vx, v.vy, v.vz) : 0;
+      if (s > max) max = s;
+      sum += s; n++;
+    }
+    return {mean: n ? sum / n : 0, max};
   }
 
   /**
@@ -356,6 +451,7 @@ export class BoxelWater {
     this._assertNoWaterOverlap(geometry);
     const id = this._insert(geometry);
     this.revision++;
+    this._wake();
     return id;
   }
 
@@ -371,9 +467,11 @@ export class BoxelWater {
     checkGeometry(prism, 'Cut prism');
     if (!boxesIntersect(box, prism)) return [];
     const parts = cutBoxes(box, prism);
+    const motion = this._copyMotion(this.motion.get(id));
     this._remove(id);
-    const ids = parts.map(part => this._insert(part));
+    const ids = parts.map(part => this._insert(part, motion));
     this.revision++;
+    this._wake();
     return ids;
   }
 
@@ -410,9 +508,18 @@ export class BoxelWater {
         }
       }
       if (pick < 0) break;
+      const a = box, b = this.boxes.get(pick);
+      const ma = this._mass(a), mb = this._mass(b);
+      const va = this.motion.get(current) ?? BoxelWater._zeroMotion();
+      const vb = this.motion.get(pick) ?? BoxelWater._zeroMotion();
+      const motion = {
+        vx: (ma * va.vx + mb * vb.vx) / (ma + mb),
+        vy: (ma * va.vy + mb * vb.vy) / (ma + mb),
+        vz: (ma * va.vz + mb * vb.vz) / (ma + mb)
+      };
       this._remove(current);
       this._remove(pick);
-      current = this._insert(union);
+      current = this._insert(union, motion);
       merged = true;
     }
     if (merged) this.revision++;
@@ -455,13 +562,14 @@ export class BoxelWater {
 
   /** Cut `prism` out of every current box that meets it; collect new ids in `touched`. */
   _subtractWater(prism, touched) {
-    for (const id of this._idsInCells(prism)) {
+    for (const id of [...this._idsInCells(prism)]) {
       const box = this.boxes.get(id);
       if (!box || !boxesIntersect(prism, box)) continue;
       const parts = cutBoxes(box, prism);
+      const motion = this._copyMotion(this.motion.get(id));
       this._remove(id);
       for (const part of parts) {
-        const newId = this._insert(part);
+        const newId = this._insert(part, motion);
         if (touched) touched.add(newId);
       }
     }
@@ -496,9 +604,12 @@ export class BoxelWater {
     if (!Number.isSafeInteger(units) || !Number.isSafeInteger(this.units + units)) return -1;
     if (!this._isFullWater(remove)) return -1;
     if (!this._isFreeFor(insert, remove)) return -1;
+    // The moved units carry the momentum of the water they leave.
+    const motion = this._motionIn(remove);
     this._subtractWater(remove, null);
-    const id = this._insert(insert);
+    const id = this._insert(insert, motion);
     this.revision++;
+    this._wake();
     return id;
   }
 
@@ -521,20 +632,30 @@ export class BoxelWater {
   }
 
   /**
-   * Advance the W2 physics baseline by `dt` seconds in fixed steps. Time that
-   * does not fill a fixed step stays in `remainder` for the next call; at most
-   * `WATER_MAX_SUBSTEPS` steps run per call. Without gravity or side head
-   * nothing moves. No pressure or momentum yet (W3).
+   * Advance the water simulation by `dt` seconds in fixed steps. Time that
+   * does not fill a fixed step stays in `remainder`; at most
+   * `WATER_MAX_SUBSTEPS` fixed substeps run per call. `input.solidMoves`
+   * (`[{from, to, color?}]`) moves scripted stones once per call and is
+   * checked against the water transaction. Returns a frozen event record with
+   * the counts, solid move result, pressure solver record (`iterations`,
+   * `pressureResidual`) and speed record (`meanSpeed`, `maxSpeed`).
    * @param {number} dt elapsed seconds, finite and >= 0
-   * @param {object} [input] reserved; solid moves arrive in W3
-   * @returns {Readonly<{steps, transfers, unitsMoved, changed, revision, units}>}
+   * @param {{solidMoves?: Array<{from: object, to: object, color?: number}>}} [input]
    */
   step(dt, input = {}) {
     if (!Number.isFinite(dt) || dt < 0)
       throw new RangeError('Water step dt must be a finite number >= 0');
-    this.remainder += dt;
+    const solidMoves = input.solidMoves ?? [];
+    if (!Array.isArray(solidMoves)) throw new TypeError('water step solidMoves must be an array');
     const startRevision = this.revision;
+    let solidApplied = 0, solidRejected = 0;
+    for (const move of solidMoves) {
+      if (this._applySolidMove(move)) solidApplied++;
+      else solidRejected++;
+    }
+    this.remainder += dt;
     let steps = 0, transfers = 0, unitsMoved = 0;
+    let iterations = 0, pressureResidual = 0, maxSpeed = 0, meanSpeed = 0;
     while (steps < WATER_MAX_SUBSTEPS && this.remainder >= WATER_FIXED_STEP - 1e-9) {
       this.remainder = Math.max(0, this.remainder - WATER_FIXED_STEP);
       const res = this._substep(WATER_FIXED_STEP);
@@ -542,292 +663,681 @@ export class BoxelWater {
       this.stepCount++;
       transfers += res.transfers;
       unitsMoved += res.unitsMoved;
+      iterations += res.iterations;
+      if (res.residual > pressureResidual) pressureResidual = res.residual;
+      if (res.maxSpeed > maxSpeed) maxSpeed = res.maxSpeed;
+      meanSpeed = res.meanSpeed;
     }
     return Object.freeze({
       steps, transfers, unitsMoved,
       changed: this.revision !== startRevision,
       revision: this.revision,
-      units: this.units
+      units: this.units,
+      solidMoves: Object.freeze({applied: solidApplied, rejected: solidRejected}),
+      iterations, pressureResidual, meanSpeed, maxSpeed,
+      asleep: this.asleep
     });
   }
 
-  /** One fixed step: build fall and side proposals from a snapshot, then commit. */
-  _substep(dt) {
-    const P = PLANCK_METRES;
-    // Low boxes first so a lower water layer claims the column residual first.
-    const boxes = [...this.boxes.values()].sort((a, b) => a.y - b.y || a.id - b.id);
-    /** Column key -> highest water boxel in the column (snapshot). */
-    const top = new Map();
-    /** Column key -> lowest water boxel in the column (snapshot). */
-    const colBase = new Map();
-    /** Column key -> water occupancy bits relative to `colBase`; 0 = too tall, use waterAt. */
-    const colMask = new Map();
-    for (const box of boxes) {
-      const topY = box.y + box.h - 1;
-      const h = box.h;
-      for (let wz = box.z; wz < box.z + box.l; wz++) {
-        for (let wx = box.x; wx < box.x + box.w; wx++) {
-          const k = columnKey(wx, wz);
-          const t = top.get(k);
-          if (t === undefined || topY > t) top.set(k, topY);
-          const base = colBase.get(k);
-          if (base === undefined) {
-            colBase.set(k, box.y);
-            colMask.set(k, h > COLUMN_MASK_LAYERS ? 0 : POW2[h] - 1);
-            continue;
-          }
-          const mask = colMask.get(k);
-          if (mask === 0) continue;
-          const off = box.y - base;
-          if (off >= 0 && off + h <= COLUMN_MASK_LAYERS)
-            colMask.set(k, mask + (POW2[h] - 1) * POW2[off]);
-          else colMask.set(k, 0);
+  /** Write the world edits of one solid move: vacate `from`, fill `to`. */
+  _writeSolidMove(from, to, color = STONE_COLOR) {
+    for (let wz = from.z; wz < from.z + from.l; wz++)
+      for (let wy = from.y; wy < from.y + from.h; wy++)
+        for (let wx = from.x; wx < from.x + from.w; wx++) this.world.setVoxel(wx, wy, wz, 0);
+    for (let wz = to.z; wz < to.z + to.l; wz++)
+      for (let wy = to.y; wy < to.y + to.h; wy++)
+        for (let wx = to.x; wx < to.x + to.w; wx++) this.world.setVoxel(wx, wy, wz, color);
+    this.groundEdits = -1;
+    this.groundCache.clear();
+    this._wake();
+  }
+
+  /**
+   * Move one scripted solid prism `from` to `to` (equal integer prisms, no
+   * overlap). `from` must be all solid; `to` must be all air or water. Water
+   * inside `to` is pushed to free cells (air cells or the vacated `from`
+   * prism) that touch the water body of the displaced cells, nearest first.
+   * When that free space is too small (for example a sealed full container)
+   * nothing changes and the move is rejected.
+   * @returns {boolean} true when the stone moved
+   */
+  _applySolidMove(move) {
+    if (!move || typeof move !== 'object') throw new TypeError('A solid move needs {from, to}');
+    checkGeometry(move.from, 'Solid move from');
+    checkGeometry(move.to, 'Solid move to');
+    const from = move.from, to = move.to;
+    const units = from.w * from.h * from.l;
+    if (to.w * to.h * to.l !== units) throw new RangeError('A solid move needs equal from and to volumes');
+    if (boxesIntersect(from, to)) throw new RangeError('Solid move from and to must not overlap');
+    for (let wz = from.z; wz < from.z + from.l; wz++)
+      for (let wy = from.y; wy < from.y + from.h; wy++)
+        for (let wx = from.x; wx < from.x + from.w; wx++)
+          if (this.world.colorAt(wx, wy, wz) === 0) return false;
+    if (this._firstSolid(to)) return false;
+    const cellOf = (wx, wy, wz) => ({x: wx, y: wy, z: wz, w: 1, h: 1, l: 1});
+    const inPrism = (p, wx, wy, wz) => wx >= p.x && wx < p.x + p.w && wy >= p.y && wy < p.y + p.h &&
+      wz >= p.z && wz < p.z + p.l;
+    // Water inside `to` is displaced; its body is the connected water reachable from it.
+    const displaced = [];
+    for (const id of this._idsInCells(to)) {
+      const box = this.boxes.get(id);
+      if (!box || !boxesIntersect(to, box)) continue;
+      const x0 = Math.max(to.x, box.x), x1 = Math.min(to.x + to.w, box.x + box.w);
+      const y0 = Math.max(to.y, box.y), y1 = Math.min(to.y + to.h, box.y + box.h);
+      const z0 = Math.max(to.z, box.z), z1 = Math.min(to.z + to.l, box.z + box.l);
+      for (let wz = z0; wz < z1; wz++) for (let wy = y0; wy < y1; wy++) for (let wx = x0; wx < x1; wx++)
+        displaced.push([wx, wy, wz]);
+    }
+    if (displaced.length === 0) {
+      this._writeSolidMove(from, to, move.color);
+      return true;
+    }
+    const key = (wx, wy, wz) => wx + ',' + wy + ',' + wz;
+    const seen = new Set(), destSeen = new Set(), dest = [];
+    const queue = [];
+    for (const c of displaced) { seen.add(key(c[0], c[1], c[2])); queue.push(c); }
+    for (let head = 0; head < queue.length && dest.length < displaced.length; head++) {
+      const [wx, wy, wz] = queue[head];
+      for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const nx = wx + dx, ny = wy + dy, nz = wz + dz;
+        if (inPrism(to, nx, ny, nz)) continue;
+        const free = inPrism(from, nx, ny, nz) ||
+          (this.world.colorAt(nx, ny, nz) === 0 && !this.waterAt(nx, ny, nz));
+        if (free) {
+          const dk = key(nx, ny, nz);
+          if (!destSeen.has(dk)) { destSeen.add(dk); dest.push(cellOf(nx, ny, nz)); }
+          continue;
+        }
+        if (!this.waterAt(nx, ny, nz)) continue;
+        const wk = key(nx, ny, nz);
+        if (!seen.has(wk)) { seen.add(wk); queue.push([nx, ny, nz]); }
+      }
+    }
+    if (dest.length < displaced.length) return false;
+    const motion = this._motionIn(to);
+    this._subtractWater(to, null);
+    this._writeSolidMove(from, to, move.color);
+    const inserted = [];
+    for (let i = 0; i < displaced.length; i++) inserted.push(this._insert(dest[i], motion));
+    this.revision++;
+    for (const id of inserted) if (this.boxes.has(id)) this.mergeNeighbors(id);
+    this._wake();
+    return true;
+  }
+
+  /** Every current box id whose coarse cells intersect `geometry` padded by one boxel. */
+  _idsNear(geometry) {
+    const ids = new Set();
+    const [x0, x1, y0, y1, z0, z1] = this._cellRange(geometry, 1);
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cx = x0; cx <= x1; cx++) {
+          const set = this.cells.get(this._cellKey(cx, cy, cz));
+          if (set) for (const id of set) ids.add(id);
         }
       }
     }
-    for (const k of [...this.fall.keys()]) if (!top.has(k)) this.fall.delete(k);
+    return ids;
+  }
 
-    // Ground tops are cached per column until the world edits change. Level-0
-    // streamed tiles equal the field, so the streamer window does not change
-    // the answer. The cache survives across substeps: an idle step only reads
-    // maps and never evaluates the terrain field.
+  /** One fixed W3 substep: sparse pressure projection, momentum, then flux transport. */
+  _substep(dt) {
+    const P = PLANCK_METRES, H2 = P * P, RHO = WATER_DENSITY;
+    const ZERO = BoxelWater._zeroMotion();
+    const idle = {transfers: 0, unitsMoved: 0, solved: false, iterations: 0, residual: 0, maxSpeed: 0, meanSpeed: 0};
     const edits = this.world.edits?.count ?? 0;
     if (edits !== this.groundEdits) {
       this.groundEdits = edits;
       this.groundCache.clear();
+      this._wake();
+    }
+    if (this.boxes.size === 0) { this.asleep = true; return idle; }
+    if (this.asleep) return idle;
+    const motion = this.motion;
+    const boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
+
+    // Column snapshot: top and bottom cell, owner box, occupancy mask.
+    const top = new Map(), bot = new Map(), topBox = new Map(), botBox = new Map();
+    const colBase = new Map(), colMask = new Map(), colFull = new Set(), colBoxes = new Map();
+    for (const b of boxes) {
+      const topY = b.y + b.h - 1, botY = b.y;
+      for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+        const k = columnKey(wx, wz);
+        let list = colBoxes.get(k);
+        if (!list) { list = []; colBoxes.set(k, list); }
+        list.push(b);
+        const t = top.get(k);
+        if (t === undefined || topY > t) { top.set(k, topY); topBox.set(k, b); }
+        const bt = bot.get(k);
+        if (bt === undefined || botY < bt) { bot.set(k, botY); botBox.set(k, b); }
+        const base = colBase.get(k);
+        if (base === undefined || botY < base) colBase.set(k, botY);
+      }
+    }
+    for (const b of boxes) {
+      if (b.h > COLUMN_MASK_LAYERS) {
+        for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) colFull.add(columnKey(wx, wz));
+        continue;
+      }
+      const bits = POW2[b.h] - 1;
+      for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+        const k = columnKey(wx, wz);
+        if (colFull.has(k)) continue;
+        const off = b.y - colBase.get(k);
+        if (off < 0 || off + b.h > COLUMN_MASK_LAYERS) { colFull.add(k); continue; }
+        colMask.set(k, (colMask.get(k) ?? 0) + bits * POW2[off]);
+      }
     }
     const groundCache = this.groundCache;
     const groundTop = (wx, wz) => {
       const k = columnKey(wx, wz);
       let v = groundCache.get(k);
-      if (v === undefined) {
-        v = this.world.columnTop(wx, wz);
-        groundCache.set(k, v);
-      }
+      if (v === undefined) { v = this.world.columnTop(wx, wz); groundCache.set(k, v); }
       return v;
     };
     const edited = edits > 0;
-    // Snapshot water test from the column mask: O(1) and exact; a column taller
-    // than COLUMN_MASK_LAYERS falls back to the box index.
-    const waterInSnapshot = (wx, wy, wz, k) => {
-      const base = colBase.get(k);
-      if (base === undefined || wy < base) return false;
-      const mask = colMask.get(k);
-      if (mask === 0) return this.waterAt(wx, wy, wz);
-      const off = wy - base;
-      return off < COLUMN_MASK_LAYERS && Math.floor(mask / POW2[off]) % 2 === 1;
-    };
-    // Snapshot air test. Above the ground top only water can block the cell;
-    // at or below it the cell is solid, unless the world holds edits (dug
-    // holes or placed block) and the boxel color must be read.
-    const air = (wx, wy, wz, gt) => {
+    const waterSnap = (wx, wy, wz) => {
       const k = columnKey(wx, wz);
-      if (wy > gt) return !waterInSnapshot(wx, wy, wz, k);
-      if (!edited) return false;
-      return this.world.colorAt(wx, wy, wz) === 0 && !this.waterAt(wx, wy, wz);
+      if (colFull.has(k)) return this.waterAt(wx, wy, wz);
+      const base = colBase.get(k);
+      if (base === undefined) return false;
+      const off = wy - base;
+      if (off < 0 || off >= COLUMN_MASK_LAYERS) return false;
+      return Math.floor(colMask.get(k) / POW2[off]) % 2 === 1;
+    };
+    const stateAt = (wx, wy, wz) => {
+      const gt = groundTop(wx, wz);
+      if (wy > gt) return waterSnap(wx, wy, wz) ? 2 : 0;
+      const c = edited ? this.world.colorAt(wx, wy, wz) : 1;
+      if (c !== 0) return 1;
+      return waterSnap(wx, wy, wz) ? 2 : 0;
     };
 
-    const proposals = [];
+    // Pressure layers: each box splits into layers of WATER_PRESSURE_LAYER_BOXELS.
+    const LAYER = WATER_PRESSURE_LAYER_BOXELS;
+    const nodeBox = [], nodeY0 = [], nodeH = [];
+    const boxNodes = new Map();
+    for (const b of boxes) {
+      const n = Math.ceil(b.h / LAYER);
+      const first = nodeBox.length;
+      for (let j = 0; j < n; j++) {
+        nodeBox.push(b); nodeY0.push(j * LAYER); nodeH.push(Math.min(LAYER, b.h - j * LAYER));
+      }
+      boxNodes.set(b.id, {first, n});
+    }
+    const N = nodeBox.length;
+    const nodeYc = new Float64Array(N);
+    for (let i = 0; i < N; i++) nodeYc[i] = nodeBox[i].y + nodeY0[i] + nodeH[i] * 0.5;
+    const fa = [], fb = [], fnx = [], fny = [], fnz = [], fA = [], fC = [], fK = [], fGrav = [], fOff = [];
+    const air = new Array(N), sol = new Array(N);
+    for (let i = 0; i < N; i++) { air[i] = new Int32Array(6); sol[i] = new Int32Array(6); }
+    // Face gravity term: the hydrostatic part of the pressure jump pays for
+    // the node center height difference. Face pressure offset: hydrostatic
+    // pressure evaluated at the face center elevation, not the average of the
+    // two node centers. Both vanish in a level pool for any box heights.
+    const addFace = (a, b, nx, ny, nz, cells, dM, dBox, yfB) => {
+      const A = cells * H2;
+      fa.push(a); fb.push(b); fnx.push(nx); fny.push(ny); fnz.push(nz);
+      fA.push(A); fK.push(dt / (RHO * dM)); fC.push(A * dt / (RHO * dM));
+      fGrav.push(ny === 0 ? -GRAVITY * dt * (nodeYc[b] - nodeYc[a]) / dBox : 0);
+      fOff.push(0.5 * RHO * GRAVITY * P * (nodeYc[a] + nodeYc[b] - 2 * yfB));
+    };
+    for (const b of boxes) {
+      const {first, n} = boxNodes.get(b.id);
+      const area = b.w * b.l;
+      for (let j = 0; j + 1 < n; j++) {
+        const dBox = (nodeH[first + j] + nodeH[first + j + 1]) * 0.5;
+        addFace(first + j, first + j + 1, 0, 1, 0, area, dBox * P, dBox, b.y + nodeY0[first + j + 1]);
+      }
+    }
+    const contactY = (A, B, sign) => {
+      const na = boxNodes.get(A.id), nb = boxNodes.get(B.id);
+      const a = sign > 0 ? na.first + na.n - 1 : na.first;
+      const b = sign > 0 ? nb.first : nb.first + nb.n - 1;
+      const ox = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+      const oz = Math.min(A.z + A.l, B.z + B.l) - Math.max(A.z, B.z);
+      const dBox = (nodeH[a] + nodeH[b]) * 0.5;
+      addFace(a, b, 0, sign, 0, ox * oz, dBox * P, dBox, sign > 0 ? A.y + A.h : B.y + B.h);
+    };
+    const contactXZ = (A, B, axis, sign) => {
+      const na = boxNodes.get(A.id), nb = boxNodes.get(B.id);
+      const dBox = (axis === 0 ? A.w + B.w : A.l + B.l) * 0.5;
+      const d = dBox * P;
+      const y0 = Math.max(A.y, B.y), y1 = Math.min(A.y + A.h, B.y + B.h);
+      const t0 = axis === 0 ? Math.max(A.z, B.z) : Math.max(A.x, B.x);
+      const t1 = axis === 0 ? Math.min(A.z + A.l, B.z + B.l) : Math.min(A.x + A.w, B.x + B.w);
+      const tilt = t1 - t0;
+      if (tilt <= 0) return;
+      for (let ia = 0; ia < na.n; ia++) {
+        const i = na.first + ia, ay0 = A.y + nodeY0[i], ay1 = ay0 + nodeH[i];
+        const oy0 = Math.max(ay0, y0), oy1 = Math.min(ay1, y1);
+        if (oy1 <= oy0) continue;
+        for (let ib = 0; ib < nb.n; ib++) {
+          const j = nb.first + ib, by0 = B.y + nodeY0[j], by1 = by0 + nodeH[j];
+          const o0 = Math.max(oy0, by0), o1 = Math.min(oy1, by1);
+          if (o1 <= o0) continue;
+          addFace(i, j, axis === 0 ? sign : 0, 0, axis === 2 ? sign : 0, (o1 - o0) * tilt, d, dBox, (o0 + o1) * 0.5);
+        }
+      }
+    };
+    // Candidate neighbours come from the column lists: boxes stacked in the
+    // same column and boxes in the columns just outside the box faces. This
+    // keeps contact detection linear when thousands of small boxes share one
+    // boxel hash cell.
+    for (const A of boxes) {
+      const cand = new Set();
+      const addList = list => { if (list) for (const B of list) if (B.id !== A.id) cand.add(B.id); };
+      for (let wz = A.z; wz < A.z + A.l; wz++) for (let wx = A.x; wx < A.x + A.w; wx++) {
+        const own = colBoxes.get(columnKey(wx, wz));
+        if (own.length > 1) addList(own);
+        if (wx === A.x) addList(colBoxes.get(columnKey(wx - 1, wz)));
+        if (wx === A.x + A.w - 1) addList(colBoxes.get(columnKey(wx + 1, wz)));
+        if (wz === A.z) addList(colBoxes.get(columnKey(wx, wz - 1)));
+        if (wz === A.z + A.l - 1) addList(colBoxes.get(columnKey(wx, wz + 1)));
+      }
+      for (const id of [...cand].sort((a, b) => a - b)) {
+        if (id <= A.id) continue;
+        const B = this.boxes.get(id);
+        if (!B || A.z > B.z + B.l || B.z > A.z + A.l || A.y > B.y + B.h || B.y > A.y + A.h) continue;
+        if (A.x + A.w === B.x) contactXZ(A, B, 0, 1);
+        else if (B.x + B.w === A.x) contactXZ(A, B, 0, -1);
+        else if (A.x < B.x + B.w && B.x < A.x + A.w) {
+          if (A.y + A.h === B.y) contactY(A, B, 1);
+          else if (B.y + B.h === A.y) contactY(A, B, -1);
+          else if (A.z + A.l === B.z) contactXZ(A, B, 2, 1);
+          else if (B.z + B.l === A.z) contactXZ(A, B, 2, -1);
+        }
+      }
+    }
+    // Air and solid face cells per node layer: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
+    // A side air face cell at (nx, wy, nz) counts only when the donor column
+    // head is at least WATER_MIN_HEAD above the support under that cell. Other
+    // side air cells are zero-flux planes, so a one-Planck film on flat ground
+    // is stable while deep water can leave through a gap under an obstacle.
+    const sideOpen = (nx, wy, nz, topYc) => {
+      if (topYc === undefined) return false;
+      let fy = wy - 1;
+      while (fy > wy - 64 && stateAt(nx, fy, nz) === 0) fy--;
+      return topYc - fy >= WATER_MIN_HEAD;
+    };
+    for (const b of boxes) {
+      const {first, n} = boxNodes.get(b.id);
+      const topN = first + n - 1, botN = first;
+      for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) {
+        const st = stateAt(wx, b.y + b.h, wz);
+        if (st !== 2) (st === 0 ? air[topN] : sol[topN])[2]++;
+        const sb = stateAt(wx, b.y - 1, wz);
+        if (sb !== 2) (sb === 0 ? air[botN] : sol[botN])[3]++;
+      }
+      for (let j = 0; j < n; j++) {
+        const i = first + j, y0 = b.y + nodeY0[i], y1 = y0 + nodeH[i];
+        for (let wz = b.z; wz < b.z + b.l; wz++) for (let wy = y0; wy < y1; wy++) {
+          const wxl = b.x + b.w - 1, txl = top.get(columnKey(wxl, wz));
+          let st = stateAt(b.x + b.w, wy, wz);
+          if (st === 1) sol[i][0]++;
+          else if (st === 0 && sideOpen(b.x + b.w, wy, wz, txl)) air[i][0]++;
+          st = stateAt(b.x - 1, wy, wz);
+          const txl0 = top.get(columnKey(b.x, wz));
+          if (st === 1) sol[i][1]++;
+          else if (st === 0 && sideOpen(b.x - 1, wy, wz, txl0)) air[i][1]++;
+        }
+        for (let wx = b.x; wx < b.x + b.w; wx++) for (let wy = y0; wy < y1; wy++) {
+          const wzl = b.z + b.l - 1, tzl = top.get(columnKey(wx, wzl));
+          let st = stateAt(wx, wy, b.z + b.l);
+          if (st === 1) sol[i][4]++;
+          else if (st === 0 && sideOpen(wx, wy, b.z + b.l, tzl)) air[i][4]++;
+          st = stateAt(wx, wy, b.z - 1);
+          const tzl0 = top.get(columnKey(wx, b.z));
+          if (st === 1) sol[i][5]++;
+          else if (st === 0 && sideOpen(wx, wy, b.z - 1, tzl0)) air[i][5]++;
+        }
+      }
+    }
+    const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const halfAxis = i => [nodeBox[i].w * 0.5, nodeH[i] * 0.5, nodeBox[i].l * 0.5];
+    // Open components: any component with at least one free-surface face.
+    const parent = new Int32Array(N);
+    for (let i = 0; i < N; i++) parent[i] = i;
+    const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    for (let f = 0; f < fa.length; f++) {
+      const ra = find(fa[f]), rb = find(fb[f]);
+      if (ra !== rb) parent[ra] = rb;
+    }
+    const compOpen = new Map();
+    for (let i = 0; i < N; i++) {
+      for (let d = 0; d < 6; d++) if (air[i][d]) { compOpen.set(find(i), 1); break; }
+    }
+    const open = new Uint8Array(N), openBox = new Set();
+    for (let i = 0; i < N; i++) {
+      if (compOpen.get(find(i))) { open[i] = 1; openBox.add(nodeBox[i].id); }
+    }
+    // Gravity on open components; closed components cannot flow (wall reaction).
+    const G = [0, 0, 0], Bimp = [0, 0, 0];
+    for (const id of openBox) {
+      const box = this.boxes.get(id), m = this._mass(box);
+      const v = motion.get(id) ?? ZERO;
+      motion.set(id, {vx: v.vx, vy: v.vy - GRAVITY * dt, vz: v.vz});
+      G[1] -= m * GRAVITY * dt;
+    }
+    for (const box of boxes) {
+      if (openBox.has(box.id)) continue;
+      const v = motion.get(box.id);
+      if (!v || (!v.vx && !v.vy && !v.vz)) continue;
+      const m = this._mass(box);
+      Bimp[0] -= m * v.vx; Bimp[1] -= m * v.vy; Bimp[2] -= m * v.vz;
+      motion.set(box.id, {vx: 0, vy: 0, vz: 0});
+    }
+    // Viscous pairwise momentum exchange across water-water contacts (conserves momentum).
+    for (let f = 0; f < fa.length; f++) {
+      const A = nodeBox[fa[f]], Bb = nodeBox[fb[f]];
+      if (A.id === Bb.id) continue;
+      const va = motion.get(A.id), vb = motion.get(Bb.id);
+      if (!va || !vb) continue;
+      const nx = fnx[f], ny = fny[f], nz = fnz[f];
+      const du = (vb.vx - va.vx) * nx + (vb.vy - va.vy) * ny + (vb.vz - va.vz) * nz;
+      if (du === 0) continue;
+      const ma = this._mass(A), mb = this._mass(Bb);
+      const J = WATER_VISCOSITY * (ma * mb / (ma + mb)) * du;
+      va.vx += J / ma * nx; va.vy += J / ma * ny; va.vz += J / ma * nz;
+      vb.vx -= J / mb * nx; vb.vy -= J / mb * ny; vb.vz -= J / mb * nz;
+    }
+    // System: diag p_i + sum_faces C (p_i - p_j) = -sum A u*.
+    const diag = new Float64Array(N), rhs = new Float64Array(N), fU = new Float64Array(fa.length);
+    for (let f = 0; f < fa.length; f++) {
+      const a = fa[f], b = fb[f];
+      const va = motion.get(nodeBox[a].id) ?? ZERO, vb = motion.get(nodeBox[b].id) ?? ZERO;
+      const u = 0.5 * ((va.vx + vb.vx) * fnx[f] + (va.vy + vb.vy) * fny[f] + (va.vz + vb.vz) * fnz[f]) + fGrav[f];
+      fU[f] = u;
+      diag[a] += fC[f]; diag[b] += fC[f];
+      rhs[a] -= fA[f] * u; rhs[b] += fA[f] * u;
+    }
+    for (let i = 0; i < N; i++) {
+      const b = nodeBox[i], v = motion.get(b.id) ?? ZERO, half = halfAxis(i);
+      for (let d = 0; d < 6; d++) {
+        const cnt = air[i][d];
+        if (!cnt) continue;
+        const dir = DIRS[d];
+        const dist = half[d < 2 ? 0 : d < 4 ? 1 : 2] * P;
+        const A = cnt * H2, C = A * dt / (RHO * dist);
+        diag[i] += C;
+        rhs[i] -= A * (v.vx * dir[0] + v.vy * dir[1] + v.vz * dir[2]);
+      }
+    }
+    // Jacobi preconditioned CG on open nodes; closed nodes hold p = 0.
+    const p = new Float64Array(N);
+    const list = [];
+    for (let i = 0; i < N; i++) if (open[i]) list.push(i);
+    const M = list.length;
+    const pos = new Int32Array(N).fill(-1);
+    for (let k = 0; k < M; k++) pos[list[k]] = k;
+    const ofa = [], ofb = [], ofC = [];
+    for (let f = 0; f < fa.length; f++) {
+      if (pos[fa[f]] < 0) continue;
+      ofa.push(pos[fa[f]]); ofb.push(pos[fb[f]]); ofC.push(fC[f]);
+    }
+    let iterations = 0, residual = 0;
+    if (M > 0) {
+      const r = new Float64Array(M), zv = new Float64Array(M), dv = new Float64Array(M), av = new Float64Array(M);
+      let b2 = 0;
+      for (let k = 0; k < M; k++) { r[k] = rhs[list[k]]; b2 += r[k] * r[k]; }
+      const bnorm = Math.sqrt(b2);
+      if (bnorm > 1e-18) {
+        for (let k = 0; k < M; k++) { zv[k] = r[k] / diag[list[k]]; dv[k] = zv[k]; }
+        let rz = 0;
+        for (let k = 0; k < M; k++) rz += r[k] * zv[k];
+        const tol = WATER_PRESSURE_TOLERANCE * bnorm;
+        while (iterations < WATER_PRESSURE_MAX_ITERATIONS) {
+          iterations++;
+          for (let k = 0; k < M; k++) av[k] = diag[list[k]] * dv[k];
+          for (let f = 0; f < ofa.length; f++) {
+            const a = ofa[f], b = ofb[f], c = ofC[f];
+            av[a] -= c * dv[b]; av[b] -= c * dv[a];
+          }
+          let dAv = 0;
+          for (let k = 0; k < M; k++) dAv += dv[k] * av[k];
+          if (!(dAv > 0)) break;
+          const alpha = rz / dAv;
+          let nr2 = 0;
+          for (let k = 0; k < M; k++) {
+            p[list[k]] += alpha * dv[k]; r[k] -= alpha * av[k]; nr2 += r[k] * r[k];
+          }
+          if (Math.sqrt(nr2) <= tol) break;
+          for (let k = 0; k < M; k++) zv[k] = r[k] / diag[list[k]];
+          let rz2 = 0;
+          for (let k = 0; k < M; k++) rz2 += r[k] * zv[k];
+          const beta = rz2 / rz; rz = rz2;
+          for (let k = 0; k < M; k++) dv[k] = zv[k] + beta * dv[k];
+        }
+        let rn2 = 0;
+        for (let k = 0; k < M; k++) rn2 += r[k] * r[k];
+        residual = Math.sqrt(rn2) / bnorm;
+      }
+    }
+    this.pressureInfo = {residual, iterations, nodes: N, faces: fa.length, open: M};
+    // Projected face velocities: fU on water-water faces, uDir on free faces.
+    // A box velocity is the mean of its projected face velocities along each
+    // axis; solid faces contribute zero. Momentum transport and the pressure
+    // solve then share one velocity field.
+    for (let f = 0; f < fa.length; f++) {
+      const a = fa[f], b = fb[f];
+      fU[f] += fK[f] * (p[a] - p[b]);
+    }
+    const tent = new Map();
+    for (const b of boxes) { const v = motion.get(b.id); if (v) tent.set(b.id, v); }
+    const uDir = new Array(N);
+    for (let i = 0; i < N; i++) {
+      const b = nodeBox[i], v = tent.get(b.id) ?? ZERO, half = halfAxis(i);
+      const ud = new Float64Array(6);
+      for (let d = 0; d < 6; d++) {
+        const dir = DIRS[d];
+        const dist = half[d < 2 ? 0 : d < 4 ? 1 : 2] * P;
+        ud[d] = v.vx * dir[0] + v.vy * dir[1] + v.vz * dir[2] + (dt / (RHO * dist)) * p[i];
+      }
+      uDir[i] = ud;
+    }
+    const vs = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+    const vc = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+    for (let f = 0; f < fa.length; f++) {
+      const a = fa[f], b = fb[f];
+      let axis = 0, val = fU[f] * fnx[f];
+      if (fny[f] !== 0) { axis = 1; val = fU[f] * fny[f]; }
+      else if (fnz[f] !== 0) { axis = 2; val = fU[f] * fnz[f]; }
+      vs[axis][a] += val; vc[axis][a]++;
+      vs[axis][b] += val; vc[axis][b]++;
+    }
+    for (let i = 0; i < N; i++) {
+      const ud = uDir[i];
+      for (let d = 0; d < 6; d++) {
+        const dir = DIRS[d];
+        const axis = dir[0] !== 0 ? 0 : dir[1] !== 0 ? 1 : 2;
+        if (air[i][d]) { vs[axis][i] += ud[d] * dir[axis]; vc[axis][i]++; }
+        else if (sol[i][d]) { vc[axis][i]++; }
+      }
+    }
+    for (const b of boxes) {
+      if (!openBox.has(b.id)) continue;
+      const {first, n} = boxNodes.get(b.id);
+      const m = this._mass(b), v = motion.get(b.id) ?? ZERO;
+      let cxs = 0, cxc = 0, cys = 0, cyc = 0, czs = 0, czc = 0;
+      let x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+      let axs = 0, ays = 0, azs = 0;
+      for (let j = 0; j < n; j++) {
+        const i = first + j, si = sol[i];
+        cxs += vs[0][i]; cxc += vc[0][i]; cys += vs[1][i]; cyc += vc[1][i]; czs += vs[2][i]; czc += vc[2][i];
+        if (si[0]) x1 = 1; if (si[1]) x0 = 1; if (si[2]) y1 = 1; if (si[3]) y0 = 1;
+        if (si[4]) z1 = 1; if (si[5]) z0 = 1;
+        axs += si[0] + si[1]; ays += si[2] + si[3]; azs += si[4] + si[5];
+      }
+      let vx = cxc ? cxs / cxc : 0, vy = cyc ? cys / cyc : 0, vz = czc ? czs / czc : 0;
+      // No penetration into solid faces: a supported box cannot move into its wall.
+      if (x1 && vx > 0) vx = 0; if (x0 && vx < 0) vx = 0;
+      if (y1 && vy > 0) vy = 0; if (y0 && vy < 0) vy = 0;
+      if (z1 && vz > 0) vz = 0; if (z0 && vz < 0) vz = 0;
+      // Wall shear drag: solid faces damp the tangential velocity of the box.
+      const cw = WATER_WALL_FRICTION * dt * H2 / m;
+      if (cw > 0) {
+        if (ays + azs) vx /= 1 + cw * (ays + azs);
+        if (axs + azs) vy /= 1 + cw * (axs + azs);
+        if (axs + ays) vz /= 1 + cw * (axs + ays);
+      }
+      if (Math.hypot(vx, vy, vz) < WATER_REST_SPEED) { vx = 0; vy = 0; vz = 0; }
+      Bimp[0] += m * (vx - v.vx); Bimp[1] += m * (vy - v.vy); Bimp[2] += m * (vz - v.vz);
+      motion.set(b.id, {vx, vy, vz});
+    }
+    this.ledger.gravity[0] += G[0]; this.ledger.gravity[1] += G[1]; this.ledger.gravity[2] += G[2];
+    this.ledger.boundary[0] += Bimp[0]; this.ledger.boundary[1] += Bimp[1]; this.ledger.boundary[2] += Bimp[2];
 
-    // 1. Gravity: a column falls free when water in it has air directly below.
-    //    Advance its speed and sub-Planck residual once per substep; every
-    //    other column drops its fall state and rests. Each free rectangle of a
-    //    box bottom then moves down as one whole-height block.
-    const freeCols = new Set();
-    /** Box id -> `{free, anyFree}`: free footprint mask, built once per substep. */
-    const grids = new Map();
-    for (const B of boxes) {
-      const W = B.w, L = B.l;
-      let free = null, anyFree = false;
-      for (let lz = 0; lz < L; lz++) {
-        const wz = B.z + lz;
-        for (let lx = 0; lx < W; lx++) {
-          const wx = B.x + lx;
-          if (air(wx, B.y - 1, wz, groundTop(wx, wz))) {
-            if (!free) free = new Uint8Array(W * L);
-            free[lx + lz * W] = 1;
-            anyFree = true;
-            freeCols.add(columnKey(wx, wz));
-          }
-        }
-      }
-      if (anyFree) grids.set(B.id, {free, anyFree});
-    }
-    for (const k of [...this.fall.keys()]) if (!freeCols.has(k)) this.fall.delete(k);
-    for (const k of freeCols) {
-      let state = this.fall.get(k);
-      if (!state) {
-        state = {v: 0, r: 0};
-        this.fall.set(k, state);
-      }
-      state.v += GRAVITY * dt;
-      state.r += state.v * dt / P;
-    }
-    for (const B of boxes) {
-      const grid = grids.get(B.id);
-      if (!grid) continue;
-      const {free} = grid;
-      const W = B.w, L = B.l;
-      const used = new Uint8Array(W * L);
-      for (let lz = 0; lz < L; lz++) {
-        for (let lx = 0; lx < W; lx++) {
-          const i = lx + lz * W;
-          if (!free[i] || used[i]) continue;
-          let rw = 1;
-          while (lx + rw < W && free[i + rw] && !used[i + rw]) rw++;
-          let rl = 1;
-          grow: while (lz + rl < L) {
-            const row = i + rl * W;
-            for (let k = 0; k < rw; k++) if (!free[row + k] || used[row + k]) break grow;
-            rl++;
-          }
-          for (let j = 0; j < rl; j++) for (let k = 0; k < rw; k++) used[i + k + j * W] = 1;
-          let minR = Infinity;
-          for (let j = 0; j < rl; j++) {
-            for (let k = 0; k < rw; k++) {
-              const r = this.fall.get(columnKey(B.x + lx + k, B.z + lz + j))?.r ?? 0;
-              if (r < minR) minR = r;
-            }
-          }
-          const layers = Math.min(WATER_MAX_FALL_LAYERS, B.h, Math.floor(minR));
-          if (layers < 1) continue;
-          let fit = 0;
-          for (let k = layers; k >= 1 && fit === 0; k--) {
-            let clear = true;
-            scan: for (let j = 0; j < rl; j++) {
-              for (let ii = 0; ii < rw; ii++) {
-                const wx = B.x + lx + ii, wz = B.z + lz + j;
-                const gt = groundTop(wx, wz);
-                for (let wy = B.y - k; wy < B.y; wy++) {
-                  if (!air(wx, wy, wz, gt)) {
-                    clear = false;
-                    break scan;
-                  }
-                }
-              }
-            }
-            if (clear) fit = k;
-          }
-          if (fit < 1) continue;
-          proposals.push({
-            kind: 'fall',
-            remove: {x: B.x + lx, y: B.y, z: B.z + lz, w: rw, h: B.h, l: rl},
-            insert: {x: B.x + lx, y: B.y - fit, z: B.z + lz, w: rw, h: B.h, l: rl},
-            columns: {x: B.x + lx, z: B.z + lz, w: rw, l: rl},
-            layers: fit
-          });
-        }
-      }
-    }
-
-    // 2. Free-surface side flow: a one-Planck-thick top edge strip moves one
-    //    Planck sideways across each face when the donor surface is at least
-    //    WATER_MIN_HEAD Plancks above the neighbor surface and the cell is air.
-    for (const B of boxes) {
-      const wy = B.y + B.h - 1;
-      const head = (dx, dz, nx, nz) => {
-        // Only the highest water cell of the column can flow; a lower box in a
-        // stack must not donate the same layer twice in one substep.
-        const td = top.get(columnKey(dx, dz));
-        if (td !== wy) return false;
-        // A floating cell falls first: only a supported top cell flows sideways.
-        if (wy === B.y && air(dx, wy - 1, dz, groundTop(dx, dz))) return false;
-        const sd = td + 1;
-        const sn = Math.max(groundTop(nx, nz), top.get(columnKey(nx, nz)) ?? -1) + 1;
-        if (sd < sn + WATER_MIN_HEAD) return false;
-        return air(nx, wy, nz, groundTop(nx, nz));
-      };
-      // +X face
-      let run = -1;
-      for (let wz = B.z; wz <= B.z + B.l; wz++) {
-        const ok = wz < B.z + B.l && head(B.x + B.w - 1, wz, B.x + B.w, wz);
-        if (ok) { if (run < 0) run = wz; }
-        else if (run >= 0) {
-          proposals.push({
-            kind: 'side',
-            remove: {x: B.x + B.w - 1, y: wy, z: run, w: 1, h: 1, l: wz - run},
-            insert: {x: B.x + B.w, y: wy, z: run, w: 1, h: 1, l: wz - run}
-          });
-          run = -1;
-        }
-      }
-      // -X face
-      run = -1;
-      for (let wz = B.z; wz <= B.z + B.l; wz++) {
-        const ok = wz < B.z + B.l && head(B.x, wz, B.x - 1, wz);
-        if (ok) { if (run < 0) run = wz; }
-        else if (run >= 0) {
-          proposals.push({
-            kind: 'side',
-            remove: {x: B.x, y: wy, z: run, w: 1, h: 1, l: wz - run},
-            insert: {x: B.x - 1, y: wy, z: run, w: 1, h: 1, l: wz - run}
-          });
-          run = -1;
-        }
-      }
-      // +Z face
-      run = -1;
-      for (let wx = B.x; wx <= B.x + B.w; wx++) {
-        const ok = wx < B.x + B.w && head(wx, B.z + B.l - 1, wx, B.z + B.l);
-        if (ok) { if (run < 0) run = wx; }
-        else if (run >= 0) {
-          proposals.push({
-            kind: 'side',
-            remove: {x: run, y: wy, z: B.z + B.l - 1, w: wx - run, h: 1, l: 1},
-            insert: {x: run, y: wy, z: B.z + B.l, w: wx - run, h: 1, l: 1}
-          });
-          run = -1;
-        }
-      }
-      // -Z face
-      run = -1;
-      for (let wx = B.x; wx <= B.x + B.w; wx++) {
-        const ok = wx < B.x + B.w && head(wx, B.z, wx, B.z - 1);
-        if (ok) { if (run < 0) run = wx; }
-        else if (run >= 0) {
-          proposals.push({
-            kind: 'side',
-            remove: {x: run, y: wy, z: B.z, w: wx - run, h: 1, l: 1},
-            insert: {x: run, y: wy, z: B.z - 1, w: wx - run, h: 1, l: 1}
-          });
-          run = -1;
-        }
-      }
-    }
-
-    // 3. Validate and commit each paired proposal in order; merge touched boxes.
-    let transfers = 0, unitsMoved = 0;
+    // Flux transport from the free-surface velocities. Residuals are per column.
+    const nodeOf = (box, wy) => boxNodes.get(box.id).first + Math.floor((wy - box.y) / LAYER);
+    const cell = (x, y, z) => ({x, y, z, w: 1, h: 1, l: 1});
+    const sideKey = (k, d) => k * 4 + (d === 0 ? 0 : d === 1 ? 1 : d === 4 ? 2 : 3);
+    const prune = (map) => { for (const key of [...map.keys()]) if (!top.has(key)) map.delete(key); };
+    prune(this.fall); prune(this.riseRes); prune(this.recedeRes);
+    for (const key of [...this.sideRes.keys()]) { const k = Math.floor(key / 4); if (!top.has(k)) this.sideRes.delete(key); }
+    let transfers = 0, unitsMoved = 0, maxFlux = 0;
+    const MAX_RESIDUAL = 4;
     const inserted = [];
-    for (const prop of proposals) {
-      if (prop.kind === 'fall') {
-        // A lower box may already have spent the column residual this substep.
-        let ready = true;
-        scan: for (let wz = prop.columns.z; wz < prop.columns.z + prop.columns.l; wz++) {
-          for (let wx = prop.columns.x; wx < prop.columns.x + prop.columns.w; wx++) {
-            if ((this.fall.get(columnKey(wx, wz))?.r ?? 0) < prop.layers - 1e-9) {
-              ready = false;
-              break scan;
+    const removes = [], inserts = [];
+    for (const [k, topY] of top) {
+      // Decode the column from its key: k = (wx + 2^24) * 2^25 + (wz + 2^24).
+      const wx = Math.floor(k / 33554432) - 16777216, wz = (k % 33554432) - 16777216;
+      const botY = bot.get(k);
+      const bT = topBox.get(k);
+      const iT = nodeOf(bT, topY);
+      const udT = uDir[iT];
+      // The lowest box in the column with air below is the bottom of a floating
+      // segment. A supported column has none (ground or water below every box).
+      const list = colBoxes.get(k);
+      let floatBox = null;
+      if (list.length === 1) {
+        if (stateAt(wx, list[0].y - 1, wz) === 0) floatBox = list[0];
+      } else {
+        list.sort((a, b) => a.y - b.y);
+        for (const b of list) if (stateAt(wx, b.y - 1, wz) === 0) { floatBox = b; break; }
+      }
+      if (floatBox) {
+        // A floating segment falls as one: remove its top cell, insert below its bottom.
+        let segTop = floatBox.y + floatBox.h - 1;
+        if (list.length > 1) {
+          for (let j = list.indexOf(floatBox) + 1; j < list.length; j++) {
+            if (list[j].y === segTop + 1) segTop = list[j].y + list[j].h - 1; else break;
+          }
+        }
+        const udB = uDir[nodeOf(floatBox, floatBox.y)];
+        if (Math.abs(udB[3]) > maxFlux) maxFlux = Math.abs(udB[3]);
+        const rate = udB[3] * dt / P;
+        let state = this.fall.get(k);
+        if (!state) { state = {v: 0, r: 0}; this.fall.set(k, state); }
+        if (rate > 0) state.r = Math.min(MAX_RESIDUAL + WATER_MAX_FALL_LAYERS, state.r + rate);
+        let moved = 0, tY = segTop, bY = floatBox.y;
+        const cap = Math.min(WATER_MAX_FALL_LAYERS, Math.floor(state.r));
+        for (; moved < cap; moved++) {
+          const id = this._commitTransfer(cell(wx, tY, wz), cell(wx, bY - 1, wz));
+          if (id < 0) break;
+          inserted.push(id); transfers++; unitsMoved++;
+          state.r -= 1; tY--; bY--;
+        }
+        if (state.r <= 1e-9) state.r = 0;
+      } else {
+        this.fall.delete(k);
+        if (stateAt(wx, topY + 1, wz) === 0) {
+          const u = udT[2];
+          if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
+          if (u > 0) {
+            let res = Math.min(MAX_RESIDUAL, (this.riseRes.get(k) ?? 0) + u * dt / P);
+            while (res >= 1) {
+              res -= 1;
+              inserts.push({cell: cell(wx, topY + 1, wz), map: this.riseRes, key: k});
+            }
+            if (res > 0) this.riseRes.set(k, res); else this.riseRes.delete(k);
+          } else if (u < 0) {
+            const res = Math.min(MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P);
+            this.recedeRes.set(k, res);
+          }
+        }
+        for (const d of [0, 1, 4, 5]) {
+          const dir = DIRS[d];
+          const nx = wx + dir[0], nz = wz + dir[2];
+          if (stateAt(nx, topY, nz) !== 0) continue;
+          if (!sideOpen(nx, topY, nz, topY)) continue;
+          const u = udT[d];
+          if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
+          const sk = sideKey(k, d);
+          if (u > 0) {
+            let res = Math.min(MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
+            while (res >= 1) {
+              res -= 1;
+              inserts.push({cell: cell(nx, topY, nz), map: this.sideRes, key: sk});
+            }
+            if (res > 0) this.sideRes.set(sk, res); else this.sideRes.delete(sk);
+          } else if (u < 0) {
+            this.recedeRes.set(k, Math.min(MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P));
+          }
+        }
+        // Side air cells below the column top: gaps, tunnels and cavities.
+        for (const b of list) {
+          for (const d of [0, 1, 4, 5]) {
+            const onFace = d === 0 ? wx === b.x + b.w - 1 : d === 1 ? wx === b.x : d === 4 ? wz === b.z + b.l - 1 : wz === b.z;
+            if (!onFace) continue;
+            const dir = DIRS[d];
+            const nx = wx + dir[0], nz = wz + dir[2];
+            for (let wy = b.y; wy < b.y + b.h; wy++) {
+              if (wy === topY) continue;
+              if (stateAt(nx, wy, nz) !== 0) continue;
+              if (!sideOpen(nx, wy, nz, topY)) continue;
+              const u = uDir[nodeOf(b, wy)][d];
+              if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
+              if (u <= 0) continue;
+              const sk = sideKey(k, d);
+              let res = Math.min(MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
+              while (res >= 1) {
+                res -= 1;
+                inserts.push({cell: cell(nx, wy, nz), map: this.sideRes, key: sk});
+              }
+              if (res > 0) this.sideRes.set(sk, res); else this.sideRes.delete(sk);
             }
           }
         }
-        if (!ready) continue;
       }
-      const id = this._commitTransfer(prop.remove, prop.insert);
-      if (id < 0) continue;
-      inserted.push(id);
-      transfers++;
-      unitsMoved += prop.remove.w * prop.remove.h * prop.remove.l;
-      if (prop.kind === 'fall') {
-        for (let wz = prop.columns.z; wz < prop.columns.z + prop.columns.l; wz++) {
-          for (let wx = prop.columns.x; wx < prop.columns.x + prop.columns.w; wx++) {
-            const state = this.fall.get(columnKey(wx, wz));
-            if (state) state.r = Math.max(0, state.r - prop.layers);
-          }
-        }
+      let rr = this.recedeRes.get(k) ?? 0;
+      while (rr >= 1) {
+        rr -= 1;
+        removes.push({cell: cell(wx, topY, wz), map: this.recedeRes, key: k});
       }
+      if (rr > 0) this.recedeRes.set(k, rr); else this.recedeRes.delete(k);
+    }
+    const order = (a, b) => a.cell.y - b.cell.y || a.cell.x - b.cell.x || a.cell.z - b.cell.z;
+    removes.sort(order); inserts.sort(order);
+    const pairs = Math.min(removes.length, inserts.length);
+    for (let i = 0; i < pairs; i++) {
+      const r = removes[i], s = inserts[i];
+      if (r.cell.x === s.cell.x && r.cell.y === s.cell.y && r.cell.z === s.cell.z) {
+        r.map.set(r.key, (r.map.get(r.key) ?? 0) + 1);
+        s.map.set(s.key, (s.map.get(s.key) ?? 0) + 1);
+        continue;
+      }
+      const id = this._commitTransfer(r.cell, s.cell);
+      if (id >= 0) { inserted.push(id); transfers++; unitsMoved++; }
+      else {
+        r.map.set(r.key, (r.map.get(r.key) ?? 0) + 1);
+        s.map.set(s.key, (s.map.get(s.key) ?? 0) + 1);
+      }
+    }
+    for (let i = pairs; i < removes.length; i++) {
+      const r = removes[i];
+      r.map.set(r.key, (r.map.get(r.key) ?? 0) + 1);
+    }
+    for (let i = pairs; i < inserts.length; i++) {
+      const s = inserts[i];
+      s.map.set(s.key, (s.map.get(s.key) ?? 0) + 1);
     }
     for (const id of inserted) if (this.boxes.has(id)) this.mergeNeighbors(id);
-    return {transfers, unitsMoved};
+
+    const speeds = this.speedStats();
+    if (transfers === 0 && speeds.max === 0 && maxFlux < WATER_REST_SPEED) this.quiet++;
+    else this.quiet = 0;
+    if (this.quiet >= WATER_SLEEP_STEPS) this.asleep = true;
+    return {transfers, unitsMoved, solved: M > 0, iterations, residual, maxSpeed: speeds.max, meanSpeed: speeds.mean};
   }
 
   /**
