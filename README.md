@@ -6,6 +6,8 @@ The design is in [docs/DESIGN.md](docs/DESIGN.md). It states the model, the addr
 
 ## Current build
 
+**Status: proof of concept.** The cubic-pixel world, its boxel sea with the player-reactive ocean patch, and the fixed terrain renderer are the proof of concept baseline (the see-through pixels at crests and slopes are gone). The next step is frame speed.
+
 The shipped web and Android entry (`web/src/main.js`) starts the cubic-pixel atomic-volume world in `web/src/game/boxel-sandbox.js`. The full architecture spec is [docs/BOXEL.md](docs/BOXEL.md). The water simulation spec is [docs/WATER.md](docs/WATER.md): W1 (the sparse water box store and the shader water block), W2 (gravity, free-surface integer transport and residual accumulation), W3 (sparse layered pressure, momentum ledger and scripted solid moves) and W4 (waves, 13-direction surface cohesion, detached drops, ballistic movement, splash boxes, the boxel sea and the dynamic ocean patch that reacts to the player) are implemented; affine interior reduction and device profiling (W5) are design only.
 The world basis is the cubic pixel. A Planck is the atomic volumetric spatial unit: one 1 cm cube. A solid boxel fills one Planck and has a `color` property (an sRGB hex colour `0xRRGGBB`); a Mixel is a greedy box of solid boxels of one colour. `PLANCK_METRES` in `web/src/engine/boxel/boxel-spec.js` is fixed at `0.01` m (1 cm).
 **Architecture.** The world generator and streamer are a single-direction, data-oriented pipeline: each stage is a frozen data record plus pure functions, each stage imports only the stages before it, and nothing downstream is referenced from upstream. The consumers are OOP classes that read the records and never change them.
