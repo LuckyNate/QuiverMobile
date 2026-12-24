@@ -245,11 +245,11 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
     t += s;
     if (t > VIEW) break;
   }
-  // Catch-all for a ray that skimmed along a hillside until it ran out of
-  // steps before the view edge (for example along a long straight slope):
-  // when its closest point is still within the boxel band of the smooth
-  // surface, hit the hill there instead of showing a seam of sky through it.
-  if (nearT >= 0.0 && t <= VIEW) {
+  // Catch-all for a ray that skimmed a crest or a hillside and found no boxel
+  // hit (it ran out of steps, or it left the view above the lower ground
+  // behind): when its closest point is still within the boxel band of the
+  // smooth surface, hit the hill there instead of showing a seam of sky.
+  if (nearT >= 0.0) {
     float cn = cellSize(lodLevel(nearT));
     if (nearClear <= cn * 3.0) {
       vec3 qn = ro + rd * nearT;
