@@ -78,7 +78,17 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   float tz = az > 1e8 ? 1e9 : (((float(col.y) + (rd.z > 0.0 ? 1.0 : 0.0)) * c) - ro.z) / rd.z;
   float tEnter = t0;
   vec3 nEnter = vec3(0.0, 1.0, 0.0);
-  for (int i = 0; i < 24; i++) {
+  // Walk columns until a boxel hit or the far edge of the view; the grid
+  // coarsens with distance as the level of detail changes.
+  for (int i = 0; i < 2048; i++) {
+    if (tEnter >= VIEW) break;
+    int nk = lodLevel(tEnter);
+    if (nk != k) {
+      k = nk; c = cellSize(k);
+      col = ivec2(floor(q.xz / c));
+      tx = ax > 1e8 ? 1e9 : (((float(col.x) + (rd.x > 0.0 ? 1.0 : 0.0)) * c) - ro.x) / rd.x;
+      tz = az > 1e8 ? 1e9 : (((float(col.y) + (rd.z > 0.0 ? 1.0 : 0.0)) * c) - ro.z) / rd.z;
+    }
     float top = coarseTop(col, c);
     int hc = int(floor((top - FLOOR) / c + 0.5));
     // Do not stop at a column whose top is below the ray: on the far side
