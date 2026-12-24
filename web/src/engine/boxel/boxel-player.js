@@ -53,9 +53,9 @@ export class BoxelPlayer {
 
   /**
    * Highest solid column top under the footprint circle, in metres. Samples
-   * the circle on a 2 cm grid: the terrain has no steps bigger than that
-   * (slope < 0.2), so the top found is at most one cubic pixel under the
-   * highest boxel touching the footprint.
+   * the circle on a 2 cm grid: the terrain slope is below 0.75, so the top
+   * found is within about one 1 cm cube of the highest boxel touching the
+   * footprint.
    */
   floor(x, z) {
     const P = this.world.planck;

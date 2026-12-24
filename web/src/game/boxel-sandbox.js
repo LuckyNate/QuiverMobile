@@ -1,7 +1,7 @@
 /**
  * Boxel sandbox — the shipped experiment: a cubic-pixel world.
  *
- * A Planck is the atomic volumetric spatial unit: one cubic pixel. The world
+ * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world
  * is a boxel height field (web/src/engine/boxel/terrain-field.js) populated on
  * demand on the GPU from a seeded random curve: whatever lies below the curve
  * is solid. Each solid boxel fills one Planck and has a `color` property
@@ -10,22 +10,29 @@
  * cells are 1x1x1 Plancks, higher levels are boxel-averaged cells. Edits are
  * stored as colored boxels and greedy-merged into Mixel boxes for the GPU.
  *
- * Tap digs a cube of boxels (Dig) or places one against the hit face (Place).
- * A size slider sets the cube edge from 1 to BRUSH_MAX Plancks (1³ to 32³).
- * Walk, look, jump and fly work as in the simple sandbox.
+ * The crosshair aims: a tinted preview cube shows what a tap will edit. Tap
+ * digs the cube centered on the hit boxel (Dig) or places a cube against the
+ * hit face (Place). A size slider sets the cube edge from 1 to BRUSH_MAX
+ * Plancks (1 cm to 32 cm). Walk, look, jump and fly work as in the simple
+ * sandbox.
  */
 import {Controls} from '../engine/play/controls.js';
 import {
-  PLANCK_METRES, SCREEN_PIXEL_SIZE, FOCUS_METRES, LOD_LEVELS, VIEW_METRES,
-  AIR, PLACE_COLOR, BRUSH_MAX
+  PLANCK_METRES, LOD_LEVELS, VIEW_METRES, AIR, PLACE_COLOR, BRUSH_MAX
 } from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
 
-const FOV_Y = 68 * Math.PI / 180;
-const MM = (PLANCK_METRES * 1000).toFixed(2).replace(/\.?0+$/, '');
+const CM = Math.round(PLANCK_METRES * 100);
+/** Block edge in cubes the slider starts at: 8 cm (512 boxels). */
+const DEFAULT_BRUSH = 8;
+/** Dig and place reach from the eye in metres. */
+const REACH = 8;
+/** Preview tints: warm for dig, green-white for place. */
+const DIG_TINT = [1.0, 0.5, 0.3];
+const PLACE_TINT = [0.7, 1.0, 0.5];
 
 const MARKUP = `<style>
  *{box-sizing:border-box}body{touch-action:none;user-select:none;overscroll-behavior:none}
@@ -46,7 +53,7 @@ const MARKUP = `<style>
  #stick{width:110px;height:110px;position:relative;border-radius:50%;pointer-events:auto;background:#14272b57;touch-action:none}
  #stick i{position:absolute;top:34px;left:34px;width:40px;height:40px;border-radius:50%;background:#f4fff4a8;border:1px solid white;pointer-events:none}
  #movement{display:flex;gap:8px;align-items:end}#movement button{min-width:57px;min-height:53px}
- #target{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font:20px monospace;text-shadow:0 1px 3px black;pointer-events:none}
+ #target{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#ffffffa0;box-shadow:0 0 0 1px #0007;pointer-events:none}
  #hint{position:absolute;bottom:148px;left:50%;transform:translateX(-50%);padding:8px 13px;text-align:center;pointer-events:none;max-width:95%;width:max-content;font-size:12px}
  [hidden]{display:none!important}
  @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}#brush{width:136px;padding:6px 8px 7px}#brush input{width:116px}}
@@ -54,8 +61,8 @@ const MARKUP = `<style>
  </style>
  <canvas></canvas><header> <div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stream"></div><div id="stats"></div></div>
  <div id="actions"><div id="modes"><button id="mode">Dig</button><button id="home">Home</button></div>
- <label id="brush"><b id="size">Block 1³ = 1</b><input id="size-range" type="range" min="1" max="${BRUSH_MAX}" step="1" value="1" aria-label="Block size"></label></div></header>
- <div id="target">+</div><div id="hint"></div>
+ <label id="brush"><b id="size">Block ${DEFAULT_BRUSH} cm (${DEFAULT_BRUSH ** 3})</b><input id="size-range" type="range" min="1" max="${BRUSH_MAX}" step="1" value="${DEFAULT_BRUSH}" aria-label="Block size"></label></div></header>
+ <div id="target"></div><div id="hint"></div>
  <footer><div id="stick" aria-label="Movement joystick"><i></i></div><div id="movement">
  <button id="fly">Fly</button><button id="down" hidden>↓</button><button id="up">Jump</button>
  </div></footer>`;
@@ -113,16 +120,16 @@ export function startBoxelSandbox(app) {
   setMode(true);
   modeBtn.addEventListener('click', () => {
     setMode(!digMode);
-    message(digMode ? 'Dig: tap a face to remove a block' : 'Place: tap a face to add a block', 1800);
+    message(digMode ? 'Dig: tap removes the highlighted cube' : 'Place: tap adds a cube on the highlighted face', 2000);
   });
 
-  let brush = 1;
+  let brush = DEFAULT_BRUSH;
   const setBrush = value => {
     brush = Math.max(1, Math.min(BRUSH_MAX, Math.round(Number(value) || 1)));
     sizeRange.value = String(brush);
-    sizeEl.textContent = `Block ${brush}³ = ${brush ** 3}`;
+    sizeEl.textContent = `Block ${brush} cm (${brush ** 3})`;
   };
-  setBrush(1);
+  setBrush(DEFAULT_BRUSH);
   sizeRange.addEventListener('input', () => setBrush(sizeRange.value));
 
   function updateFly() {
@@ -135,7 +142,7 @@ export function startBoxelSandbox(app) {
   function goHome() {
     player.home();
     updateFly();
-    message('Walk to shed detail · Drag to look · Tap to dig', 4200);
+    message('Drag to look · Aim the outline · Tap to dig or place', 4200);
   }
 
   // Camera basis matching BoxelRenderer's ray setup.
@@ -150,27 +157,19 @@ export function startBoxelSandbox(app) {
     return {f, r, u};
   }
 
-  function editAt(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    const nx = (clientX - rect.left) / Math.max(1, rect.width) * 2 - 1;
-    const ny = 1 - (clientY - rect.top) / Math.max(1, rect.height) * 2;
-    const {f, r, u} = basis(player.yaw, player.pitch);
-    const tanY = Math.tan(FOV_Y / 2), tanX = tanY * (rect.width / Math.max(1, rect.height));
-    const dir = {
-      x: f.x + r.x * nx * tanX + u.x * ny * tanY,
-      y: f.y + r.y * nx * tanX + u.y * ny * tanY,
-      z: f.z + r.z * nx * tanX + u.z * ny * tanY
-    };
-    const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
-    dir.x /= len; dir.y /= len; dir.z /= len;
-    const hit = world.raycast({x: player.x, y: player.y, z: player.z}, dir, 8);
-    if (!hit) {
-      message('No pixel in reach', 900);
-      return false;
-    }
-    // The block edge is `brush` boxels. A dig is centred on the hit boxel; a
-    // place sits against the hit face and is centred on the hit boxel in the
-    // two face directions.
+  // Ray through the crosshair (+ in the middle of the screen) to the first
+  // solid boxel within REACH metres, or null.
+  function aim() {
+    const {f} = basis(player.yaw, player.pitch);
+    return world.raycast({x: player.x, y: player.y, z: player.z}, f, REACH);
+  }
+
+  // Cube a tap will edit at the crosshair, or null when nothing is in reach.
+  // The block edge is `brush` cubes. A dig is centred on the hit boxel; a
+  // place sits against the hit face and is centred on the hit boxel in the
+  // two face directions. The same cube is drawn as the preview.
+  function targetBox(hit) {
+    if (!hit) return null;
     const n = brush, half = Math.floor((n - 1) / 2);
     let x0, y0, z0;
     if (digMode) {
@@ -182,8 +181,21 @@ export function startBoxelSandbox(app) {
     } else {
       x0 = hit.wx - half; y0 = hit.wy - half; z0 = hit.nz > 0 ? hit.wz + 1 : hit.wz - n;
     }
-    if (!world.setBlock(x0, y0, z0, n, digMode ? AIR : PLACE_COLOR)) {
-      message(digMode ? 'Nothing to dig' : 'Block not placed', 1000);
+    return {
+      x: x0, y: y0, z: z0, n,
+      color: digMode ? AIR : PLACE_COLOR,
+      tint: digMode ? DIG_TINT : PLACE_TINT
+    };
+  }
+
+  function editAt() {
+    const box = targetBox(aim());
+    if (!box) {
+      message('Aim at a cube within ' + REACH + ' m', 1400);
+      return false;
+    }
+    if (!world.setBlock(box.x, box.y, box.z, box.n, box.color)) {
+      message(digMode ? 'Nothing to dig there' : 'Nothing placed there', 1000);
       return false;
     }
     return true;
@@ -195,7 +207,7 @@ export function startBoxelSandbox(app) {
     buttons: {up: upBtn, down: downBtn, fly: flyBtn, home: homeBtn},
     target: window,
     onLook: (dx, dy) => player.look(dx, dy),
-    onTap: (clientX, clientY) => editAt(clientX, clientY),
+    onTap: () => editAt(),
     onJump: () => player.jump(),
     onFly: () => {
       player.flight(!player.flying);
@@ -207,7 +219,7 @@ export function startBoxelSandbox(app) {
   goHome();
   renderer.resize();
   window.onresize = () => renderer.resize();
-  specEl.textContent = `${MM} mm pixels · ${SCREEN_PIXEL_SIZE} px @ ${FOCUS_METRES} m · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
+  specEl.textContent = `${CM} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
 
   let last = performance.now(), tick = 0, frames = 0, fps = 0;
   const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
@@ -216,7 +228,8 @@ export function startBoxelSandbox(app) {
     last = now;
     player.advance(dt, controls.input());
     streamer.update(player.x, player.z);
-    renderer.render({x: player.x, y: player.y, z: player.z, yaw: player.yaw, pitch: player.pitch});
+    renderer.render({x: player.x, y: player.y, z: player.z, yaw: player.yaw, pitch: player.pitch,
+      preview: targetBox(aim())});
     frames++;
     if (now > until) hintEl.hidden = true;
     if (now - tick > 400) {

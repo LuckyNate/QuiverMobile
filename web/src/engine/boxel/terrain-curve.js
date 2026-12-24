@@ -20,13 +20,18 @@
 import {TERRAIN_SEED} from './boxel-spec.js';
 
 /** Mean height of the seeded curve in metres. */
-export const CURVE_BASE_METRES = 0.5;
-/** Seeded noise octaves: frequency in cycles per metre, amplitude in metres. */
+export const CURVE_BASE_METRES = 1;
+/**
+ * Seeded noise octaves: frequency in cycles per metre, amplitude in metres.
+ * The first octaves give real rolling hills (about 1 m high and 18 m wide);
+ * the last two give 1 to 5 cube steps every few decimetres near the camera.
+ */
 export const CURVE_OCTAVES = Object.freeze([
-  Object.freeze({frequency: 0.07, amplitude: 0.19}),
-  Object.freeze({frequency: 0.17, amplitude: 0.075}),
-  Object.freeze({frequency: 0.41, amplitude: 0.028}),
-  Object.freeze({frequency: 0.95, amplitude: 0.008})
+  Object.freeze({frequency: 0.055, amplitude: 0.62}),
+  Object.freeze({frequency: 0.14, amplitude: 0.26}),
+  Object.freeze({frequency: 0.36, amplitude: 0.10}),
+  Object.freeze({frequency: 0.85, amplitude: 0.036}),
+  Object.freeze({frequency: 1.9, amplitude: 0.013})
 ]);
 
 /** FNV-1a hash of a seed text as an unsigned 32-bit integer. */

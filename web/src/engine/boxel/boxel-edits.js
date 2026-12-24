@@ -2,8 +2,8 @@
  * BoxelEdits — sparse colored boxel edits, merged greedily into Mixels for the
  * GPU.
  *
- * A dig or place changes one cubic pixel (one Planck) relative to the base
- * field. Edits are stored per world column (column key -> map of world boxel
+ * A dig or place changes one 1 cm cube (one atomic volume, one Planck)
+ * relative to the base field. Edits are stored per world column (column key -> map of world boxel
  * Y -> color): 0 means the boxel is air (dug), any other value is the sRGB hex
  * color (`0xRRGGBB`) of the placed solid boxel. Setting a boxel back to its
  * base color removes the edit.

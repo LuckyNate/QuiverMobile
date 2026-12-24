@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SCREEN_PIXEL_SIZE, FOCUS_METRES, REFERENCE_VIEW_PIXELS, FOV_Y, PLANCK_METRES,
+  PLANCK_METRES, SCREEN_PIXEL_SIZE,
   LOD_LEVELS, CLEAR_METRES, BLUR_METRES, SOIL_DEPTH, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, MAX_COLOR, materialColor, colorRgb, BRUSH_MAX, EDIT_BOX_CAPACITY
 } from '../../src/engine/boxel/boxel-spec.js';
@@ -10,13 +10,11 @@ import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
 
-test('one cubic pixel is sized by the screen-space pixel constant', () => {
-  const expected = SCREEN_PIXEL_SIZE * 2 * FOCUS_METRES * Math.tan(FOV_Y / 2) / REFERENCE_VIEW_PIXELS;
-  assert.ok(Math.abs(PLANCK_METRES - expected) < 1e-12);
-  assert.ok(PLANCK_METRES > 0.001 && PLANCK_METRES < 0.01, 'default pixel is about 2.5 mm');
+test('one Planck is a 1 cm atomic volume', () => {
+  assert.equal(PLANCK_METRES, 0.01, 'the Planck cube is 1 cm on each edge');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
   assert.ok(CLEAR_METRES > 0 && BLUR_METRES > CLEAR_METRES, 'clear near the camera, blurred far away');
-  assert.equal(SCREEN_PIXEL_SIZE, 1);
+  assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
 });
 
 test('terrain layers give solid boxels a color property: grass top, soil, stone, air is 0', () => {
@@ -169,7 +167,7 @@ test('BoxelPlayer stands on the cubic-pixel column top and walks and jumps', () 
   const w = new BoxelWorld();
   const p = new BoxelPlayer({world: w});
   const wx = Math.floor(p.x / PLANCK_METRES), wz = Math.floor(p.z / PLANCK_METRES);
-  assert.ok(p.feet > 0.1 && p.feet < 1.0);
+  assert.ok(p.feet > 0.3 && p.feet < 2.5, 'stands on the seeded hills, feet at ' + p.feet);
   assert.ok(Math.abs(p.feet - w.columnTopMetres(wx, wz)) < 0.1);
   assert.ok(p.grounded);
   // Walk forward with W (advance = -1).

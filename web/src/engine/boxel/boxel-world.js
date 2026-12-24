@@ -2,8 +2,8 @@
  * BoxelWorld — the CPU mirror of the cubic-pixel world: base TerrainField plus
  * spare BoxelEdits. A Planck is the atomic volumetric spatial unit; it answers
  * the color of the solid boxel that fills a Planck (0 is air), solidity,
- * column tops, boxel edits and a fine voxel DDA raycast for digging and
- * placing one cubic pixel or an n x n x n cube of boxels.
+ * column tops, boxel edits and a fine boxel DDA raycast for digging and
+ * placing one 1 cm cube or an n x n x n cube of boxels.
  */
 
 import {
@@ -97,7 +97,7 @@ export class BoxelWorld {
 
   /**
    * First solid world boxel along a straight ray in metres. Walks the fine
-   * 1x1x1 Planck grid with a voxel DDA and reads the CPU mirror. Returns the
+   * 1x1x1 Planck grid with a boxel DDA and reads the CPU mirror. Returns the
    * hit boxel, its color, the face normal and the distance in metres.
    */
   raycast(origin, direction, maxDist = 10) {

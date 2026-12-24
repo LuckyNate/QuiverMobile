@@ -2,53 +2,32 @@
  * BoxelSpec — the one place for the numbers of the cubic-pixel world.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
- * world, one cubic pixel. Its edge in metres comes from the screen-space
- * pixel constant:
- *
- *   PLANCK_METRES = SCREEN_PIXEL_SIZE * 2 * FOCUS_METRES * tan(FOV_Y / 2)
- *                   / REFERENCE_VIEW_PIXELS
- *
- * So one cubic pixel covers `SCREEN_PIXEL_SIZE` screen pixels at the focus
- * distance on a view that is `REFERENCE_VIEW_PIXELS` tall. Raise
- * `SCREEN_PIXEL_SIZE` for a chunkier world with bigger Plancks; lower it for
- * finer Plancks. The renderer uses the same constant to pick the level of
- * detail for each pixel, so one lumped cell is never much smaller than
- * `SCREEN_PIXEL_SIZE` screen pixels.
- *
- * Solid terrain fills Plancks with boxels. Each solid boxel has a `color`
+ * world, one 1 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air. Terrain layers set the color: the top boxel of a column is grass,
  * the next `SOIL_DEPTH` boxels are soil and deeper boxels are stone.
  *
- * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres. A cell
- * holds the boxel-averaged color of the boxels it covers. The renderer keeps
- * boxels sharp inside `CLEAR_METRES` around the camera and blends the view to
- * smooth, soft hills out to `BLUR_METRES`, so no coarse step pattern shows in
- * the distance.
+ * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
+ * 2 cm, 4 cm ...). A cell holds the boxel-averaged color of the boxels it
+ * covers; the renderer uses the finest level where one cell still covers at
+ * least `SCREEN_PIXEL_SIZE` screen pixels. Boxels stay clear inside
+ * `CLEAR_METRES` around the camera and the view blends to smooth, soft hills
+ * out to `BLUR_METRES`, so no coarse step pattern shows in the distance.
  */
 
-/** Tunable screen-space size: screen pixels per Planck at the focus. */
+/** Edge of one Planck (one atomic volume) in metres: 1 cm. */
+export const PLANCK_METRES = 0.01;
+/** Screen pixels one cell must cover before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
-/** Distance in metres at which the screen-space size is defined. */
-export const FOCUS_METRES = 2;
-/** Height of the reference view in pixels. */
-export const REFERENCE_VIEW_PIXELS = 1080;
-/** Vertical field of view in radians. */
-export const FOV_Y = 68 * Math.PI / 180;
-
-/** Edge of one Planck (one cubic pixel) in metres: about 2.5 mm. */
-export const PLANCK_METRES = SCREEN_PIXEL_SIZE * 2 * FOCUS_METRES
-  * Math.tan(FOV_Y / 2) / REFERENCE_VIEW_PIXELS;
-
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
 export const VIEW_METRES = 90;
-/** Radius in metres around the camera where boxels stay sharp and clear. */
-export const CLEAR_METRES = 4;
+/** Radius in metres around the camera where 1 cm cubes stay sharp and clear. */
+export const CLEAR_METRES = 5;
 /** Distance in metres where the far view is fully blurred into smooth colour. */
-export const BLUR_METRES = 18;
+export const BLUR_METRES = 22;
 
 /** Terrain layers: the rule that picks the color of a solid boxel. */
 export const AIR = 0;
@@ -60,8 +39,9 @@ export const STONE = 3;
 export const GRASS_COLOR = 0x307829;
 export const SOIL_COLOR = 0x634024;
 export const STONE_COLOR = 0x707378;
-/** Color of the boxel placed by a place edit. */
-export const PLACE_COLOR = STONE_COLOR;
+/** Color of the boxel placed by a place edit: a warm sandstone, so placed
+ * cubes stand apart from the green ground and the grey stone. */
+export const PLACE_COLOR = 0xc98a4b;
 /** Highest boxel color value (white). Color 0 means air. */
 export const MAX_COLOR = 0xffffff;
 /** Number of soil boxels under the grass top boxel. */
@@ -73,9 +53,9 @@ export const BRUSH_MAX = 32;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL';
-/** Streamed boxel tile edge in cells (64 columns = 0.16 m at 2.5 mm). */
+/** Streamed boxel tile edge in cells (64 columns = 0.64 m at 1 cm). */
 export const TILE_CELLS = 64;
-/** Streamed tile window edge in tiles (8 x 8 tiles = 1.28 m square). */
+/** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
 export const STREAM_WINDOW = 8;
 /** Maximum streamed tiles built per update. */
 export const STREAM_BUDGET = 8;

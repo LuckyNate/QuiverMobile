@@ -10,20 +10,24 @@
  *   level k cell edge = PLANCK_METRES * 2^k
  *   level k is used while one cell covers at least SCREEN_PIXEL_SIZE pixels
  *
- * A Planck is the atomic volumetric spatial unit; level 0 hits are true 1x1x1
- * Plancks (top faces and side faces, one grain per boxel). Higher levels are
- * boxel-averaged cells: one cell holds the averaged color of the boxels it
- * covers and one grain per cell, so one lumped cell stays about
+ * A Planck is the atomic volumetric spatial unit: one 1 cm cube. Level 0 hits
+ * are true 1x1x1 Plancks (top faces and side faces, one grain per boxel).
+ * Higher levels are boxel-averaged cells: one cell holds the averaged color of
+ * the boxels it covers and one grain per cell, so one lumped cell stays about
  * SCREEN_PIXEL_SIZE screen pixels wide.
  *
  * Solid boxels and Mixels carry a `color` property (sRGB hex `0xRRGGBB`); the
  * curve's GLSL `baseColor` gives the boxel color and the shader draws that
- * color directly. Near the camera (inside `CLEAR_METRES`) placed boxels and dug
- * walls are shaded as clear cube faces (bright top, darker sides, grain and a
- * dark seam per boxel cell); terrain boxels stay clean with a gentle grain and
- * only a slight top/side difference, so no dark contour rings appear. Out to
- * `BLUR_METRES` the view blends to smooth, soft hills (no steps, grain or
- * seams); haze takes over beyond. There is no albedo table.
+ * color directly. Near the camera (inside `CLEAR_METRES`) placed blocks and dug
+ * walls are shaded as clear 1 cm cube faces (bright top, darker sides, grain
+ * per cube and a dark seam at every cube edge); terrain boxels get a gentle
+ * grain per boxel, sides lit like tops and no seams, so the terrain shows no
+ * dark contour rings. Out to `BLUR_METRES` the
+ * view blends to smooth, soft hills (no steps, grain or seams); haze takes
+ * over beyond. There is no albedo table.
+ *
+ * The crosshair preview cube (what a tap will dig or place) is drawn as a
+ * tinted box with a bright outline about two screen pixels wide.
  *
  * Edits (dig and place) are greedy-merged into Mixel boxes on the CPU and
  * packed into a small integer texture (x, y, z, color). The shader tests
@@ -56,6 +60,8 @@ uniform vec2 uRes;
 uniform highp isampler2D uEdits;
 uniform ivec4 uEditMin;
 uniform ivec4 uEditMax;
+uniform ivec4 uPrev;
+uniform vec3 uPrevTint;
 
 out vec4 outColor;
 
@@ -65,6 +71,7 @@ const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
 const float CLEAR = ${CLEAR_METRES.toFixed(1)};
 const float BLUR = ${BLUR_METRES.toFixed(1)};
+const float HAZE_END = 55.0;
 const float SLOPE = ${field.slopeBound.toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 const vec3 SUN = normalize(vec3(-0.45, 0.82, 0.36));
@@ -300,40 +307,64 @@ vec3 skyColour(vec3 dir) {
   return mix(HAZE, vec3(0.24, 0.46, 0.78), smoothstep(0.45, 0.95, t));
 }
 
-// Shade one hit. Placed boxels and dug walls (block hits) are clear cubes:
-// bright top, darker sides and bottom, a grain per boxel cell and a dark seam
-// at the cell edges. Terrain hits stay clean and crisp: a gentle grain per
-// boxel cell and only a slight top/side difference, so the height steps never
-// draw dark contour rings or a seam pattern around the camera.
+// Shade one hit. Placed blocks and dug walls (block hits) are clear 1 cm
+// cubes: bright top, darker sides and bottom, a grain per 1 cm cube and a
+// dark seam at every cube edge. Terrain is a smooth field cut into 1 cm cubes:
+// a per-boxel grain carries its look, and side faces are lit like top faces
+// so one-cube steps never draw dark contour rings.
 vec3 shade(int color, ivec3 cell, int level, vec3 wp, vec3 fn, bool block) {
   vec3 c = colorRgb(color);
   if (block) {
-    c *= 0.86 + 0.28 * hashCell(cell, level);
+    c *= 0.86 + 0.28 * hashCell(ivec3(floor(wp / P)), 0);
     float lit = fn.y > 0.5 ? 1.0 : fn.y < -0.5 ? 0.48 :
       abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.84 : 0.66) : (fn.z > 0.0 ? 0.76 : 0.58);
     c *= lit;
-    vec3 q = fract(wp / cellSize(level));
+    vec3 q = fract(wp / P);
     vec3 d = min(q, 1.0 - q);
     float edge = abs(fn.y) > 0.5 ? min(d.x, d.z)
       : abs(fn.x) > 0.5 ? min(d.y, d.z) : min(d.x, d.y);
     c *= mix(0.66, 1.0, smoothstep(0.0, 0.09, edge));
     return c;
   }
-  c *= 0.94 + 0.12 * hashCell(cell, level);
-  float lit = fn.y > 0.5 ? 1.0 : abs(fn.x) > 0.5 ? (fn.x > 0.0 ? 0.97 : 0.94) : (fn.z > 0.0 ? 0.95 : 0.92);
-  return c * lit;
+  c *= 0.92 + 0.16 * hashCell(cell, level);
+  return c;
+}
+
+// Soft hill lighting from the smooth heightfield normal at wp (no steps).
+// A wide epsilon follows the broad rolling hills, not the small cube steps.
+float softLight(vec3 wp) {
+  float e = 0.5;
+  float hx = terrainHeight(wp.xz + vec2(e, 0.0)) - terrainHeight(wp.xz - vec2(e, 0.0));
+  float hz = terrainHeight(wp.xz + vec2(0.0, e)) - terrainHeight(wp.xz - vec2(0.0, e));
+  vec3 n = normalize(vec3(-hx, 2.0 * e, -hz));
+  return 0.58 + 0.5 * max(dot(n, SUN), 0.0);
 }
 
 // Smooth far colour: soft green hills lit by the smooth heightfield normal.
 // No boxel steps, grain or seams; the view blends to this with distance so
 // the coarse levels never show a ring pattern.
 vec3 softColour(vec3 wp) {
-  float e = 0.12;
-  float hx = terrainHeight(wp.xz + vec2(e, 0.0)) - terrainHeight(wp.xz - vec2(e, 0.0));
-  float hz = terrainHeight(wp.xz + vec2(0.0, e)) - terrainHeight(wp.xz - vec2(0.0, e));
-  vec3 n = normalize(vec3(-hx, 2.0 * e, -hz));
-  float lit = 0.58 + 0.5 * max(dot(n, SUN), 0.0);
-  return colorRgb(GRASS_COLOR) * lit;
+  return colorRgb(GRASS_COLOR) * softLight(wp);
+}
+
+// Highlight the cube the crosshair will dig or place: a light tint on the
+// visible faces and a bright outline about two screen pixels wide. Drawn only
+// when the cube is in front of the scene hit, so it never shows through ground.
+vec3 previewCube(vec3 base, vec3 ro, vec3 rd, float sceneT) {
+  int n = uPrev.w;
+  if (n <= 0) return base;
+  float eps = P * 0.04;
+  vec3 bmin = vec3(uPrev.xyz) * P - eps;
+  vec3 bmax = vec3(uPrev.xyz + n) * P + eps;
+  float tIn; vec3 pn;
+  if (!rayBox(ro, rd, bmin, bmax, tIn, pn) || tIn <= 0.0 || tIn > sceneT + P) return base;
+  vec3 q = (ro + rd * tIn - bmin) / (bmax - bmin);
+  vec3 dq = min(q, 1.0 - q) * (float(n) * P);
+  vec2 d2 = abs(pn.x) > 0.5 ? dq.yz : abs(pn.y) > 0.5 ? dq.xz : dq.xy;
+  float px = max(tIn * 2.0 * uTan.y / uRes.y, 1e-4);
+  float line = 1.0 - smoothstep(0.9 * px, 2.0 * px, min(d2.x, d2.y));
+  base = mix(base, uPrevTint, abs(pn.y) > 0.5 ? 0.16 : 0.24);
+  return mix(base, uPrevTint, line);
 }
 
 void main() {
@@ -388,15 +419,21 @@ void main() {
       hit = next;
     }
   }
+  vec3 c;
+  float sceneT = hit.got ? hit.t : VIEW;
   if (hit.got) {
     vec3 wp = ro + rd * hit.t;
-    vec3 c = shade(hit.color, hit.cell, hit.level, wp, hit.n, hit.block);
-    c = mix(c, softColour(wp), smoothstep(CLEAR, BLUR, hit.t));
-    c = mix(c, HAZE, smoothstep(18.0, 70.0, hit.t));
-    outColor = vec4(c, 1.0);
-    return;
+    c = shade(hit.color, hit.cell, hit.level, wp, hit.n, hit.block);
+    // Near cubes stay crisp; far away the view blends to soft hills. Placed
+    // blocks keep their own color in the soft distance instead of turning green.
+    vec3 far = hit.block ? colorRgb(hit.color) * softLight(wp) : softColour(wp);
+    c = mix(c, far, smoothstep(CLEAR, BLUR, hit.t));
+    c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
+  } else {
+    c = skyColour(rd);
   }
-  outColor = vec4(skyColour(rd), 1.0);
+  c = previewCube(c, ro, rd, sceneT);
+  outColor = vec4(c, 1.0);
 }`;
 
 function compile(gl, type, source, name) {
@@ -445,7 +482,8 @@ export class BoxelRenderer {
     this.u = {
       cam: u('uCam'), right: u('uRight'), up: u('uUp'), fwd: u('uFwd'),
       tan: u('uTan'), res: u('uRes'), edits: u('uEdits'),
-      editMin: u('uEditMin'), editMax: u('uEditMax')
+      editMin: u('uEditMin'), editMax: u('uEditMax'),
+      prev: u('uPrev'), prevTint: u('uPrevTint')
     };
 
     this.vao = gl.createVertexArray();
@@ -470,6 +508,8 @@ export class BoxelRenderer {
     gl.uniform1i(this.u.edits, 1);
     gl.uniform4i(this.u.editMin, 0, 0, 0, 0);
     gl.uniform4i(this.u.editMax, 0, 0, 0, 0);
+    gl.uniform4i(this.u.prev, 0, 0, 0, 0);
+    gl.uniform3f(this.u.prevTint, 1, 1, 1);
     this.syncedRevision = -1;
     this.width = 0;
     this.height = 0;
@@ -509,8 +549,8 @@ export class BoxelRenderer {
     return true;
   }
 
-  /** Draw one frame from a camera pose in metres. */
-  render({x, y, z, yaw, pitch}) {
+  /** Draw one frame from a camera pose in metres. `preview` is the cube a tap will edit: {x, y, z, n, tint} or null. */
+  render({x, y, z, yaw, pitch, preview = null}) {
     const {gl} = this;
     this.resize();
     const w = this.width, h = this.height;
@@ -532,6 +572,12 @@ export class BoxelRenderer {
     const tanY = Math.tan(68 * Math.PI / 180 / 2);
     gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
     gl.uniform2f(this.u.res, w, h);
+    if (preview && preview.n > 0) {
+      gl.uniform4i(this.u.prev, preview.x, preview.y, preview.z, preview.n);
+      gl.uniform3f(this.u.prevTint, preview.tint[0], preview.tint[1], preview.tint[2]);
+    } else {
+      gl.uniform4i(this.u.prev, 0, 0, 0, 0);
+    }
     this.syncEdits();
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.editTex);

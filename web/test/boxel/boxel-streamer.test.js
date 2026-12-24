@@ -31,8 +31,8 @@ test('SeededCurve gives seeded random hills with a matching GLSL twin and slope 
     const h = a.heightMetres(i * 1.0 - 30, j * 1.0 - 30);
     lo = Math.min(lo, h); hi = Math.max(hi, h);
   }
-  assert.ok(lo < 0.4 && hi > 0.7, `a 60 m square has real hills and dips (${lo}..${hi})`);
-  assert.ok(min < max && min > 0.1 && max < 0.9, 'heights stay inside the curve range');
+  assert.ok(lo < 0.9 && hi > 1.5, `a 60 m square has real hills and dips (${lo}..${hi})`);
+  assert.ok(min < max && min > 0.5 && max < 2.5, 'heights stay inside the curve range');
   assert.ok(Math.abs(SLOPE_BOUND - DEFAULT_CURVE.slopeBound) < 1e-12);
   assert.ok(Math.abs(heightAt(1.5, -2.5) - DEFAULT_CURVE.heightMetres(1.5, -2.5)) < 1e-12);
   const glsl = a.glsl();
@@ -205,10 +205,11 @@ test('BoxelStreamer streams a colored tile window around the focus within budget
   assert.equal(streamer.boxelCount, sum);
   // Jump 5 m away: old tiles retire at once, the loaded set stays bounded,
   // and the window fills at the new focus within the budget.
-  const far = 5; // metres -> tile column 250 at 0.02 m per tile
+  const far = 5; // metres
+  const farTile = Math.floor(far / streamer.tileMetres);
   let moved = 0;
   while (moved++ < 20 && !(streamer.pendingCount === 0 && streamer.loaded === 16 &&
-    [...streamer.tiles.values()].every(t => t.tx >= 248 && t.tx <= 251 && t.tz >= 248 && t.tz <= 251))) {
+    [...streamer.tiles.values()].every(t => t.tx >= farTile - 2 && t.tx <= farTile + 1 && t.tz >= farTile - 2 && t.tz <= farTile + 1))) {
     streamer.update(far, far);
     assert.ok(streamer.loaded <= 16, 'loaded tiles never exceed the window');
   }
