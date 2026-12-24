@@ -1,6 +1,6 @@
 # Plancks — volumetric water simulation (proposal)
 
-**Status: W1 (water store and render) is implemented. W2–W5 are design only.**
+**Status: W1 (water store and render) and W2 (gravity, free-surface integer transport, residual accumulation) are implemented. W3–W5 are design only.**
 
 This document is the revised water simulation specification for the shipped 1 cm cubic-pixel world (`web/src/main.js` → `BoxelSandbox`, specified in [BOXEL.md](BOXEL.md)). It replaces an external research report that was written without access to this repository. Section 2 checks every base assumption of that report against the real code, lists the gaps and records the decisions taken here. Sections 3 to 16 are the revised specification and the revised development plan.
 
@@ -413,7 +413,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 
 ### 9.4 Render limits and later options
 
-- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box.
+- More than 64 boxes in range: only the nearest 64 draw. Documented limit; the water physics still uses every box. W2 makes this limit visible: the demo pond (60,060 units) settles into about 735 boxes, so only the nearest 64 draw (about 3% of the units) until the texture-backed list replaces the uniform list.
 - The shader draws water opaque. Transparency through water to terrain is not drawn in W1; an alpha blend of the terrain result behind a water hit is a later visual step.
 - No underwater camera tint in W1.
 - A real GPU and the Android device are unverified; performance of the slab loop is unmeasured.
@@ -552,7 +552,7 @@ Measured basis today: the shipped page runs at about 5–6 fps in the VM's softw
 
 ## 14. Implementation and acceptance plan
 
-W1 is implemented. W2–W5 have no code yet. Each phase is a separate approved change.
+W1 and W2 are implemented. W3–W5 have no code yet. Each phase is a separate approved change.
 
 ### W1 — Water store, index and render (implemented)
 
@@ -566,7 +566,7 @@ Acceptance:
 - Snapshot returns at most `WATER_RENDER_BOXES` boxes, nearest first; no snapshot means the shader is unchanged.
 - A static water box draws in the fragment shader in front of terrain and behind nearer terrain. This is checked in the browser; software-WebGL frame time is recorded before and after.
 
-### W2 — Gravity, free-surface transport, residual accumulation
+### W2 — Gravity, free-surface transport, residual accumulation (implemented)
 
 Files: `boxel-water.js` physics baseline, tests.
 
@@ -577,6 +577,17 @@ Acceptance:
 - A full closed container rejects more water; a sealed container rejects impossible displacement.
 - Sub-Planck residual accumulates and releases exactly one Planck after enough steps.
 - Geometry cost per step is measured and reported on the target device.
+
+Implementation notes:
+
+- `BoxelWater.step(dt, input)` keeps unstepped time in `remainder` and runs at most `WATER_MAX_SUBSTEPS` (4) fixed steps of `WATER_FIXED_STEP` (1/60 s) per call. It returns a frozen event record `{steps, transfers, unitsMoved, changed, revision, units}` and never drops physics time.
+- Gravity is per column: a column whose water has air directly below advances `v += GRAVITY * dt` and `r += v * dt / PLANCK_METRES`, so a 1 cm layer moves only when its residual reaches one Planck. Free footprint cells of a box are grouped into maximal rectangles; each rectangle moves down as one whole-height block by `min(WATER_MAX_FALL_LAYERS = 8, box height, floor(r))` layers where the target cells are air. Committed layers are subtracted from the column residual; a column that rests drops its fall state.
+- Side flow moves a one-Planck-thick top edge strip of a box one Planck sideways across a face when the neighbor cell at that level is air and the donor surface is at least `WATER_MIN_HEAD` (2) Plancks above the neighbor surface (the higher of neighbor water top and ground top). Only the topmost, supported cell of a donor column can flow; a floating cell falls first. A one-Planck film on flat ground is therefore stable, and a pile settles with one-Planck terraces.
+- Proposals come from a snapshot of the boxes; each paired transfer is checked against the current state before any change: the remove prism must be full water, and the insert box (the same volume) must be solid-free and clear of water outside the water the remove prism cuts. Accepted transfers cut the remove prism, insert one box, bump `revision`, and merge the new box with compatible neighbors. A rejected move changes nothing, so the integer count is exact.
+- `transfer(remove, insert)` exposes one paired local transfer with the same checks (equal volumes, all-or-nothing, merged); solid moves (`input.solidMoves`) remain W3.
+- The sealed-container acceptance is checked at the transaction level: a full dug cavity rejects `addBox` and rejects every impossible `transfer` (into solid or into occupied water) and does not move in `step`.
+- Snapshot queries use per-column numeric maps and a ground-top cache keyed on `world.edits.count`; a column occupancy mask answers air and water tests in O(1). Measured in Node on the VM CPU with the demo pond (`DEMO_POND`, 60,060 units, 735 boxes after settling at step 53): about 9 ms per active substep, about 6 ms per idle substep (median 5.5 ms), 0 transfers in later steps. A 30 Hz frame with `dt` capped at 0.05 s runs up to 3 substeps, so the idle pond costs about 17 ms per frame on the main thread. On-device cost is not measured.
+- The renderer and `WATER_RENDER_BOXES` are unchanged; see section 9.4 for the 64-box limit that W2 settling exposes.
 
 ### W3 — Sparse pressure and momentum, solid moves
 

@@ -114,6 +114,13 @@ export const WATER_COLOR = 0x2a8fb0;
 export const WATER_CELL_BOXELS = 100;
 /** Maximum water boxes in one render snapshot (fragment uniform budget). */
 export const WATER_RENDER_BOXES = 64;
+/** Fixed water simulation step in seconds and the step cap per call (W2). */
+export const WATER_FIXED_STEP = 1 / 60;
+export const WATER_MAX_SUBSTEPS = 4;
+/** Maximum fall layers one column moves in one fixed step. */
+export const WATER_MAX_FALL_LAYERS = 8;
+/** Minimum surface head in Plancks that drives a sideways water transfer. */
+export const WATER_MIN_HEAD = 2;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';

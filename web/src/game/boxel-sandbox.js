@@ -13,8 +13,9 @@
  *      plus the frozen water render snapshot from `BoxelWater`.
  *   4. The HUD shows position, streamed tiles, boxels, cache size and fps.
  *
- * W1 of docs/WATER.md adds one static demo pond (DEMO_POND) so water is
- * visible ahead of the home rise. Water has no dynamics yet.
+ * docs/WATER.md adds one demo pond (DEMO_POND) ahead of the home rise and
+ * steps it with the W2 baseline (`BoxelWater.step`: gravity, free-surface
+ * side flow, exact integer count). There is no pressure or wave model yet.
  *
  * A Planck is the atomic volumetric spatial unit: one 1 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
@@ -170,14 +171,16 @@ export class BoxelSandbox {
   }
 
   /**
-   * Advance the simulation by `dt` seconds: move the player, then step the
-   * streamer around the new position. Returns the streamer events.
+   * Advance the simulation by `dt` seconds: move the player, step the
+   * streamer around the new position and step the water baseline. Returns the
+   * streamer events.
    */
   advance(dt) {
     this.player.advance(dt, this.controls.input());
     const {streamer, events} = stepStreamer(this.streamer, this.player.x, this.player.z);
     this.streamer = streamer;
     if (events.changed) this.world.setStreamer(streamer);
+    this.water.step(dt);
     return events;
   }
 

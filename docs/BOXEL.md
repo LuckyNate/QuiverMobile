@@ -329,7 +329,7 @@ BoxelSandbox.frame(now)
   BoxelSandbox.updateHud(now)                          4 Hz HUD plate
 ```
 
-HUD strings: `XYZ x feet z` (two decimals, metres), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix). The app shows terrain and one static demo pond (`DEMO_POND`, W1 of docs/WATER.md): no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
+HUD strings: `XYZ x feet z` (two decimals, metres), `1 cm atomic volumes · 6 LOD · 90 m view`, `loaded/window² tiles · boxels boxels · cached cached`, `fps fps`. The 8 x 8 window shows 64/64 tiles when loaded, and the boxel count is in millions (`M` suffix). The app shows terrain and one demo pond (`DEMO_POND`, W1–W2 of docs/WATER.md) that falls and spreads under the W2 baseline: no aim dot, preview cube, brush slider or dig and place buttons. Controls: drag to look, W A S D or the joystick to walk, Space or ↑ to jump / rise, F or the Fly button for flight, Home for the home rise.
 
 ## 5. End-to-end data flow example
 
@@ -402,5 +402,5 @@ node --test test/boxel/boxel-world.test.js test/boxel/boxel-streamer.test.js
 - CPU curve math uses doubles; the GPU curve uses highp floats. A coarse or fine column may round one boxel differently on rare columns. Both use the same seed hash and formulas.
 - The streamed tiles are level 0 (1 cm); levels of detail happen in the renderer per distance. `createStreamer` supports `level > 0` and the stage-3 functions average layers and Mixels for it, but the app uses level 0.
 - `BoxelWorld` reads streamed tiles for column tops and colors, but the renderer does not draw edits or placed boxels; edit tools stay in the engine for later use.
-- Water (docs/WATER.md) is at W1: a sparse box store, the water shader block and one static demo pond. It has no dynamics yet; the player does not collide with water.
+- Water (docs/WATER.md) is at W2: a sparse box store, the water shader block, one demo pond, and a fixed-step physics baseline (`BoxelWater.step`: gravity with a sub-Planck fall residual and free-surface side flow, exact integer count). There is no pressure solver, momentum or solid move yet; the player does not collide with water. The 64-box render cap draws only the nearest boxes of the fragmented pond.
 - The older atom ring, passive Mixel path and legacy sandbox stay in the repository and are not loaded by the shipped entry.
