@@ -193,6 +193,7 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
+  assert.ok(src.includes('if (clear <= c * 3.0) {'), 'the probe margin covers a coarse column top on a steep slope');
 });
 
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {

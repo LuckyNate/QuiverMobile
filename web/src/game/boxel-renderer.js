@@ -227,11 +227,13 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
     float clear = p.y - terrainHeight(p.xz);
     float c = cellSize(lodLevel(t));
     if (clear < nearClear) { nearClear = clear; nearT = t; }
-    // Probe as soon as the ray is within 1.5 cells of the smooth surface: a
-    // coarse column top can stand up to about 1.2 cells above the smooth
-    // curve, so a ray that skims a crest still finds the boxels below it
-    // instead of stepping past them and showing a seam of sky.
-    if (clear <= c * 1.5) {
+    // Probe as soon as the ray is within 3 cells of the smooth surface: on a
+    // steep slope a coarse column top (curve height at the column centre) can
+    // stand up to slope * 0.71 + 0.5 cells above the smooth curve under the
+    // ray, about 2.9 cells with the slope bound. A ray that comes this close
+    // probes the boxels below it instead of passing through a raised column
+    // and showing a see-through pixel on a steep slope.
+    if (clear <= c * 3.0) {
       Hit hh = probeBoxels(ro, rd, t, c);
       if (hh.got) return hh;
       t = max(hh.t, t + c * 0.5);
@@ -249,7 +251,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   // surface, hit the hill there instead of showing a seam of sky through it.
   if (nearT >= 0.0 && t <= VIEW) {
     float cn = cellSize(lodLevel(nearT));
-    if (nearClear <= cn * 1.5) {
+    if (nearClear <= cn * 3.0) {
       vec3 qn = ro + rd * nearT;
       ivec2 coln = ivec2(floor(qn.xz / cn));
       float topn = coarseTop(coln, cn);
