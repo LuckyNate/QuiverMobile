@@ -87,6 +87,96 @@ export const SUN_ORBIT_TILT = 0.4;
 export const SUN_DISC_RADIANS = 0.035;
 /** Angular radius of the moon disc in radians. */
 export const MOON_DISC_RADIANS = 0.028;
+/** Sun and moon disc edge: the soft core is DISC_CORE_FACTOR times the disc angular radius. */
+export const DISC_CORE_FACTOR = 0.75;
+/** Day amount in [0, 1] from the sun height: smoothstep(DAY_SUN_MIN, DAY_SUN_FULL, sun.y). */
+export const DAY_SUN_MIN = -0.08;
+export const DAY_SUN_FULL = 0.18;
+/** Aerial haze colour by day and by night. */
+export const HAZE_COLOR = [0.77, 0.89, 0.93];
+export const HAZE_NIGHT_COLOR = [0.05, 0.08, 0.16];
+/** Sky horizon and zenith colours by night and by day. */
+export const SKY_HORIZON_NIGHT = [0.07, 0.10, 0.20];
+export const SKY_HORIZON_DAY = [0.88, 0.94, 0.97];
+export const SKY_ZENITH_NIGHT = [0.012, 0.022, 0.065];
+export const SKY_ZENITH_DAY = [0.24, 0.47, 0.80];
+/** Sky blends: horizon smoothstep(0, SKY_HORIZON_BLEND, dir.y); zenith smoothstep(SKY_ZENITH_BLEND_MIN, SKY_ZENITH_BLEND_MAX, dir.y). */
+export const SKY_HORIZON_BLEND = 0.16;
+export const SKY_ZENITH_BLEND_MIN = 0.05;
+export const SKY_ZENITH_BLEND_MAX = 0.65;
+/** Warm glow on the sun side of the horizon at dawn and dusk. */
+export const SUNSET_GLOW_COLOR = [1.0, 0.48, 0.20];
+export const SUNSET_GLOW_SUN_HEIGHT = 0.30;
+export const SUNSET_GLOW_BAND = 0.30;
+export const SUNSET_GLOW_STRENGTH = 0.55;
+export const SUNSET_GLOW_SIDE_MIN = 0.25;
+export const SUNSET_GLOW_SIDE_MAX = 0.75;
+/** Sun disc colour; moon disc colour, glow exponent and glow strengths. */
+export const SUN_COLOR = [1.0, 0.93, 0.72];
+export const MOON_COLOR = [0.45, 0.55, 0.85];
+export const MOON_DISC_STRENGTH = 0.85;
+export const MOON_GLOW_POWER = 300.0;
+export const MOON_GLOW_STRENGTH = 0.35;
+/** Sun and moon discs fade in just above the horizon: smoothstep(DISC_HORIZON_MIN, DISC_HORIZON_MAX, dir.y). */
+export const DISC_HORIZON_MIN = -0.03;
+export const DISC_HORIZON_MAX = 0.03;
+/** Hill light: base shade and lit term for night and for day. */
+export const HILL_LIGHT_NIGHT_BASE = 0.32;
+export const HILL_LIGHT_NIGHT_SUN = 0.20;
+export const HILL_LIGHT_DAY_BASE = 0.58;
+export const HILL_LIGHT_DAY_SUN = 0.5;
+/** Sea colour and light: shallow teal, depth that reaches the deep water colour, and night/day light terms. */
+export const SEA_SHALLOW_COLOR = [0.33, 0.70, 0.70];
+export const SEA_DEPTH_METRES = 14.0;
+export const SEA_LIGHT_NIGHT_BASE = 0.46;
+export const SEA_LIGHT_DAY_BASE = 0.70;
+export const SEA_LIGHT_NIGHT_DIR = 0.14;
+export const SEA_LIGHT_DAY_DIR = 0.38;
+/** Sand box light by night and by day. */
+export const SAND_LIGHT_NIGHT_BASE = 0.36;
+export const SAND_LIGHT_DAY_BASE = 0.64;
+export const SAND_LIGHT_NIGHT_DIR = 0.20;
+export const SAND_LIGHT_DAY_DIR = 0.44;
+/** Dynamic water box light by night and by day. */
+export const WATER_BOX_LIGHT_NIGHT_BASE = 0.38;
+export const WATER_BOX_LIGHT_DAY_BASE = 0.66;
+export const WATER_BOX_LIGHT_NIGHT_DIR = 0.18;
+export const WATER_BOX_LIGHT_DAY_DIR = 0.42;
+/** Underwater colour filter: it multiplies the final colour. */
+export const UNDERWATER_TINT = [0.30, 0.62, 0.78];
+/** Per-boxel grain brightness swing: 1.0 + (hash - 0.5) * GRAIN_BRIGHTNESS. */
+export const GRAIN_BRIGHTNESS = 0.16;
+/** Rock and stone blotch tone: base luminance, swing, noise frequency and offset. */
+export const ROCK_BLOTCH_BASE = 0.86;
+export const ROCK_BLOTCH_SWING = 0.24;
+export const ROCK_BLOTCH_FREQUENCY = 5.0;
+export const ROCK_BLOTCH_SHIFT_X = 12.0;
+export const ROCK_BLOTCH_SHIFT_Z = -7.0;
+/** Ray march limits: march steps, boxel probe steps, probe clearance in level cells and the smallest step in level cells. */
+export const MARCH_STEPS = 192;
+export const PROBE_STEPS = 2048;
+export const PROBE_CLEARANCE_CELLS = 3.0;
+export const PROBE_STEP_CELLS = 0.5;
+/** Camera vertical field of view in degrees. */
+export const CAMERA_FOV_DEGREES = 68;
+/** Renderer frame-time tuning: pixel cap, lowest quality, quality step factors, frame-time thresholds in ms and frame counts. */
+export const QUALITY_MAX_PIXELS = 480000;
+export const QUALITY_MIN = 0.4;
+export const QUALITY_DROP_FACTOR = 0.8;
+export const QUALITY_RISE_FACTOR = 1.05;
+export const QUALITY_SLOW_MS = 50;
+export const QUALITY_FAST_MS = 40;
+export const QUALITY_SLOW_FRAMES = 2;
+export const QUALITY_FAST_FRAMES = 20;
+/** Height map bake self-check: largest allowed difference in metres between a baked texel and the CPU curve. */
+export const HEIGHT_MAP_CHECK_TOLERANCE_METRES = 0.25;
+/** Sandbox HUD and message timings in ms: HUD refresh interval, default message time and hint time. */
+export const HUD_UPDATE_MS = 400;
+export const MESSAGE_MS = 2400;
+export const HINT_MS = 5200;
+/** Player move guard: a frame delta above MOVE_GUARD_METRES + MOVE_GUARD_SPEED * dt is ignored. */
+export const MOVE_GUARD_METRES = 2;
+export const MOVE_GUARD_SPEED = 20;
 /** Baked camera height map: a square RGBA8 texture of 16-bit packed curve heights around the camera. */
 export const HEIGHT_MAP_TEXELS = 1024;
 /** Camera travel that moves the baked height map to a new grid centre; the map covers VIEW_METRES + half this step + one SLOPE_SAMPLE_METRES + one view margin. */

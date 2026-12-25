@@ -189,7 +189,7 @@ test('the renderer shader draws boxel sea boxes with a depth tint and an underwa
   const src = boxelFragmentSource(world.field);
   assert.ok(!src.includes('seaHit'), 'no analytic sea ray test');
   assert.ok(!src.includes('SEA_BOXES'), 'no analytic sea volume constant');
-  assert.ok(!src.includes('const float SEA'), 'no sea plane constant');
+  assert.ok(!src.includes('const float SEA ='), 'no sea plane constant');
   assert.ok(!src.includes('if (ro.y < SEA)'), 'underwater comes from the snapshot, not camera height');
   assert.ok(src.includes('uniform int uUnderwater;'));
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater rays skip sea boxes');
@@ -198,8 +198,8 @@ test('the renderer shader draws boxel sea boxes with a depth tint and an underwa
   assert.ok(src.includes('topY = uWaterMax[i].y;'));
   assert.ok(src.includes('if (wSea) {'));
   assert.ok(src.includes('float seaDepth = max(0.0, wTop - heightAt(p.xz));'));
-  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
-  assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
+  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, SEA_DEPTH_METRES, seaDepth)) * litSea;'));
+  assert.ok(src.includes('if (uUnderwater == 1) c *= UNDERWATER_TINT;'));
   const glsl = fieldGlsl(world.field);
   assert.ok(!glsl.includes('const float SEA'), 'the field GLSL no longer carries a sea plane');
   assert.ok(!glsl.includes('SEA_BOXELS'), 'the field GLSL no longer carries a sea volume');

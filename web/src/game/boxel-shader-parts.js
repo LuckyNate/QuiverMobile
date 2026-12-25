@@ -144,7 +144,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
   vec3 nEnter = vec3(0.0, 1.0, 0.0);
   // Walk columns until a boxel hit or the far edge of the view; the grid
   // coarsens with distance as the level of detail changes.
-  for (int i = 0; i < 2048; i++) {
+  for (int i = 0; i < PROBE_STEPS; i++) {
     if (tEnter >= VIEW) break;
     int nk = lodLevel(tEnter);
     if (nk != k) {
@@ -196,7 +196,7 @@ Hit probeBoxels(vec3 ro, vec3 rd, float t0, float c) {
     }
     q = ro + rd * tEnter;
   }
-  h.t = max(tEnter, t0 + c * 0.5);
+  h.t = max(tEnter, t0 + c * PROBE_MIN_STEP);
   return h;
 }
 
@@ -213,30 +213,30 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   float t = startT;
   float nearT = -1.0;
   float nearClear = 1e9;
-  for (int i = 0; i < 192; i++) {
+  for (int i = 0; i < MARCH_STEPS; i++) {
     vec3 p = ro + rd * t;
     float clear = p.y - heightAt(p.xz);
     float c = cellSize(lodLevel(t));
     if (clear < nearClear) { nearClear = clear; nearT = t; }
-    // Probe as soon as the ray is within 3 cells of the smooth surface: on a
-    // steep slope a coarse column top (curve height at the column centre) can
-    // stand up to slope * 0.71 + 0.5 cells above the smooth curve under the
-    // ray, about 2.9 cells with the slope bound. A ray that comes this close
-    // probes the boxels below it instead of passing through a raised column
-    // and showing a see-through pixel on a steep slope.
-    if (clear <= c * 3.0) {
+    // Probe as soon as the ray is within PROBE_CLEARANCE cells of the smooth
+    // surface: on a steep slope a coarse column top (curve height at the
+    // column centre) can stand up to slope * 0.71 + 0.5 cells above the smooth
+    // curve under the ray, about 2.9 cells with the slope bound. A ray that
+    // comes this close probes the boxels below it instead of passing through a
+    // raised column and showing a see-through pixel on a steep slope.
+    if (clear <= c * PROBE_CLEARANCE) {
       Hit hh = probeBoxels(ro, rd, t, c);
       if (hh.got) return hh;
-      t = max(hh.t, t + c * 0.5);
+      t = max(hh.t, t + c * PROBE_MIN_STEP);
       if (t > VIEW) break;
       continue;
     }
-    // Aim the step at the edge of the probe band (3 cells), not at the
-    // smooth curve: the next sample then lands inside the band where the
-    // probe checks the boxel columns, so a crest or thin boxel top that
+    // Aim the step at the edge of the probe band (PROBE_CLEARANCE cells), not
+    // at the smooth curve: the next sample then lands inside the band where
+    // the probe checks the boxel columns, so a crest or thin boxel top that
     // stands above the curve cannot pass between two samples and show sky.
-    float s = (clear - c * 3.0) / (SLOPE - rd.y);
-    s = max(s, c * 0.5);
+    float s = (clear - c * PROBE_CLEARANCE) / (SLOPE - rd.y);
+    s = max(s, c * PROBE_MIN_STEP);
     t += s;
     if (t > VIEW) break;
   }
@@ -255,7 +255,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
 
 // Day amount in [0, 1]: 0 deep night, 1 full day, smooth around the horizon.
 float dayAmount() {
-  return smoothstep(-0.08, 0.18, uSun.y);
+  return smoothstep(DAY_SUN_MIN, DAY_SUN_FULL, uSun.y);
 }
 
 // Direction to the light: the sun by day, the moon (opposite the sun) by night.
@@ -265,29 +265,29 @@ vec3 lightDir() {
 
 // Aerial haze colour: pale by day, deep blue-grey by night.
 vec3 hazeColour() {
-  return mix(vec3(0.05, 0.08, 0.16), HAZE, dayAmount());
+  return mix(HAZE_NIGHT, HAZE, dayAmount());
 }
 
 vec3 skyColour(vec3 dir) {
   float day = dayAmount();
   float t = clamp(dir.y, 0.0, 1.0);
   vec3 hz = hazeColour();
-  vec3 horizon = mix(hz, mix(vec3(0.07, 0.10, 0.20), vec3(0.88, 0.94, 0.97), day), smoothstep(0.0, 0.16, t));
-  vec3 zenith = mix(vec3(0.012, 0.022, 0.065), vec3(0.24, 0.47, 0.80), day);
-  vec3 sky = mix(horizon, zenith, smoothstep(0.05, 0.65, t));
+  vec3 horizon = mix(hz, mix(SKY_HORIZON_NIGHT, SKY_HORIZON_DAY, day), smoothstep(0.0, SKY_HORIZON_BLEND, t));
+  vec3 zenith = mix(SKY_ZENITH_NIGHT, SKY_ZENITH_DAY, day);
+  vec3 sky = mix(horizon, zenith, smoothstep(SKY_ZENITH_BLEND_MIN, SKY_ZENITH_BLEND_MAX, t));
   // Warm glow near the horizon on the sun side at dawn and dusk.
   vec2 flatDir = normalize(vec2(dir.x, dir.z) + vec2(1e-4));
   vec2 flatSun = normalize(vec2(uSun.x, uSun.z) + vec2(1e-4));
-  float lowSun = 1.0 - smoothstep(0.0, 0.30, abs(uSun.y));
-  float band = 1.0 - smoothstep(0.0, 0.30, abs(dir.y));
-  sky = mix(sky, vec3(1.0, 0.48, 0.20), 0.55 * lowSun * band * (0.25 + 0.75 * max(dot(flatDir, flatSun), 0.0)));
+  float lowSun = 1.0 - smoothstep(0.0, SUNSET_GLOW_SUN_HEIGHT, abs(uSun.y));
+  float band = 1.0 - smoothstep(0.0, SUNSET_GLOW_BAND, abs(dir.y));
+  sky = mix(sky, SUNSET_GLOW, SUNSET_GLOW_STRENGTH * lowSun * band * (SUNSET_GLOW_SIDE_MIN + SUNSET_GLOW_SIDE_MAX * max(dot(flatDir, flatSun), 0.0)));
   // Sun and moon discs: opposite points of the same orbit.
-  float sunFace = smoothstep(SUN_EDGE, SUN_CORE, dot(dir, uSun)) * smoothstep(-0.03, 0.03, uSun.y);
-  sky = mix(sky, vec3(1.0, 0.93, 0.72), sunFace);
+  float sunFace = smoothstep(SUN_EDGE, SUN_CORE, dot(dir, uSun)) * smoothstep(DISC_HORIZON_MIN, DISC_HORIZON_MAX, uSun.y);
+  sky = mix(sky, SUN_COLOR, sunFace);
   vec3 moonDir = -uSun;
-  float moonFace = smoothstep(MOON_EDGE, MOON_CORE, dot(dir, moonDir)) * smoothstep(-0.03, 0.03, moonDir.y);
-  float moonGlow = pow(max(dot(dir, moonDir), 0.0), 300.0) * (1.0 - day) * smoothstep(-0.03, 0.03, moonDir.y);
-  sky += vec3(0.45, 0.55, 0.85) * (moonFace * 0.85 + moonGlow * 0.35);
+  float moonFace = smoothstep(MOON_EDGE, MOON_CORE, dot(dir, moonDir)) * smoothstep(DISC_HORIZON_MIN, DISC_HORIZON_MAX, moonDir.y);
+  float moonGlow = pow(max(dot(dir, moonDir), 0.0), MOON_GLOW_POWER) * (1.0 - day) * smoothstep(DISC_HORIZON_MIN, DISC_HORIZON_MAX, moonDir.y);
+  sky += MOON_COLOR * (moonFace * MOON_DISC_STRENGTH + moonGlow * MOON_GLOW_STRENGTH);
   return sky;
 }
 
@@ -298,7 +298,7 @@ float hillLight(vec2 grad) {
   vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
   float day = dayAmount();
   float lit = max(dot(n, lightDir()), 0.0);
-  return mix(0.32 + 0.20 * lit, 0.58 + 0.5 * lit, day);
+  return mix(HILL_LIGHT_NIGHT_BASE + HILL_LIGHT_NIGHT_SUN * lit, HILL_LIGHT_DAY_BASE + HILL_LIGHT_DAY_SUN * lit, day);
 }
 
 `;
@@ -382,12 +382,12 @@ export class BoxelMainSource {
     // Rock and stone get blotchy tone patches a few metres wide so an outcrop
     // is not one flat grey sheet.
     if (col == ROCK_COLOR || col == STONE_COLOR)
-      cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
+      cellCol *= ROCK_BLOTCH_BASE + ROCK_BLOTCH_SWING * curveTone(ctr * ROCK_BLOTCH_FREQUENCY + ROCK_BLOTCH_SHIFT);
     // One random brightness per hit boxel; it fades with the same blur from
     // BLUR to the view edge, then the colour lerps into haze by the normalized
     // amount from HAZE_START to HAZE_END.
     float gfade = 1.0 - pixelBlur(hit.t);
-    cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
+    cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * GRAIN_BRIGHTNESS * gfade;
     c = cellCol;
     c = mix(c, hz, hazeAmount(hit.t));
   } else {
@@ -405,16 +405,16 @@ export class BoxelMainSource {
       // depth at the hit point sets the colour from shallow teal to deep blue.
       vec3 p = ro + rd * tBox;
       float seaDepth = max(0.0, wTop - heightAt(p.xz));
-      float litSea = mix(0.46, 0.70, day) + mix(0.14, 0.38, day) * max(L.y, 0.0);
+      float litSea = mix(SEA_LIGHT_NIGHT_BASE, SEA_LIGHT_DAY_BASE, day) + mix(SEA_LIGHT_NIGHT_DIR, SEA_LIGHT_DAY_DIR, day) * max(L.y, 0.0);
       vec3 deep = colorRgb(WATER_COLOR);
-      vec3 shallow = vec3(0.33, 0.70, 0.70);
-      wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
+      vec3 shallow = SEA_SHALLOW_COLOR;
+      wc = mix(shallow, deep, smoothstep(0.0, SEA_DEPTH_METRES, seaDepth)) * litSea;
     } else if (wTop < -0.5) {
       // Sand box: an opaque coloured box using its own boxel colour.
-      float litSand = mix(0.36, 0.64, day) + mix(0.20, 0.44, day) * max(dot(nW, L), 0.0);
+      float litSand = mix(SAND_LIGHT_NIGHT_BASE, SAND_LIGHT_DAY_BASE, day) + mix(SAND_LIGHT_NIGHT_DIR, SAND_LIGHT_DAY_DIR, day) * max(dot(nW, L), 0.0);
       wc = colorRgb(int(-wTop + 0.5)) * litSand;
     } else {
-      float litW = mix(0.38, 0.66, day) + mix(0.18, 0.42, day) * max(dot(nW, L), 0.0);
+      float litW = mix(WATER_BOX_LIGHT_NIGHT_BASE, WATER_BOX_LIGHT_DAY_BASE, day) + mix(WATER_BOX_LIGHT_NIGHT_DIR, WATER_BOX_LIGHT_DAY_DIR, day) * max(dot(nW, L), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;
     }
     c = mix(wc, hz, hazeAmount(tBox));
@@ -422,7 +422,7 @@ export class BoxelMainSource {
   // Inside water (a water box or the sea volume below sea level): filter the
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
   // grain and the material colours keep their contrast and never smooth out.
-  if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
+  if (uUnderwater == 1) c *= UNDERWATER_TINT;
   // Distance blur lives in this one pass: far probe cells average wider
   // columns and the grain fades out by VIEW. Aerial haze is a normalized lerp
   // from HAZE_START to HAZE_END in the same pass. No offscreen target and no

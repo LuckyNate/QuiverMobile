@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DAY_CYCLE_MINUTES, GAME_HOURS_PER_DAY, GAME_HOUR_MINUTES, SUN_ORBIT_TILT,
-  SUN_DISC_RADIANS, MOON_DISC_RADIANS
+  SUN_DISC_RADIANS, MOON_DISC_RADIANS, DISC_CORE_FACTOR, DAY_SUN_MIN, DAY_SUN_FULL,
+  HAZE_COLOR, HAZE_NIGHT_COLOR, SUN_COLOR, MOON_COLOR
 } from '../../src/engine/boxel/boxel-spec.js';
 import {BoxelDayNight} from '../../src/engine/boxel/boxel-day-night.js';
 import {DEFAULT_FIELD} from '../../src/engine/boxel/terrain-field.js';
@@ -60,16 +61,22 @@ test('the sky state carries the phase and sun for the current clock time', () =>
 test('the shader draws the sun and moon opposite, flips the light at night and darkens the haze', () => {
   const src = boxelFragmentSource(DEFAULT_FIELD);
   assert.ok(src.includes('uniform vec3 uSun;'));
-  assert.ok(src.includes('float dayAmount() {') && src.includes('return smoothstep(-0.08, 0.18, uSun.y);'), 'day rises with the sun height');
+  const vec3 = c => `vec3(${c.map(v => v.toFixed(3)).join(', ')})`;
+  assert.ok(src.includes('float dayAmount() {') && src.includes('return smoothstep(DAY_SUN_MIN, DAY_SUN_FULL, uSun.y);'), 'day rises with the sun height');
+  assert.ok(src.includes(`const float DAY_SUN_MIN = ${DAY_SUN_MIN.toFixed(3)};`) && src.includes(`const float DAY_SUN_FULL = ${DAY_SUN_FULL.toFixed(3)};`), 'day thresholds come from the spec');
+  assert.ok(src.includes(`const vec3 HAZE = ${vec3(HAZE_COLOR)};`) && src.includes(`const vec3 HAZE_NIGHT = ${vec3(HAZE_NIGHT_COLOR)};`), 'haze colours come from the spec');
+  assert.ok(src.includes(`const vec3 SUN_COLOR = ${vec3(SUN_COLOR)};`) && src.includes(`const vec3 MOON_COLOR = ${vec3(MOON_COLOR)};`), 'sun and moon colours come from the spec');
   assert.ok(src.includes('vec3 lightDir() {') && src.includes('return normalize(mix(-uSun, uSun, dayAmount()));'), 'the light is the sun by day and the moon opposite it by night');
   assert.ok(src.includes('vec3 moonDir = -uSun;'), 'the moon is the opposite point of the sun');
   assert.ok(src.includes('smoothstep(SUN_EDGE, SUN_CORE, dot(dir, uSun))') && src.includes('smoothstep(MOON_EDGE, MOON_CORE, dot(dir, moonDir))'), 'sun and moon discs come from the same sun direction');
   assert.ok(src.includes(`const float SUN_EDGE = ${Math.cos(SUN_DISC_RADIANS).toFixed(4)};`) && src.includes(`const float MOON_EDGE = ${Math.cos(MOON_DISC_RADIANS).toFixed(4)};`), 'disc sizes come from the spec angles');
-  assert.ok(src.includes('float hillLight(vec2 grad) {') && src.includes('float lit = max(dot(n, lightDir()), 0.0);') && src.includes('return mix(0.32 + 0.20 * lit, 0.58 + 0.5 * lit, day);'), 'hill light follows the sun by day and the moon by night');
-  assert.ok(src.includes('vec3 hazeColour() {') && src.includes('return mix(vec3(0.05, 0.08, 0.16), HAZE, dayAmount());'), 'haze colour darkens at night');
+  assert.ok(src.includes(`const float SUN_CORE = ${Math.cos(SUN_DISC_RADIANS * DISC_CORE_FACTOR).toFixed(4)};`) && src.includes(`const float MOON_CORE = ${Math.cos(MOON_DISC_RADIANS * DISC_CORE_FACTOR).toFixed(4)};`), 'disc core size comes from the spec factor');
+  assert.ok(src.includes('sky = mix(sky, SUNSET_GLOW, SUNSET_GLOW_STRENGTH * lowSun * band * (SUNSET_GLOW_SIDE_MIN + SUNSET_GLOW_SIDE_MAX * max(dot(flatDir, flatSun), 0.0)));') && src.includes('sky = mix(sky, SUN_COLOR, sunFace);') && src.includes('sky += MOON_COLOR * (moonFace * MOON_DISC_STRENGTH + moonGlow * MOON_GLOW_STRENGTH);'), 'sky glow, sun and moon discs use the named spec constants');
+  assert.ok(src.includes('float hillLight(vec2 grad) {') && src.includes('float lit = max(dot(n, lightDir()), 0.0);') && src.includes('return mix(HILL_LIGHT_NIGHT_BASE + HILL_LIGHT_NIGHT_SUN * lit, HILL_LIGHT_DAY_BASE + HILL_LIGHT_DAY_SUN * lit, day);'), 'hill light follows the sun by day and the moon by night');
+  assert.ok(src.includes('vec3 hazeColour() {') && src.includes('return mix(HAZE_NIGHT, HAZE, dayAmount());'), 'haze colour darkens at night');
   assert.ok(src.includes('c = mix(c, hz, hazeAmount(hit.t));') && src.includes('c = mix(wc, hz, hazeAmount(tBox));'), 'terrain, water and sand use the day/night haze colour');
-  assert.ok(src.includes('float litSea = mix(0.46, 0.70, day) + mix(0.14, 0.38, day) * max(L.y, 0.0);'));
-  assert.ok(src.includes('float litSand = mix(0.36, 0.64, day) + mix(0.20, 0.44, day) * max(dot(nW, L), 0.0);'));
-  assert.ok(src.includes('float litW = mix(0.38, 0.66, day) + mix(0.18, 0.42, day) * max(dot(nW, L), 0.0);'));
+  assert.ok(src.includes('float litSea = mix(SEA_LIGHT_NIGHT_BASE, SEA_LIGHT_DAY_BASE, day) + mix(SEA_LIGHT_NIGHT_DIR, SEA_LIGHT_DAY_DIR, day) * max(L.y, 0.0);'));
+  assert.ok(src.includes('float litSand = mix(SAND_LIGHT_NIGHT_BASE, SAND_LIGHT_DAY_BASE, day) + mix(SAND_LIGHT_NIGHT_DIR, SAND_LIGHT_DAY_DIR, day) * max(dot(nW, L), 0.0);'));
+  assert.ok(src.includes('float litW = mix(WATER_BOX_LIGHT_NIGHT_BASE, WATER_BOX_LIGHT_DAY_BASE, day) + mix(WATER_BOX_LIGHT_NIGHT_DIR, WATER_BOX_LIGHT_DAY_DIR, day) * max(dot(nW, L), 0.0);'));
   assert.ok(!src.includes('const vec3 SUN ='), 'the fixed sun constant is gone');
 });

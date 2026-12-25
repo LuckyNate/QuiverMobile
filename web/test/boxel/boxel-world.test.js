@@ -12,7 +12,12 @@ import {
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
   SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
-  SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR
+  SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
+  HAZE_COLOR, HAZE_NIGHT_COLOR, SKY_HORIZON_DAY, SKY_ZENITH_DAY, SUNSET_GLOW_COLOR, SUN_COLOR, MOON_COLOR,
+  GRAIN_BRIGHTNESS, ROCK_BLOTCH_BASE, ROCK_BLOTCH_SWING, ROCK_BLOTCH_FREQUENCY, ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z,
+  SEA_SHALLOW_COLOR, SEA_DEPTH_METRES, UNDERWATER_TINT, HILL_LIGHT_DAY_SUN,
+  MARCH_STEPS, PROBE_STEPS, PROBE_CLEARANCE_CELLS, PROBE_STEP_CELLS,
+  CAMERA_FOV_DEGREES, QUALITY_MAX_PIXELS, QUALITY_MIN, HEIGHT_MAP_CHECK_TOLERANCE_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, heightAt, fieldHeightBoxels, fieldSurfaceAt, fieldSurfaceMaterial,
@@ -57,6 +62,24 @@ test('distance blur and aerial haze are normalized lerps from the distance const
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');
   assert.equal(boxelRendererModule.boxelBlurFragmentSource, undefined, 'the screen-space blur pass is gone');
+});
+
+test('shader look, sky, march and renderer constants come from the spec', () => {
+  const src = boxelFragmentSource(DEFAULT_FIELD);
+  const vec3 = c => `vec3(${c.map(v => v.toFixed(3)).join(', ')})`;
+  const f = v => v.toFixed(3);
+  assert.ok(src.includes(`const vec3 HAZE = ${vec3(HAZE_COLOR)};`));
+  assert.ok(src.includes(`const vec3 HAZE_NIGHT = ${vec3(HAZE_NIGHT_COLOR)};`));
+  assert.ok(src.includes(`const vec3 SKY_HORIZON_DAY = ${vec3(SKY_HORIZON_DAY)};`) && src.includes(`const vec3 SKY_ZENITH_DAY = ${vec3(SKY_ZENITH_DAY)};`));
+  assert.ok(src.includes(`const vec3 SUNSET_GLOW = ${vec3(SUNSET_GLOW_COLOR)};`) && src.includes(`const vec3 SUN_COLOR = ${vec3(SUN_COLOR)};`) && src.includes(`const vec3 MOON_COLOR = ${vec3(MOON_COLOR)};`));
+  assert.ok(src.includes(`const vec3 SEA_SHALLOW_COLOR = ${vec3(SEA_SHALLOW_COLOR)};`) && src.includes(`const vec3 UNDERWATER_TINT = ${vec3(UNDERWATER_TINT)};`));
+  assert.ok(src.includes(`const float GRAIN_BRIGHTNESS = ${f(GRAIN_BRIGHTNESS)};`));
+  assert.ok(src.includes(`const float ROCK_BLOTCH_BASE = ${f(ROCK_BLOTCH_BASE)};`) && src.includes(`const float ROCK_BLOTCH_SWING = ${f(ROCK_BLOTCH_SWING)};`) && src.includes(`const float ROCK_BLOTCH_FREQUENCY = ${f(ROCK_BLOTCH_FREQUENCY)};`) && src.includes(`const vec2 ROCK_BLOTCH_SHIFT = vec2(${f(ROCK_BLOTCH_SHIFT_X)}, ${f(ROCK_BLOTCH_SHIFT_Z)});`));
+  assert.ok(src.includes(`const float SEA_DEPTH_METRES = ${f(SEA_DEPTH_METRES)};`) && src.includes(`const float HILL_LIGHT_DAY_SUN = ${f(HILL_LIGHT_DAY_SUN)};`));
+  assert.ok(src.includes(`const int MARCH_STEPS = ${MARCH_STEPS};`) && src.includes(`const int PROBE_STEPS = ${PROBE_STEPS};`));
+  assert.ok(src.includes(`const float PROBE_CLEARANCE = ${f(PROBE_CLEARANCE_CELLS)};`) && src.includes(`const float PROBE_MIN_STEP = ${f(PROBE_STEP_CELLS)};`));
+  assert.ok(src.includes('for (int i = 0; i < MARCH_STEPS; i++) {') && src.includes('for (int i = 0; i < PROBE_STEPS; i++) {'), 'march and probe loops use the spec step caps');
+  assert.ok(CAMERA_FOV_DEGREES > 0 && QUALITY_MAX_PIXELS > 0 && QUALITY_MIN > 0 && QUALITY_MIN <= 1 && HEIGHT_MAP_CHECK_TOLERANCE_METRES > 0, 'renderer tuning constants are valid');
 });
 
 test('the camera height map covers the view and the shader samples it with an analytic fallback', () => {
@@ -249,20 +272,20 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes(`const float FLOOR = ${WORLD_FLOOR_METRES}.0;`));
   assert.ok(!src.includes('seaHit'), 'the shader has no analytic sea ray test');
   assert.ok(!src.includes('SEA_BOXES'), 'the shader has no analytic sea volume');
-  assert.ok(!src.includes('const float SEA'), 'the shader has no sea plane');
+  assert.ok(!src.includes('const float SEA ='), 'the shader has no sea plane');
   assert.ok(src.includes('uniform int uUnderwater;'));
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater rays skip sea boxes');
   assert.ok(src.includes('float seaDepth = max(0.0, wTop - heightAt(p.xz));'));
-  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
-  assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
+  assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, SEA_DEPTH_METRES, seaDepth)) * litSea;'));
+  assert.ok(src.includes('if (uUnderwater == 1) c *= UNDERWATER_TINT;'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
   assert.ok(src.includes('int col = layerColor(surf, depth, hit.level);'), 'a hit draws only the colour of the boxel it hits');
   assert.ok(!src.includes('float rowTop') && !src.includes('texCol = baseColor(texel)') && !src.includes('if (texCol == 0)'), 'no top or side colour rules and no fine-lookup fallback');
   assert.ok(!src.includes('texCol') && !src.includes('texelCol'), 'the per-boxel texel colour lookup is gone');
-  assert.ok(src.includes('cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;'), 'each hit boxel gets one random brightness on its material base colour');
-  assert.ok(src.includes('if (clear <= c * 3.0) {'), 'the probe margin covers a coarse column top on a steep slope');
-  assert.ok(src.includes('float s = (clear - c * 3.0) / (SLOPE - rd.y);'), 'steps land on the probe band edge so no crest slips between samples');
+  assert.ok(src.includes('cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * GRAIN_BRIGHTNESS * gfade;'), 'each hit boxel gets one random brightness on its material base colour');
+  assert.ok(src.includes('if (clear <= c * PROBE_CLEARANCE) {'), 'the probe margin covers a coarse column top on a steep slope');
+  assert.ok(src.includes('float s = (clear - c * PROBE_CLEARANCE) / (SLOPE - rd.y);'), 'steps land on the probe band edge so no crest slips between samples');
 });
 
 test('BoxelWorld edits one cubic pixel color and removes edits back at the base color', () => {

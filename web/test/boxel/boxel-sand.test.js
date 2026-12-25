@@ -97,7 +97,7 @@ test('the shader draws sand boxes as opaque coloured boxes', () => {
   assert.ok(src.includes('if (uWaterMax[i].w > 0.5) topY = -uWaterMax[i].w;'), 'sand colour rides in uWaterMax.w');
   assert.ok(src.includes('} else if (wTop < -0.5) {'), 'sand branch before water shading');
   assert.ok(src.includes('wc = colorRgb(int(-wTop + 0.5)) * litSand;'), 'sand uses its own colour property');
-  assert.ok(src.includes('float litSand = mix(0.36, 0.64, day) + mix(0.20, 0.44, day) * max(dot(nW, L), 0.0);'));
+  assert.ok(src.includes('float litSand = mix(SAND_LIGHT_NIGHT_BASE, SAND_LIGHT_DAY_BASE, day) + mix(SAND_LIGHT_NIGHT_DIR, SAND_LIGHT_DAY_DIR, day) * max(dot(nW, L), 0.0);'));
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater still skips sea only');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('blurMask') && !src.includes('uScene'), 'no offscreen screen-space blur pass');

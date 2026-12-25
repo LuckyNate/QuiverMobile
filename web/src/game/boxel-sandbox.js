@@ -36,7 +36,10 @@
  * (W1-W4 of docs/WATER.md). The app has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
-import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES, FRAME_MAX_DT} from '../engine/boxel/boxel-spec.js';
+import {
+  PLANCK_METRES, LOD_LEVELS, VIEW_METRES, FRAME_MAX_DT,
+  HUD_UPDATE_MS, MESSAGE_MS, HINT_MS, MOVE_GUARD_METRES, MOVE_GUARD_SPEED
+} from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelWater} from '../engine/boxel/boxel-water.js';
 import {BoxelSand} from '../engine/boxel/boxel-sand.js';
@@ -154,7 +157,7 @@ export class BoxelSandbox {
   }
 
   /** Show a short hint line for `ms` milliseconds. */
-  message(text, ms = 2400) {
+  message(text, ms = MESSAGE_MS) {
     this.hintEl.textContent = text;
     this.hintEl.hidden = false;
     this.until = performance.now() + ms;
@@ -173,7 +176,7 @@ export class BoxelSandbox {
   goHome() {
     this.player.home();
     this.updateFly();
-    this.message('Drag to look · Walk with W A S D or the stick · Fly to explore the hills', 5200);
+    this.message('Drag to look · Walk with W A S D or the stick · Fly to explore the hills', HINT_MS);
   }
 
   /**
@@ -191,7 +194,7 @@ export class BoxelSandbox {
     let vx = 0, vz = 0;
     if (dt > 0) {
       const dx = this.player.x - px, dy = this.player.feet - py, dz = this.player.z - pz;
-      if (Math.hypot(dx, dy, dz) <= 2 + 20 * dt) { vx = dx / dt; vz = dz / dt; }
+      if (Math.hypot(dx, dy, dz) <= MOVE_GUARD_METRES + MOVE_GUARD_SPEED * dt) { vx = dx / dt; vz = dz / dt; }
     }
     this.water.step(dt, {player: {
       x: this.player.x, y: this.player.feet, z: this.player.z,
@@ -221,7 +224,7 @@ export class BoxelSandbox {
   updateHud(now) {
     this.frames++;
     if (now > this.until) this.hintEl.hidden = true;
-    if (now - this.tick <= 400) return;
+    if (now - this.tick <= HUD_UPDATE_MS) return;
     this.fps = this.frames > 1 ? Math.round(1000 * this.frames / (now - this.tick)) : 0;
     this.frames = 0;
     this.tick = now;

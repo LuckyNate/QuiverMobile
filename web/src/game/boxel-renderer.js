@@ -76,7 +76,24 @@ import {
   PLANCK_METRES, LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES,
   BLUR_METRES, HAZE_START_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
-  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES, SUN_DISC_RADIANS, MOON_DISC_RADIANS
+  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_CHECK_TOLERANCE_METRES,
+  SUN_DISC_RADIANS, MOON_DISC_RADIANS, DISC_CORE_FACTOR,
+  DAY_SUN_MIN, DAY_SUN_FULL, HAZE_COLOR, HAZE_NIGHT_COLOR,
+  SKY_HORIZON_NIGHT, SKY_HORIZON_DAY, SKY_ZENITH_NIGHT, SKY_ZENITH_DAY,
+  SKY_HORIZON_BLEND, SKY_ZENITH_BLEND_MIN, SKY_ZENITH_BLEND_MAX,
+  SUNSET_GLOW_COLOR, SUNSET_GLOW_SUN_HEIGHT, SUNSET_GLOW_BAND, SUNSET_GLOW_STRENGTH,
+  SUNSET_GLOW_SIDE_MIN, SUNSET_GLOW_SIDE_MAX, SUN_COLOR, MOON_COLOR,
+  MOON_DISC_STRENGTH, MOON_GLOW_POWER, MOON_GLOW_STRENGTH, DISC_HORIZON_MIN, DISC_HORIZON_MAX,
+  HILL_LIGHT_NIGHT_BASE, HILL_LIGHT_NIGHT_SUN, HILL_LIGHT_DAY_BASE, HILL_LIGHT_DAY_SUN,
+  SEA_SHALLOW_COLOR, SEA_DEPTH_METRES, SEA_LIGHT_NIGHT_BASE, SEA_LIGHT_DAY_BASE,
+  SEA_LIGHT_NIGHT_DIR, SEA_LIGHT_DAY_DIR,
+  SAND_LIGHT_NIGHT_BASE, SAND_LIGHT_DAY_BASE, SAND_LIGHT_NIGHT_DIR, SAND_LIGHT_DAY_DIR,
+  WATER_BOX_LIGHT_NIGHT_BASE, WATER_BOX_LIGHT_DAY_BASE, WATER_BOX_LIGHT_NIGHT_DIR, WATER_BOX_LIGHT_DAY_DIR,
+  UNDERWATER_TINT, GRAIN_BRIGHTNESS, ROCK_BLOTCH_BASE, ROCK_BLOTCH_SWING, ROCK_BLOTCH_FREQUENCY,
+  ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z,
+  MARCH_STEPS, PROBE_STEPS, PROBE_CLEARANCE_CELLS, PROBE_STEP_CELLS,
+  CAMERA_FOV_DEGREES, QUALITY_MAX_PIXELS, QUALITY_MIN, QUALITY_DROP_FACTOR, QUALITY_RISE_FACTOR,
+  QUALITY_SLOW_MS, QUALITY_FAST_MS, QUALITY_SLOW_FRAMES, QUALITY_FAST_FRAMES
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
@@ -84,14 +101,19 @@ import {
   BoxelHeightSource, BoxelMarchSource, BoxelWaterSource, BoxelMainSource
 } from './boxel-shader-parts.js';
 
-const MAX_PIXELS = 480000;
-const MIN_QUALITY = 0.4;
 /** Sun used when the caller gives no sky state: noon, the highest sun. */
 const NOON_SUN = new BoxelDayNight().sun(0.5);
-const sunCos = Math.cos(SUN_DISC_RADIANS * 0.75).toFixed(4);
+const sunCos = Math.cos(SUN_DISC_RADIANS * DISC_CORE_FACTOR).toFixed(4);
 const sunEdge = Math.cos(SUN_DISC_RADIANS).toFixed(4);
-const moonCos = Math.cos(MOON_DISC_RADIANS * 0.75).toFixed(4);
+const moonCos = Math.cos(MOON_DISC_RADIANS * DISC_CORE_FACTOR).toFixed(4);
 const moonEdge = Math.cos(MOON_DISC_RADIANS).toFixed(4);
+/** GLSL float text for a spec number. */
+const glslNum = (v, digits = 3) => Number(v).toFixed(digits);
+/** GLSL vec3 text for a spec colour array. */
+const glslVec3 = (c, digits = 3) => `vec3(${c.map(v => glslNum(v, digits)).join(', ')})`;
+/** One GLSL const declaration per [type, name, value] entry. */
+const glslConsts = entries => entries.map(([type, name, value]) =>
+  `const ${type} ${name} = ${type === 'vec3' ? glslVec3(value) : type === 'vec2' ? `vec2(${value.map(v => glslNum(v)).join(', ')})` : type === 'int' ? value : glslNum(value)};`).join('\n');
 
 const VERTEX = `#version 300 es
 void main(){
@@ -127,11 +149,41 @@ const float BLUR = ${BLUR_METRES.toFixed(1)};
 const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};
 const float HAZE_END = ${HAZE_METRES.toFixed(1)};
 const float SLOPE = ${Number(slope).toFixed(4)};
-const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 const float SUN_EDGE = ${sunEdge};
 const float SUN_CORE = ${sunCos};
 const float MOON_EDGE = ${moonEdge};
 const float MOON_CORE = ${moonCos};
+${glslConsts([
+  ['float', 'DAY_SUN_MIN', DAY_SUN_MIN], ['float', 'DAY_SUN_FULL', DAY_SUN_FULL],
+  ['vec3', 'HAZE', HAZE_COLOR], ['vec3', 'HAZE_NIGHT', HAZE_NIGHT_COLOR],
+  ['vec3', 'SKY_HORIZON_NIGHT', SKY_HORIZON_NIGHT], ['vec3', 'SKY_HORIZON_DAY', SKY_HORIZON_DAY],
+  ['vec3', 'SKY_ZENITH_NIGHT', SKY_ZENITH_NIGHT], ['vec3', 'SKY_ZENITH_DAY', SKY_ZENITH_DAY],
+  ['float', 'SKY_HORIZON_BLEND', SKY_HORIZON_BLEND],
+  ['float', 'SKY_ZENITH_BLEND_MIN', SKY_ZENITH_BLEND_MIN], ['float', 'SKY_ZENITH_BLEND_MAX', SKY_ZENITH_BLEND_MAX],
+  ['vec3', 'SUNSET_GLOW', SUNSET_GLOW_COLOR],
+  ['float', 'SUNSET_GLOW_SUN_HEIGHT', SUNSET_GLOW_SUN_HEIGHT], ['float', 'SUNSET_GLOW_BAND', SUNSET_GLOW_BAND],
+  ['float', 'SUNSET_GLOW_STRENGTH', SUNSET_GLOW_STRENGTH],
+  ['float', 'SUNSET_GLOW_SIDE_MIN', SUNSET_GLOW_SIDE_MIN], ['float', 'SUNSET_GLOW_SIDE_MAX', SUNSET_GLOW_SIDE_MAX],
+  ['vec3', 'SUN_COLOR', SUN_COLOR], ['vec3', 'MOON_COLOR', MOON_COLOR],
+  ['float', 'MOON_DISC_STRENGTH', MOON_DISC_STRENGTH], ['float', 'MOON_GLOW_POWER', MOON_GLOW_POWER],
+  ['float', 'MOON_GLOW_STRENGTH', MOON_GLOW_STRENGTH],
+  ['float', 'DISC_HORIZON_MIN', DISC_HORIZON_MIN], ['float', 'DISC_HORIZON_MAX', DISC_HORIZON_MAX],
+  ['float', 'HILL_LIGHT_NIGHT_BASE', HILL_LIGHT_NIGHT_BASE], ['float', 'HILL_LIGHT_NIGHT_SUN', HILL_LIGHT_NIGHT_SUN],
+  ['float', 'HILL_LIGHT_DAY_BASE', HILL_LIGHT_DAY_BASE], ['float', 'HILL_LIGHT_DAY_SUN', HILL_LIGHT_DAY_SUN],
+  ['vec3', 'SEA_SHALLOW_COLOR', SEA_SHALLOW_COLOR], ['float', 'SEA_DEPTH_METRES', SEA_DEPTH_METRES],
+  ['float', 'SEA_LIGHT_NIGHT_BASE', SEA_LIGHT_NIGHT_BASE], ['float', 'SEA_LIGHT_DAY_BASE', SEA_LIGHT_DAY_BASE],
+  ['float', 'SEA_LIGHT_NIGHT_DIR', SEA_LIGHT_NIGHT_DIR], ['float', 'SEA_LIGHT_DAY_DIR', SEA_LIGHT_DAY_DIR],
+  ['float', 'SAND_LIGHT_NIGHT_BASE', SAND_LIGHT_NIGHT_BASE], ['float', 'SAND_LIGHT_DAY_BASE', SAND_LIGHT_DAY_BASE],
+  ['float', 'SAND_LIGHT_NIGHT_DIR', SAND_LIGHT_NIGHT_DIR], ['float', 'SAND_LIGHT_DAY_DIR', SAND_LIGHT_DAY_DIR],
+  ['float', 'WATER_BOX_LIGHT_NIGHT_BASE', WATER_BOX_LIGHT_NIGHT_BASE], ['float', 'WATER_BOX_LIGHT_DAY_BASE', WATER_BOX_LIGHT_DAY_BASE],
+  ['float', 'WATER_BOX_LIGHT_NIGHT_DIR', WATER_BOX_LIGHT_NIGHT_DIR], ['float', 'WATER_BOX_LIGHT_DAY_DIR', WATER_BOX_LIGHT_DAY_DIR],
+  ['vec3', 'UNDERWATER_TINT', UNDERWATER_TINT], ['float', 'GRAIN_BRIGHTNESS', GRAIN_BRIGHTNESS],
+  ['float', 'ROCK_BLOTCH_BASE', ROCK_BLOTCH_BASE], ['float', 'ROCK_BLOTCH_SWING', ROCK_BLOTCH_SWING],
+  ['float', 'ROCK_BLOTCH_FREQUENCY', ROCK_BLOTCH_FREQUENCY],
+  ['vec2', 'ROCK_BLOTCH_SHIFT', [ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z]],
+  ['int', 'MARCH_STEPS', MARCH_STEPS], ['int', 'PROBE_STEPS', PROBE_STEPS],
+  ['float', 'PROBE_CLEARANCE', PROBE_CLEARANCE_CELLS], ['float', 'PROBE_MIN_STEP', PROBE_STEP_CELLS]
+])}
 ${fieldGlsl(field)}
 const int WATER_BOXES = ${WATER_RENDER_BOXES};
 const int WATER_COLOR = ${WATER_COLOR};
@@ -330,7 +382,7 @@ export class BoxelRenderer {
       const wx = this.mapOriginX + (tx + 0.5) / n * HEIGHT_MAP_METRES;
       const wz = this.mapOriginZ + (ty + 0.5) / n * HEIGHT_MAP_METRES;
       const exact = this.field.curve.heightMetres(wx, wz);
-      if (!Number.isFinite(exact) || Math.abs(baked - exact) > 0.25) return false;
+      if (!Number.isFinite(exact) || Math.abs(baked - exact) > HEIGHT_MAP_CHECK_TOLERANCE_METRES) return false;
     }
     return true;
   }
@@ -340,7 +392,7 @@ export class BoxelRenderer {
     const canvas = this.canvas;
     const cssW = Math.max(1, canvas.clientWidth || 640);
     const cssH = Math.max(1, canvas.clientHeight || 360);
-    const k = Math.min(1, Math.sqrt(MAX_PIXELS / (cssW * cssH))) * this.quality;
+    const k = Math.min(1, Math.sqrt(QUALITY_MAX_PIXELS / (cssW * cssH))) * this.quality;
     const w = Math.max(1, Math.round(cssW * k));
     const h = Math.max(1, Math.round(cssH * k));
     if (w === this.width && h === this.height) return false;
@@ -367,22 +419,22 @@ export class BoxelRenderer {
     // A long gap (a slow frame or a tab resume) counts as slow, so a very
     // slow GPU lowers its resolution instead of staying stuck at full quality.
     if (gap > 0) {
-      if (gap > 50) {
+      if (gap > QUALITY_SLOW_MS) {
         this.slowFrames++;
         this.fastFrames = 0;
-      } else if (gap < 40) {
+      } else if (gap < QUALITY_FAST_MS) {
         this.fastFrames++;
         this.slowFrames = 0;
       } else {
         this.slowFrames = 0;
         this.fastFrames = 0;
       }
-      if (this.slowFrames >= 2 && this.quality > MIN_QUALITY) {
+      if (this.slowFrames >= QUALITY_SLOW_FRAMES && this.quality > QUALITY_MIN) {
         this.slowFrames = 0;
-        this.quality = Math.max(MIN_QUALITY, this.quality * 0.8);
-      } else if (this.fastFrames >= 20 && this.quality < 1) {
+        this.quality = Math.max(QUALITY_MIN, this.quality * QUALITY_DROP_FACTOR);
+      } else if (this.fastFrames >= QUALITY_FAST_FRAMES && this.quality < 1) {
         this.fastFrames = 0;
-        this.quality = Math.min(1, this.quality * 1.05);
+        this.quality = Math.min(1, this.quality * QUALITY_RISE_FACTOR);
       }
     }
     const {gl} = this;
@@ -409,7 +461,7 @@ export class BoxelRenderer {
     gl.uniform3f(this.u.fwd, fx, fy, fz);
     gl.uniform3f(this.u.right, rx, 0, rz);
     gl.uniform3f(this.u.up, ux, uy, uz);
-    const tanY = Math.tan(68 * Math.PI / 180 / 2);
+    const tanY = Math.tan(CAMERA_FOV_DEGREES * Math.PI / 180 / 2);
     gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
     gl.uniform2f(this.u.res, w, h);
     const sun = sky && Array.isArray(sky.sun) ? sky.sun : NOON_SUN;
