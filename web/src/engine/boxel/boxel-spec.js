@@ -30,9 +30,11 @@
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
  * high gentle ground is snow, moderate slopes are gravel, low ground is sand
  * and mud, high ground below snow is moss, and the other ground is grass in
- * three tones (plain, dry, lush). Under the top boxel come `SOIL_DEPTH` soil
- * boxels and then stone; under a rock top come `ROCK_DEPTH` rock boxels and
- * then stone.
+ * three tones (plain, dry, lush). A swamp basin at about sea level is almost
+ * black brown swamp mud and dark green swamp moss, with about half of its
+ * floor shallow water and half land within a few boxels of the water surface.
+ * Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
+ * rock top come `ROCK_DEPTH` rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
  * 16 cm, 32 cm ...). Each level covers one fixed band of `LOD_LEVEL_METRES`
@@ -202,6 +204,8 @@ export const GRASS_LUSH = 8;
 export const GRAVEL = 9;
 export const MUD = 10;
 export const MOSS = 11;
+export const SWAMP_MUD = 12;
+export const SWAMP_MOSS = 13;
 
 /** sRGB hex colors of solid terrain boxels (`0xRRGGBB`). */
 export const GRASS_COLOR = 0x307829;
@@ -215,6 +219,9 @@ export const SNOW_COLOR = 0xe8eef4;
 export const GRAVEL_COLOR = 0x8a8375;
 export const MUD_COLOR = 0x5a4733;
 export const MOSS_COLOR = 0x4f6b3a;
+/** Swamp mud: almost black brown; swamp moss: dark green. */
+export const SWAMP_MUD_COLOR = 0x261d16;
+export const SWAMP_MOSS_COLOR = 0x1b3a1e;
 /** Sand boxels: a loose granular third kind in the one store. */
 export const SAND_FIXED_STEP = SIM_FIXED_STEP;
 export const SAND_MAX_SUBSTEPS = 4;
@@ -263,6 +270,27 @@ export const SNOW_HEIGHT = 12.0;
 export const TONE_DRY = 0.15;
 /** Grass-tone noise below this value is lush grass. */
 export const TONE_LUSH = -0.25;
+
+/**
+ * Swamp basin: a flat floor about sea level at (SWAMP_X, SWAMP_Z), so about
+ * half of the floor is shallow water a few boxels deep and half is land.
+ */
+export const SWAMP_X = -60;
+export const SWAMP_Z = 30;
+/** Radius in metres of the flat swamp floor. */
+export const SWAMP_RADIUS_METRES = 20;
+/** Width in metres of the blend ring from the flat swamp floor up to the hills. */
+export const SWAMP_EDGE_METRES = 10;
+/** Swamp floor height bias in metres around sea level (tuned so half the floor is land at 8 cm boxels). */
+export const SWAMP_LEVEL_METRES = -0.03;
+/** Swamp floor relief in metres above and below the bias (about four boxels each way). */
+export const SWAMP_RELIEF_METRES = 0.34;
+/** Swamp floor bump noise frequency (cycles per metre, about 4.5 m bumps) and offsets. */
+export const SWAMP_NOISE_FREQUENCY = 0.22;
+export const SWAMP_NOISE_OFFSET_X = 7.3;
+export const SWAMP_NOISE_OFFSET_Z = -3.9;
+/** Height in metres at or below which swamp ground is flooded mud; higher swamp ground is moss. */
+export const SWAMP_MUD_HEIGHT = 0.10;
 
 /** Maximum number of greedy-merged edit boxes the renderer holds. */
 export const EDIT_BOX_CAPACITY = 2048;
@@ -479,6 +507,8 @@ export function materialColor(material) {
   if (material === GRAVEL) return GRAVEL_COLOR;
   if (material === MUD) return MUD_COLOR;
   if (material === MOSS) return MOSS_COLOR;
+  if (material === SWAMP_MUD) return SWAMP_MUD_COLOR;
+  if (material === SWAMP_MOSS) return SWAMP_MOSS_COLOR;
   return 0;
 }
 

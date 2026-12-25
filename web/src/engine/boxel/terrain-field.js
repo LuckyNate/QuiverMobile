@@ -57,6 +57,8 @@
  * The material of the top boxel of a column comes from its centre height h,
  * its slope and the curve's grass-tone noise:
  *
+ *   in swamp, h <= SWAMP_MUD_HEIGHT -> swamp mud (almost black brown)
+ *   in swamp                     -> swamp moss (dark green)
  *   slope >= ROCK_SLOPE          -> rock (steep faces and ridges)
  *   h >= SNOW_HEIGHT             -> snow (high gentle ground)
  *   slope >= GRAVEL_SLOPE        -> gravel (moderate slopes below rock)
@@ -78,12 +80,13 @@
 
 import {
   PLANCK_METRES, SEA_LEVEL_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW,
-  GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS,
+  GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
   STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
+  SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
   ROCK_EDGE_SHIFT_Z, GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
-  materialColor
+  SWAMP_MUD_HEIGHT, materialColor
 } from './boxel-spec.js';
 import {
   DEFAULT_CURVE, curveHasTone, curveMarchSlope, normalizeCurve
@@ -102,6 +105,9 @@ export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
  * slope and the curve's grass-tone noise. Pure.
  */
 export function surfaceMaterialFor(curve, h, slope, x, z) {
+  const swamp = curve?.swamp;
+  if (swamp && Math.hypot(x - swamp.x, z - swamp.z) <= swamp.radius + swamp.edge)
+    return h <= SWAMP_MUD_HEIGHT ? SWAMP_MUD : SWAMP_MOSS;
   const hasTone = curveHasTone(curve);
   // Rock edges are broken up with the tone noise at a higher frequency.
   const rough = hasTone ?
@@ -253,6 +259,8 @@ export function fieldSolidAt(field, wx, wy, wz) {
  */
 export function fieldGlsl(field) {
   const tone = curveHasTone(field.curve) ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
+  const swamp = field.curve.swamp;
+  const swampRule = swamp ? `  if (distance(p, vec2(${glFloat(swamp.x)}, ${glFloat(swamp.z)})) <= ${glFloat(swamp.radius + swamp.edge)}) {\n    if (h <= ${glFloat(SWAMP_MUD_HEIGHT)}) return ${SWAMP_MUD};\n    return ${SWAMP_MOSS};\n  }\n` : '';
   return `${field.curve.glsl()}
 ${tone}
 const int GRASS_COLOR = ${GRASS_COLOR};
@@ -266,6 +274,8 @@ const int SNOW_COLOR = ${SNOW_COLOR};
 const int GRAVEL_COLOR = ${GRAVEL_COLOR};
 const int MUD_COLOR = ${MUD_COLOR};
 const int MOSS_COLOR = ${MOSS_COLOR};
+const int SWAMP_MUD_COLOR = ${SWAMP_MUD_COLOR};
+const int SWAMP_MOSS_COLOR = ${SWAMP_MOSS_COLOR};
 const int SOIL_DEPTH = ${SOIL_DEPTH};
 const int ROCK_DEPTH = ${ROCK_DEPTH};
 const float FLOOR = ${glFloat(field.floorMetres ?? 0)}; // elevation of boxel row 0
@@ -280,7 +290,7 @@ vec2 terrainGrad(vec2 p, float h0) {
 // Surface material id of a column centred at p from height (metres), slope
 // (metres per metre) and the grass-tone noise.
 int surfaceMaterial(vec2 p, float h, float slope) {
-  float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
+${swampRule}  float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
   if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(ROCK_SLOPE)}) return ${ROCK};
   if (h >= ${glFloat(SNOW_HEIGHT)}) return ${SNOW};
   if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(GRAVEL_SLOPE)}) return ${GRAVEL};
@@ -309,6 +319,8 @@ int layerColor(int surface, int depth, int level) {
     if (surface == ${GRAVEL}) return GRAVEL_COLOR;
     if (surface == ${MUD}) return MUD_COLOR;
     if (surface == ${MOSS}) return MOSS_COLOR;
+    if (surface == ${SWAMP_MUD}) return SWAMP_MUD_COLOR;
+    if (surface == ${SWAMP_MOSS}) return SWAMP_MOSS_COLOR;
     return GRASS_COLOR;
   }
   if (surface == ${ROCK}) return depth <= (ROCK_DEPTH >> level) ? ROCK_COLOR : STONE_COLOR;

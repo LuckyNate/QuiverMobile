@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, WORLD_FLOOR_METRES, HOME_X, HOME_Z,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
-  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, ROCK, TERRAIN_SEED, materialColor
+  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR,
+  SWAMP_X, SWAMP_Z, SWAMP_LEVEL_METRES, SWAMP_RELIEF_METRES, ROCK, TERRAIN_SEED, materialColor
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, createTerrainField, heightAt, SLOPE_BOUND, isTerrainField,
@@ -24,7 +25,8 @@ import {
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 
 const PALETTE = new Set([GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
-  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR]);
+  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
+  SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR]);
 
 test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin and slope bound', () => {
   const a = createSeededCurve({seed: TERRAIN_SEED});
@@ -94,6 +96,13 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
   assert.ok(sea > 0.3 * (sea + land) && land > 0.3 * (sea + land), 'the world has both sea and land');
   assert.ok(a.glsl().includes('float terrainShelf(vec2 p)'), 'the shelf has a GLSL twin');
   assert.ok(a.glsl().includes('shelfW'), 'the GLSL shelf fades in from home');
+  assert.ok(a.glsl().includes('float terrainSwampMask(vec2 p)'), 'the swamp blend has a GLSL twin');
+  assert.ok(a.glsl().includes('float terrainSwampHeight(vec2 p)'), 'the swamp floor has a GLSL twin');
+  assert.ok(a.glsl().includes('h = mix(h, terrainSwampHeight(p), swampW);'), 'terrainHeight blends in the swamp floor');
+  assert.ok(Math.abs(a.heightMetres(SWAMP_X, SWAMP_Z)) <= SWAMP_LEVEL_METRES + SWAMP_RELIEF_METRES + 1e-9,
+    'the swamp centre sits a few boxels from sea level');
+  assert.throws(() => createSeededCurve({swampEdge: 0}), RangeError);
+  assert.throws(() => createSeededCurve({swampFrequency: 0}), RangeError);
   assert.throws(() => createSeededCurve({shelf: [{wavelength: 0, angle: 0, weight: 1}]}), RangeError);
   assert.throws(() => createSeededCurve({shelf: [], shelfFarMetres: 10, shelfNearMetres: 20}), RangeError);
   // Custom octaves and ridges work, and bad ones throw. No shelf means no shift.

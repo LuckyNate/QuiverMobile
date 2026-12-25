@@ -53,8 +53,9 @@
  * `layerColor`) gives the boxel color and the shader draws that color
  * directly. There is no albedo table. The terrain is a landscape of grass
  * (three tones), rock on steep slopes, snow on high gentle ground, gravel on
- * moderate slopes, mud on low flats, moss on high ground below snow and sand
- * in low valleys, with soil and stone layers below. Smooth hill lighting from the
+ * moderate slopes, mud on low flats, moss on high ground below snow, sand
+ * in low valleys and a swamp basin of swamp mud and swamp moss about sea
+ * level, with soil and stone layers below. Smooth hill lighting from the
  * curve gradient gives the hills form.
  *
  * Every hit keeps its boxel look: one material base colour per boxel and one

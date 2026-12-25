@@ -31,14 +31,24 @@
  * the home rise and fades in over `CURVE_SHELF_NEAR_METRES` to
  * `CURVE_SHELF_FAR_METRES`, so the hills near home keep the original shape.
  * One text seed always gives the same landscape on the CPU and on the GPU.
+ * A swamp basin flattens a disk around (SWAMP_X, SWAMP_Z) to a gentle bumpy
+ * floor at about sea level: the floor height is `SWAMP_LEVEL_METRES` plus
+ * `SWAMP_RELIEF_METRES` times value noise, which leaves about half the floor
+ * under shallow sea water and half above it. The swamp blends into the hills
+ * over a ring from `SWAMP_RADIUS_METRES` to `SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES`.
  * `curveLattice`, `curveNoise`, `curveShelf`, `curveShelfMetres`,
- * `curveHeightMetres`, `curveTone` and `curveGlsl` are the pure functions that
- * read a seeded curve record; `createSeededCurve` returns the frozen record
- * with those functions bound as its interface methods. A custom curve can be
- * any plain record with `heightMetres`, `glsl` and `slopeBound`; it has no
- * shelf and its boxel row 0 is elevation 0 (`floorMetres` defaults to 0).
+ * `curveSwampMask`, `curveSwampHeight`, `curveHeightMetres`, `curveTone` and
+ * `curveGlsl` are the pure functions that read a seeded curve record;
+ * `createSeededCurve` returns the frozen record with those functions bound as
+ * its interface methods. A custom curve can be any plain record with
+ * `heightMetres`, `glsl` and `slopeBound`; it has no shelf or swamp and its
+ * boxel row 0 is elevation 0 (`floorMetres` defaults to 0).
  */
-import {TERRAIN_SEED, WORLD_FLOOR_METRES, HOME_X, HOME_Z} from './boxel-spec.js';
+import {
+  TERRAIN_SEED, WORLD_FLOOR_METRES, HOME_X, HOME_Z,
+  SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_LEVEL_METRES,
+  SWAMP_RELIEF_METRES, SWAMP_NOISE_FREQUENCY, SWAMP_NOISE_OFFSET_X, SWAMP_NOISE_OFFSET_Z
+} from './boxel-spec.js';
 
 /** Mean height of the seeded curve in metres. */
 export const CURVE_BASE_METRES = 7.22;
@@ -83,6 +93,8 @@ export const CURVE_SHELF_BIAS = 0.1;
 /** The shelf is 0 within this distance from home, and full past the far distance. */
 export const CURVE_SHELF_NEAR_METRES = 60;
 export const CURVE_SHELF_FAR_METRES = 200;
+/** Grid spacing in metres used to bound the swamp blend slope at curve creation. */
+export const CURVE_SWAMP_BOUND_SAMPLE_METRES = 0.5;
 /** Grass-tone noise frequency (cycles per metre, about 12 m patches) and offset. */
 export const CURVE_TONE_FREQUENCY = 0.085;
 export const CURVE_TONE_OFFSET_X = 31.4;
@@ -148,13 +160,33 @@ export function curveShelfMetres(curve, x, z) {
   return curve.shelfMetres * w * (curveShelf(curve, x, z) - curve.shelfBias);
 }
 
+/**
+ * Swamp blend weight in [0, 1] at world metres (x, z): 1 on the flat swamp
+ * floor inside `radius`, fading to 0 over the blend ring to `radius + edge`.
+ * 0 when the curve has no swamp. Pure.
+ */
+export function curveSwampMask(curve, x, z) {
+  const s = curve.swamp;
+  if (!s) return 0;
+  const d = Math.hypot(x - s.x, z - s.z);
+  return 1 - smoothstep(s.radius, s.radius + s.edge, d);
+}
+
+/** Target swamp floor height in metres at world metres (x, z). Pure. */
+export function curveSwampHeight(curve, x, z) {
+  const s = curve.swamp;
+  return s.level + s.relief * curveNoise(curve, x * s.frequency + s.offsetX, z * s.frequency + s.offsetZ);
+}
+
 /** Seeded curve height (elevation in metres, sea level is 0) at (x, z). Pure. */
 export function curveHeightMetres(curve, x, z) {
   let y = curve.base;
   for (const o of curve.octaves) y += o.amplitude * curveNoise(curve, x * o.frequency, z * o.frequency);
   for (const r of curve.ridges)
     y += r.amplitude * (1 - Math.abs(curveNoise(curve, x * r.frequency + r.offsetX, z * r.frequency + r.offsetZ)));
-  return y + curveShelfMetres(curve, x, z);
+  y += curveShelfMetres(curve, x, z);
+  const m = curveSwampMask(curve, x, z);
+  return m > 0 ? y + (curveSwampHeight(curve, x, z) - y) * m : y;
 }
 
 /** Seeded grass-tone noise in [-1, 1]: positive is drier, negative is lusher. Pure. */
@@ -179,6 +211,19 @@ ${curve.shelf.map(w => `  s += ${glFloat(w.weight)} * cos(p.x * ${glFloat(w.kx)}
   const shelfTerm = curve.shelf.length ? `
   float shelfW = smoothstep(${glFloat(curve.shelfNear)}, ${glFloat(curve.shelfFar)}, distance(p, vec2(${glFloat(curve.shelfAnchorX)}, ${glFloat(curve.shelfAnchorZ)})));
   h += ${glFloat(curve.shelfMetres)} * shelfW * (terrainShelf(p) - ${glFloat(curve.shelfBias)});` : '';
+  const swamp = curve.swamp;
+  const swampFn = swamp ? `
+float terrainSwampMask(vec2 p) {
+  return 1.0 - smoothstep(${glFloat(swamp.radius)}, ${glFloat(swamp.radius + swamp.edge)}, distance(p, vec2(${glFloat(swamp.x)}, ${glFloat(swamp.z)})));
+}
+
+float terrainSwampHeight(vec2 p) {
+  return ${glFloat(swamp.level)} + ${glFloat(swamp.relief)} * curveNoise(p * ${glFloat(swamp.frequency)} + vec2(${glFloat(swamp.offsetX)}, ${glFloat(swamp.offsetZ)}));
+}
+` : '';
+  const swampTerm = swamp ? `
+  float swampW = terrainSwampMask(p);
+  h = mix(h, terrainSwampHeight(p), swampW);` : '';
   return `${shelfFn}
 float curveLattice(ivec2 p) {
   uint h = ${curve.hash}u;
@@ -202,10 +247,10 @@ float curveNoise(vec2 p) {
   float de = d + (e - d) * u.x;
   return ab + (de - ab) * u.y;
 }
-
+${swampFn}
 float terrainHeight(vec2 p) {
   float h = ${glFloat(curve.base)};
-${terms}${shelfTerm}
+${terms}${shelfTerm}${swampTerm}
   return h;
 }
 
@@ -253,6 +298,15 @@ export function normalizeCurve(curve) {
  * @param {number} [options.toneFrequency] grass-tone noise frequency
  * @param {number} [options.toneOffsetX]
  * @param {number} [options.toneOffsetZ]
+ * @param {number} [options.swampX] swamp centre X in metres
+ * @param {number} [options.swampZ] swamp centre Z in metres
+ * @param {number} [options.swampRadius] flat swamp floor radius in metres
+ * @param {number} [options.swampEdge] blend ring width in metres
+ * @param {number} [options.swampLevel] swamp floor height bias in metres
+ * @param {number} [options.swampRelief] swamp floor relief in metres
+ * @param {number} [options.swampFrequency] swamp bump noise frequency
+ * @param {number} [options.swampOffsetX]
+ * @param {number} [options.swampOffsetZ]
  * @returns {Readonly<object>} curve record with heightMetres, tone, lattice,
  *   noise and glsl bound to the pure functions above
  */
@@ -262,7 +316,11 @@ export function createSeededCurve({
   shelfNearMetres = CURVE_SHELF_NEAR_METRES, shelfFarMetres = CURVE_SHELF_FAR_METRES,
   floorMetres = WORLD_FLOOR_METRES, anchorX = HOME_X, anchorZ = HOME_Z,
   base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
-  toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z
+  toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z,
+  swampX = SWAMP_X, swampZ = SWAMP_Z, swampRadius = SWAMP_RADIUS_METRES,
+  swampEdge = SWAMP_EDGE_METRES, swampLevel = SWAMP_LEVEL_METRES,
+  swampRelief = SWAMP_RELIEF_METRES, swampFrequency = SWAMP_NOISE_FREQUENCY,
+  swampOffsetX = SWAMP_NOISE_OFFSET_X, swampOffsetZ = SWAMP_NOISE_OFFSET_Z
 } = {}) {
   if (!Array.isArray(octaves) || !octaves.length)
     throw new TypeError('SeededCurve needs at least one octave');
@@ -292,6 +350,9 @@ export function createSeededCurve({
     throw new RangeError('SeededCurve shelf distances need 0 <= shelfNearMetres < shelfFarMetres');
   if (!Number.isFinite(floorMetres))
     throw new RangeError('SeededCurve floorMetres must be finite');
+  if (![swampX, swampZ, swampLevel, swampOffsetX, swampOffsetZ].every(Number.isFinite) ||
+      !(swampRadius > 0) || !(swampEdge > 0) || !(swampRelief >= 0) || !(swampFrequency > 0))
+    throw new RangeError('SeededCurve swamp needs finite centre, level, offsets and frequency > 0, radius > 0, edge > 0 and relief >= 0');
 
   const seedText = String(seed);
   const octaveData = Object.freeze(octaves.map(o => Object.freeze({
@@ -316,7 +377,44 @@ export function createSeededCurve({
     ridgeData.reduce((sum, r) => sum + r.amplitude * r.frequency, 0);
   const shelfReach = shelfData.reduce((sum, w) => sum + w.weight * Math.hypot(w.kx, w.kz), 0);
   const shelfBound = shelfData.length ? shelfMetres * (shelfReach + 3 / (shelfFarMetres - shelfNearMetres)) : 0;
-  const slopeBound = 3 * Math.SQRT2 * reach * 1.02 + shelfBound * 1.02 + 0.002;
+  const baseSlopeBound = 3 * Math.SQRT2 * reach * 1.02 + shelfBound * 1.02 + 0.002;
+  // Swamp slope bound: the blend mask has gradient at most 1.5 / edge, and the
+  // swamp bump noise has gradient at most 3 * frequency * relief. The largest
+  // |terrain - swamp height| in the blend zone is sampled on a grid over the
+  // swamp and padded by the Lipschitz distance to the nearest sample. The
+  // sample only reads the seed hash and the pure data above.
+  const hashOnly = {hash: seedHash(seedText)};
+  let maxDiff = 0;
+  {
+    const spacing = CURVE_SWAMP_BOUND_SAMPLE_METRES;
+    const outer = swampRadius + swampEdge;
+    const baseHeight = (x, z) => {
+      let y = base;
+      for (const o of octaveData) y += o.amplitude * curveNoise(hashOnly, x * o.frequency, z * o.frequency);
+      for (const r of ridgeData)
+        y += r.amplitude * (1 - Math.abs(curveNoise(hashOnly, x * r.frequency + r.offsetX, z * r.frequency + r.offsetZ)));
+      const w = shelfData.length ? smoothstep(shelfNearMetres, shelfFarMetres, Math.hypot(x - anchorX, z - anchorZ)) : 0;
+      if (w > 0) {
+        let s = 0;
+        for (const sw of shelfData) s += sw.weight * Math.cos(sw.kx * x + sw.kz * z + sw.phase);
+        y += shelfMetres * w * (s - shelfBias);
+      }
+      return y;
+    };
+    const ix0 = Math.floor((swampX - outer) / spacing) - 1, ix1 = Math.ceil((swampX + outer) / spacing) + 1;
+    const iz0 = Math.floor((swampZ - outer) / spacing) - 1, iz1 = Math.ceil((swampZ + outer) / spacing) + 1;
+    for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+      const x = ix * spacing, z = iz * spacing;
+      if (Math.hypot(x - swampX, z - swampZ) > outer + spacing) continue;
+      const h = baseHeight(x, z);
+      const t = swampLevel + swampRelief * curveNoise(hashOnly, x * swampFrequency + swampOffsetX, z * swampFrequency + swampOffsetZ);
+      maxDiff = Math.max(maxDiff, Math.abs(h - t));
+    }
+  }
+  const swampTargetSlope = swampRelief * 3 * swampFrequency;
+  const diffBound = maxDiff + (baseSlopeBound + swampTargetSlope) * CURVE_SWAMP_BOUND_SAMPLE_METRES / Math.SQRT2;
+  const swampBound = diffBound * (1.5 / swampEdge) + swampTargetSlope;
+  const slopeBound = baseSlopeBound + swampBound * 1.02;
 
   // Pure data: numbers and frozen term lists only. Every curve function below
   // reads this record and nothing else.
@@ -338,6 +436,10 @@ export function createSeededCurve({
     toneFrequency,
     toneOffsetX,
     toneOffsetZ,
+    swamp: Object.freeze({
+      x: swampX, z: swampZ, radius: swampRadius, edge: swampEdge, level: swampLevel,
+      relief: swampRelief, frequency: swampFrequency, offsetX: swampOffsetX, offsetZ: swampOffsetZ
+    }),
     slopeBound,
     /**
      * Slope estimate for ray step sizing: the proven bound is worst case, and

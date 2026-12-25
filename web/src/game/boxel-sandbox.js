@@ -31,7 +31,9 @@
  * +100 m far inland and the sea floor drops to about -100 m far from shore,
  * with grass in three tones, rock on steep slopes, snow on high gentle
  * ground, gravel on moderate slopes, mud on low flats, moss on high ground
- * below snow, sand in low ground, soil and stone below. The sea fills every
+ * below snow, sand in low ground, and a swamp basin about sea level of almost
+ * black brown swamp mud and dark green swamp moss about half under shallow
+ * water, with soil and stone below. The sea fills every
  * column below sea level down to the terrain as anchored boxel-water boxes
  * around the camera, with the dynamic ocean patch under a player in the sea
  * (W1-W4 of docs/WATER.md). The app has no dig or place controls.

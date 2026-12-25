@@ -7,10 +7,12 @@ import {
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
-  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, PLACE_COLOR,
-  AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, MAX_COLOR, materialColor, colorRgb,
+  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR, PLACE_COLOR,
+  AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS,
+  MAX_COLOR, materialColor, colorRgb,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
   GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
+  SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_RELIEF_METRES, SWAMP_MUD_HEIGHT,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
   HAZE_COLOR, HAZE_NIGHT_COLOR, SKY_HORIZON_DAY, SKY_ZENITH_DAY, SUNSET_GLOW_COLOR, SUN_COLOR, MOON_COLOR,
@@ -126,11 +128,14 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.equal(materialColor(GRAVEL), GRAVEL_COLOR);
   assert.equal(materialColor(MUD), MUD_COLOR);
   assert.equal(materialColor(MOSS), MOSS_COLOR);
+  assert.equal(materialColor(SWAMP_MUD), SWAMP_MUD_COLOR);
+  assert.equal(materialColor(SWAMP_MOSS), SWAMP_MOSS_COLOR);
   assert.equal(materialColor(AIR), 0, 'air has no boxel color');
   assert.equal(SOIL_DEPTH, Math.max(1, Math.round(SOIL_DEPTH_METRES / PLANCK_METRES)));
   assert.equal(ROCK_DEPTH, Math.max(1, Math.round(ROCK_DEPTH_METRES / PLANCK_METRES)));
   for (const c of [GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR,
-    ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR]) {
+    ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
+    SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR]) {
     assert.ok(Number.isInteger(c) && c > 0 && c <= MAX_COLOR, 'colors are 0xRRGGBB integers');
     assert.equal(colorRgb(c).length, 3);
     for (const v of colorRgb(c)) assert.ok(v >= 0 && v <= 1);
@@ -166,9 +171,13 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   for (const [name, color] of [['GRASS_COLOR', GRASS_COLOR], ['GRASS_DRY_COLOR', GRASS_DRY_COLOR],
     ['GRASS_LUSH_COLOR', GRASS_LUSH_COLOR], ['SOIL_COLOR', SOIL_COLOR], ['STONE_COLOR', STONE_COLOR],
     ['ROCK_COLOR', ROCK_COLOR], ['SAND_COLOR', SAND_COLOR], ['SNOW_COLOR', SNOW_COLOR],
-    ['GRAVEL_COLOR', GRAVEL_COLOR], ['MUD_COLOR', MUD_COLOR], ['MOSS_COLOR', MOSS_COLOR]])
+    ['GRAVEL_COLOR', GRAVEL_COLOR], ['MUD_COLOR', MUD_COLOR], ['MOSS_COLOR', MOSS_COLOR],
+    ['SWAMP_MUD_COLOR', SWAMP_MUD_COLOR], ['SWAMP_MOSS_COLOR', SWAMP_MOSS_COLOR]])
     assert.ok(glsl.includes(`const int ${name} = ${color};`), name + ' is in the shader');
   const f1 = v => /[.eE]/.test(String(v)) ? String(v) : v + '.0';
+  assert.ok(glsl.includes(`if (distance(p, vec2(${f1(SWAMP_X)}, ${f1(SWAMP_Z)})) <= ${f1(SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES)}) {`));
+  assert.ok(glsl.includes(`if (h <= ${f1(SWAMP_MUD_HEIGHT)}) return ${SWAMP_MUD};`));
+  assert.ok(glsl.includes(`return ${SWAMP_MOSS};`));
   assert.ok(glsl.includes(`float rough = curveTone(p * ${f1(ROCK_EDGE_SCALE)} + vec2(${f1(ROCK_EDGE_SHIFT_X)}, ${f1(ROCK_EDGE_SHIFT_Z)}));`));
   assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(ROCK_SLOPE)}) return ${ROCK};`));
   assert.ok(glsl.includes(`if (h >= ${f1(SNOW_HEIGHT)}) return ${SNOW};`));
@@ -190,7 +199,9 @@ test('terrain surface materials vary with height, slope and grass tone across th
     const tone = f.curve.tone(x, z);
     const rough = f.curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z);
     const m = fieldSurfaceMaterial(f, x, z);
-    if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
+    if (Math.hypot(x - SWAMP_X, z - SWAMP_Z) <= SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES)
+      assert.equal(m, h <= SWAMP_MUD_HEIGHT ? SWAMP_MUD : SWAMP_MOSS, 'swamp ground is swamp mud or swamp moss');
+    else if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
     else if (h >= SNOW_HEIGHT) assert.equal(m, SNOW, 'high gentle ground is snow');
     else if (slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE) assert.equal(m, GRAVEL, 'moderate slopes are gravel');
     else if (h <= SAND_HEIGHT) assert.equal(m, SAND, 'low ground is sand');
@@ -201,7 +212,7 @@ test('terrain surface materials vary with height, slope and grass tone across th
     else assert.equal(m, GRASS, 'plain grass');
     if (!found.has(m)) found.set(m, {x, z, h, slope, tone});
   }
-  for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW, GRAVEL, MUD, MOSS])
+  for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS])
     assert.ok(found.has(m), 'the default world shows material ' + m);
   // A sampled column of each kind has the matching boxel colors and layers.
   for (const [m, p] of found) {
@@ -224,6 +235,31 @@ test('terrain surface materials vary with height, slope and grass tone across th
   assert.equal(f.hasTone, true);
   assert.match(fieldGlsl(f), /float curveTone\(vec2 p\)/);
   assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
+});
+
+test('the swamp basin is about half water and half land within a few boxels of the water surface', () => {
+  const f = DEFAULT_FIELD;
+  let land = 0, water = 0, mud = 0, moss = 0, deepest = 0;
+  const loX = Math.floor((SWAMP_X - SWAMP_RADIUS_METRES) / PLANCK_METRES);
+  const hiX = Math.ceil((SWAMP_X + SWAMP_RADIUS_METRES) / PLANCK_METRES);
+  const loZ = Math.floor((SWAMP_Z - SWAMP_RADIUS_METRES) / PLANCK_METRES);
+  const hiZ = Math.ceil((SWAMP_Z + SWAMP_RADIUS_METRES) / PLANCK_METRES);
+  for (let wx = loX; wx <= hiX; wx += 3) for (let wz = loZ; wz <= hiZ; wz += 3) {
+    const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;
+    if (Math.hypot(cx - SWAMP_X, cz - SWAMP_Z) > SWAMP_RADIUS_METRES) continue;
+    const depth = fieldSeaDepthMetres(f, wx, wz);
+    deepest = Math.max(deepest, depth);
+    if (depth > 0) water++; else land++;
+    const surface = fieldSurfaceAt(f, wx, wz);
+    assert.ok(surface === SWAMP_MUD || surface === SWAMP_MOSS, 'swamp floor is swamp mud or swamp moss');
+    if (surface === SWAMP_MUD) mud++; else moss++;
+    assert.equal(surface === SWAMP_MUD, f.curve.heightMetres(cx, cz) <= SWAMP_MUD_HEIGHT, 'flooded swamp ground is mud');
+  }
+  const total = land + water;
+  assert.ok(land / total > 0.42 && land / total < 0.58, `about half the swamp floor is land (${(land / total * 100).toFixed(1)}%)`);
+  assert.ok(water / total > 0.42, 'about half the swamp floor is shallow water');
+  assert.ok(deepest > 0 && deepest <= 6 * PLANCK_METRES, `swamp water is only a few boxels deep (${deepest.toFixed(2)} m)`);
+  assert.ok(mud > total * 0.2 && moss > total * 0.2, 'the swamp has both mud and moss ground');
 });
 
 test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills every column below it down to the terrain', () => {
