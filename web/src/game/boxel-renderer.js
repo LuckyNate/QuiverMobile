@@ -42,10 +42,10 @@
  * low valleys, with soil and stone layers below. Smooth hill lighting from the
  * curve gradient gives the hills form.
  *
- * Near the camera every hit keeps its boxel look: a gentle grain per cell,
- * the layer color on side faces and no dark contour seams. Pixel blur grows
- * from `BLUR_METRES` and is complete at `VIEW_METRES`; at the far edge the
- * view is soft and fully blended into haze.
+ * Near the camera every hit keeps its boxel look: one colour per boxel and a
+ * random brightness per 2 cm boxel, with no dark contour seams. Pixel blur
+ * grows from `BLUR_METRES` and is complete at `VIEW_METRES`; at the far edge
+ * the view is soft and fully blended into haze.
  *
  * The internal resolution adapts to the frame rate (quality 0.5..1) so the
  * view stays usable on slow GPUs.

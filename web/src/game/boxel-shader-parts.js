@@ -280,50 +280,18 @@ export class BoxelMainSource {
     int surf = surfaceMaterial(ctr, hm, slope);
     int hc = int(floor((hm - FLOOR) / cw + 0.5));
     int depth = hc - 1 - hit.cell.y;
-    // The hit boxel (or coarse cell) keeps its material and layer color, a
-    // gentle grain per cell near the camera and no dark seams at every
-    // distance: a mosaic of cubes near, a soft blur far away.
-    int col;
-    if (hit.n.y > 0.5) {
-      col = layerColor(surf, depth, hit.level);
-    } else {
-      // Side face: draw the boxel by its own colour property: the layer of
-      // the row it sits in, counted from the smooth curve at the column
-      // centre, not from the rounded column top.
-      float rowTop = FLOOR + float(hit.cell.y + 1) * cw;
-      int sdepth = int(floor((hm - rowTop) / cw + 0.5));
-      col = layerColor(surf, max(sdepth, 0), hit.level);
-    }
-    // Procedural boxel texture: one square per fine boxel (edge P) painted
-    // onto the Mixel face. Each square gets its own field boxel colour times
-    // a random brightness, so big Mixels still show the true boxel layers.
-    vec3 hp = ro + rd * hit.t;
-    vec2 finePos = hp.xz - hit.n.xz * (P * 0.25);
-    ivec2 fineCol = ivec2(floor(finePos / P));
-    vec2 fineCtr = (vec2(fineCol) + 0.5) * P;
-    int fineTop = int(floor((terrainHeight(fineCtr) - FLOOR) / P + 0.5));
-    int fineY;
-    if (hit.n.y > 0.5) {
-      fineY = max(fineTop - 1, 0);
-    } else if (hit.n.y < -0.5) {
-      fineY = 0;
-    } else {
-      fineY = clamp(int(floor((hp.y - FLOOR) / P)), 0, max(fineTop - 1, 0));
-    }
-    ivec3 texel = ivec3(fineCol.x, fineY, fineCol.y);
-    int texCol = baseColor(texel);
-    if (texCol == 0) {
-      texel.y = max(fineTop - 1, 0);
-      texCol = baseColor(texel);
-    }
-    if (texCol == 0) texCol = col;
-    vec3 cellCol = colorRgb(texCol) * lit;
+    // One boxel, one colour: a hit draws the colour property of the boxel it
+    // hits, with no top or side cases and no fallback lookup.
+    int col = layerColor(surf, depth, hit.level);
+    vec3 cellCol = colorRgb(col) * lit;
     // Rock and stone get blotchy tone patches a few metres wide so an outcrop
     // is not one flat grey sheet.
-    if (texCol == ROCK_COLOR || texCol == STONE_COLOR)
+    if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
     // One random brightness per 2 cm boxel square; it fades with the same
     // blur from BLUR to the view edge, where the hit colour is fully haze.
+    vec3 hp = ro + rd * hit.t - hit.n * (P * 0.25);
+    ivec3 texel = ivec3(floor(vec3(hp.x, hp.y - FLOOR, hp.z) / P));
     float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
     cellCol *= 1.0 + (hashCell(texel, 0) - 0.5) * 0.16 * gfade;
     c = cellCol;
