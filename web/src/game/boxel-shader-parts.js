@@ -6,7 +6,7 @@
  * exactly the same on every call.
  */
 import {
-  BLUR_CELL_SPAN, SLOPE_SAMPLE_METRES,
+  SLOPE_SAMPLE_METRES,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES
 } from '../engine/boxel/boxel-spec.js';
 
@@ -104,16 +104,12 @@ float pixelBlur(float t) {
   return smoothstep(BLUR, VIEW, t);
 }
 
-// Level of detail for a distance in metres: near the camera the finest cell
-// that still covers at least SPAN screen pixels. As distance blur grows, one
-// averaged cell covers up to BLUR_CELL_SPAN pixels, so far terrain uses fewer,
-// larger boxel-averaged columns and walks fewer probe columns.
+// Level of detail for a distance in metres: one fixed band of LOD_STEP
+// metres per level. Level 0 is 0..LOD_STEP metres, level 1 is
+// LOD_STEP..2*LOD_STEP, and so on, up to the last level at the view edge
+// (4 bands of 15 m fill the 60 m view by default).
 int lodLevel(float t) {
-  float span = SPAN * mix(1.0, ${BLUR_CELL_SPAN.toFixed(1)}, pixelBlur(t));
-  float d0 = P * uRes.y / (2.0 * uTan.y * span);
-  float r = t / d0;
-  if (r <= 1.0) return 0;
-  return min(int(ceil(log2(r))), LEVELS - 1);
+  return clamp(int(floor(t / LOD_STEP)), 0, LEVELS - 1);
 }
 
 float cellSize(int k) {
@@ -390,7 +386,7 @@ export class BoxelMainSource {
     // One random brightness per hit boxel; it fades with the same blur from
     // BLUR to the view edge, then the colour lerps into haze by the normalized
     // amount from HAZE_START to HAZE_END.
-    float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);
+    float gfade = 1.0 - pixelBlur(hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
     c = mix(c, hz, hazeAmount(hit.t));

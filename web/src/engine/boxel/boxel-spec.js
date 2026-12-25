@@ -34,14 +34,14 @@
  * rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
- * 16 cm, 32 cm ...). Near the camera the renderer uses the finest level where
- * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
- * `BLUR_METRES` a distance blur grows with distance in the one terrain pass:
- * each far cell is one boxel-averaged column that covers up to
- * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), and the per-boxel
- * grain fades out. At `VIEW_METRES` the blur is complete. Aerial haze is a
- * normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which ends before
- * the view edge. There is no separate screen-space filter pass.
+ * 16 cm, 32 cm ...). Each level covers one fixed band of `LOD_LEVEL_METRES`
+ * metres: with `LOD_LEVELS` 4 and `LOD_LEVEL_METRES` 15, level 0 is 0..15 m,
+ * level 1 is 15..30 m, level 2 is 30..45 m and level 3 is 45..60 m. The view is
+ * `LOD_LEVELS * LOD_LEVEL_METRES` metres. From `BLUR_METRES` a distance blur
+ * fades the per-boxel grain out in the one terrain pass; at `VIEW_METRES` the
+ * blur is complete. Aerial haze is a normalized lerp from `HAZE_START_METRES`
+ * to `HAZE_METRES`, which ends before the view edge. There is no separate
+ * screen-space filter pass.
  * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`): an
  * RGBA8 texture of 16-bit packed heights that every WebGL2 device can render
  * and fetch. Ray steps, boxel columns and gradients sample it instead of
@@ -55,20 +55,18 @@ export const PLANCK_METRES = 0.08;
 export const SIM_FIXED_STEP = 1 / 60;
 /** Largest step in seconds one frame may advance, so a pause or slow frame cannot cause a huge simulation catch-up. */
 export const FRAME_MAX_DT = 0.1;
-/** Minimum screen pixels one cell covers before the next coarser level is used. */
-export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
-export const LOD_LEVELS = 6;
-/** Far distance of the raymarch in metres. */
-export const VIEW_METRES = 60;
+export const LOD_LEVELS = 4;
+/** Distance in metres each level of detail covers: level 0 is 0..15 m, level 1 is 15..30 m, and so on. */
+export const LOD_LEVEL_METRES = 15;
+/** Far distance of the raymarch in metres: one `LOD_LEVEL_METRES` band per level (4 x 15 m = 60 m). */
+export const VIEW_METRES = LOD_LEVELS * LOD_LEVEL_METRES;
 /** Distance in metres where the distance blur starts. */
 export const BLUR_METRES = 22;
 /** Distance in metres where the aerial haze starts. */
 export const HAZE_START_METRES = 40;
 /** Distance in metres where the aerial haze is complete: before the view edge. */
 export const HAZE_METRES = 58;
-/** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
-export const BLUR_CELL_SPAN = 8;
 /** Real minutes one full game day/night cycle lasts: one real clock hour is one game day. */
 export const DAY_CYCLE_MINUTES = 60;
 /** Game hours in one day: midnight is 00:00 and noon is 12:00. */

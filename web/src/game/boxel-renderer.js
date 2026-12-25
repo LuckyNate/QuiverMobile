@@ -36,18 +36,17 @@
  * of its level of detail:
  *
  *   level k cell edge = PLANCK_METRES * 2^k
- *   near the camera one cell covers at least SCREEN_PIXEL_SIZE pixels
+ *   level k covers distance band k * LOD_LEVEL_METRES .. (k + 1) * LOD_LEVEL_METRES
  *
  * A Planck is the atomic volumetric spatial unit: one `PLANCK_METRES` cube. Level 0 hits
- * are true 1x1x1 Plancks. From `BLUR_METRES` a distance blur grows with
- * distance in the same single pass: one far probe cell is a boxel-averaged
- * column that covers up to `BLUR_CELL_SPAN` screen pixels (fewer probe
- * columns) and the per-boxel grain fades out. At `VIEW_METRES` the blur is
- * complete, so the view edge shows averaged coarse cells with no grain. Aerial
- * haze is a normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which
- * completes before the view edge. There is no per-frame offscreen colour target
- * and no screen-space blur pass: the view is one draw call straight to the
- * canvas.
+ * are true 1x1x1 Plancks for the first `LOD_LEVEL_METRES` metres. With
+ * `LOD_LEVELS` 4 and `LOD_LEVEL_METRES` 15 the view is 60 m: level 1 is
+ * 15..30 m, level 2 is 30..45 m and level 3 is 45..60 m (cells of 16, 32 and
+ * 64 cm). From `BLUR_METRES` a distance blur fades the per-boxel grain out in
+ * the same single pass; at `VIEW_METRES` the blur is complete. Aerial haze is a
+ * normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which completes
+ * before the view edge. There is no per-frame offscreen colour target and no
+ * screen-space blur pass: the view is one draw call straight to the canvas.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -60,7 +59,7 @@
  * Every hit keeps its boxel look: one material base colour per boxel and one
  * random brightness per boxel, with no dark contour seams. Distance blur
  * grows from `BLUR_METRES` and is complete at `VIEW_METRES`; at the far edge
- * the view is averaged coarse cells with no grain, drawn in one pass. Aerial
+ * the view uses the coarsest level with no grain, drawn in one pass. Aerial
  * haze is a normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`.
  *
  * The sky follows `BoxelDayNight`: one real clock hour is one game day, with
@@ -74,7 +73,7 @@
  * view stays usable on slow GPUs.
  */
 import {
-  PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
+  PLANCK_METRES, LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES,
   BLUR_METRES, HAZE_START_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES, SUN_DISC_RADIANS, MOON_DISC_RADIANS
@@ -121,8 +120,8 @@ uniform int uMapReady;
 out vec4 outColor;
 
 const float P = ${planck.toPrecision(12)};
-const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
+const float LOD_STEP = ${LOD_LEVEL_METRES.toFixed(2)};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
 const float BLUR = ${BLUR_METRES.toFixed(1)};
 const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};

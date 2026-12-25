@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_START_METRES, HAZE_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT,
+  PLANCK_METRES,
+  LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES, BLUR_METRES, HAZE_START_METRES, HAZE_METRES, FRAME_MAX_DT,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_PLANCKS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
@@ -28,18 +28,22 @@ const {boxelFragmentSource} = boxelRendererModule;
 
 test('one Planck is an 8 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.08, 'the Planck cube is 8 cm on each edge, 12.5 to a metre');
-  assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
+  assert.equal(LOD_LEVELS, 4, 'four boxel-averaged levels of detail');
+  assert.equal(LOD_LEVEL_METRES, 15, 'each level of detail covers a 15 m band');
+  assert.equal(VIEW_METRES, LOD_LEVELS * LOD_LEVEL_METRES, 'the view is the LOD bands end to end');
+  assert.equal(VIEW_METRES, 60, 'the default view is 60 m');
+  assert.equal(Math.ceil(VIEW_METRES / LOD_LEVEL_METRES), LOD_LEVELS, 'the LOD bands fill the view');
   assert.ok(BLUR_METRES > 0, 'blur starts at a positive distance');
   assert.ok(BLUR_METRES < VIEW_METRES, 'blur starts before the view edge');
-  assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
   assert.ok(FRAME_MAX_DT > 0 && FRAME_MAX_DT <= 0.1, 'one frame step is capped so a pause cannot cause a huge catch-up');
 });
 
 test('distance blur and aerial haze are normalized lerps from the distance constants', () => {
   const src = boxelFragmentSource(DEFAULT_FIELD);
   assert.ok(src.includes('float pixelBlur(float t) {') && src.includes('return smoothstep(BLUR, VIEW, t);'), 'blur grows from BLUR to VIEW');
-  assert.ok(BLUR_CELL_SPAN > 1, 'blur lets far averaged cells cover more screen pixels');
-  assert.ok(src.includes(`float span = SPAN * mix(1.0, ${BLUR_CELL_SPAN.toFixed(1)}, pixelBlur(t));`), 'far cells grow to BLUR_CELL_SPAN pixels wide');
+  assert.ok(src.includes(`const int LEVELS = ${LOD_LEVELS};`), 'LOD level count comes from the spec constant');
+  assert.ok(src.includes(`const float LOD_STEP = ${LOD_LEVEL_METRES.toFixed(2)};`), 'LOD band length comes from the spec constant');
+  assert.ok(src.includes('int lodLevel(float t) {') && src.includes('return clamp(int(floor(t / LOD_STEP)), 0, LEVELS - 1);'), 'each LOD level covers one fixed LOD_STEP band of distance');
   assert.ok(src.includes(`const float VIEW = ${VIEW_METRES.toFixed(1)};`));
   assert.ok(src.includes(`const float BLUR = ${BLUR_METRES.toFixed(1)};`));
   assert.ok(src.includes(`const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};`));
@@ -49,7 +53,7 @@ test('distance blur and aerial haze are normalized lerps from the distance const
   assert.ok(src.includes('float hazeAmount(float t) {') && src.includes('return clamp((t - HAZE_START) / (HAZE_END - HAZE_START), 0.0, 1.0);'), 'haze amount is normalized to 0..1 between its two distance constants');
   assert.ok(src.includes('c = mix(c, hz, hazeAmount(hit.t));'), 'terrain lerps into haze by the normalized amount');
   assert.ok(src.includes('c = mix(wc, hz, hazeAmount(tBox));'), 'water and sand lerp into haze by the normalized amount');
-  assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);'), 'grain fades out by full blur');
+  assert.ok(src.includes('float gfade = 1.0 - pixelBlur(hit.t);'), 'grain fades out by full blur');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');
   assert.equal(boxelRendererModule.boxelBlurFragmentSource, undefined, 'the screen-space blur pass is gone');
