@@ -63,6 +63,13 @@
  * the view is averaged coarse cells with no grain, drawn in one pass. Aerial
  * haze is a normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`.
  *
+ * The sky follows `BoxelDayNight`: one real clock hour is one game day, with
+ * midnight at the top of each hour and noon at half past. The renderer takes
+ * the sun direction from the sky state (`uSun`), draws the sun and the moon
+ * (opposite points on one orbit) as discs in the sky, and lights terrain,
+ * water and sand from the sun by day and the moon by night; the haze colour
+ * darkens with the night.
+ *
  * The internal resolution adapts to the frame rate (quality 0.4..1) so the
  * view stays usable on slow GPUs.
  */
@@ -70,15 +77,22 @@ import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
   BLUR_METRES, HAZE_START_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
-  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES
+  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES, SUN_DISC_RADIANS, MOON_DISC_RADIANS
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
+import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
 import {
   BoxelHeightSource, BoxelMarchSource, BoxelWaterSource, BoxelMainSource
 } from './boxel-shader-parts.js';
 
 const MAX_PIXELS = 480000;
 const MIN_QUALITY = 0.4;
+/** Sun used when the caller gives no sky state: noon, the highest sun. */
+const NOON_SUN = new BoxelDayNight().sun(0.5);
+const sunCos = Math.cos(SUN_DISC_RADIANS * 0.75).toFixed(4);
+const sunEdge = Math.cos(SUN_DISC_RADIANS).toFixed(4);
+const moonCos = Math.cos(MOON_DISC_RADIANS * 0.75).toFixed(4);
+const moonEdge = Math.cos(MOON_DISC_RADIANS).toFixed(4);
 
 const VERTEX = `#version 300 es
 void main(){
@@ -98,6 +112,7 @@ uniform vec3 uUp;
 uniform vec3 uFwd;
 uniform vec2 uTan;
 uniform vec2 uRes;
+uniform vec3 uSun;
 uniform highp sampler2D uHeightMap;
 uniform vec2 uMapOrigin;
 uniform float uMapMetres;
@@ -114,7 +129,10 @@ const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};
 const float HAZE_END = ${HAZE_METRES.toFixed(1)};
 const float SLOPE = ${Number(slope).toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
-const vec3 SUN = normalize(vec3(-0.45, 0.82, -0.36));
+const float SUN_EDGE = ${sunEdge};
+const float SUN_CORE = ${sunCos};
+const float MOON_EDGE = ${moonEdge};
+const float MOON_CORE = ${moonCos};
 ${fieldGlsl(field)}
 const int WATER_BOXES = ${WATER_RENDER_BOXES};
 const int WATER_COLOR = ${WATER_COLOR};
@@ -195,7 +213,7 @@ export class BoxelRenderer {
       waterCount: u('uWaterCount'), underwater: u('uUnderwater'),
       waterMin: u('uWaterMin'), waterMax: u('uWaterMax'),
       heightMap: u('uHeightMap'), mapOrigin: u('uMapOrigin'),
-      mapMetres: u('uMapMetres'), mapReady: u('uMapReady')
+      mapMetres: u('uMapMetres'), mapReady: u('uMapReady'), sun: u('uSun')
     };
     /** Float32 uniform staging for the water snapshot (min/max per box). */
     this.waterMin = new Float32Array(WATER_RENDER_BOXES * 4);
@@ -337,9 +355,11 @@ export class BoxelRenderer {
   /**
    * Draw one frame from a camera pose in metres. `water` is an optional
    * frozen render snapshot from `BoxelWater.renderSnapshot`; with no snapshot
-   * the shader skips the water test and draws terrain and sky as before.
+   * the shader skips the water test and draws terrain and sky as before. `sky`
+   * is an optional `BoxelDayNight.sky()` state; with no sky state the shader
+   * uses a noon sun.
    */
-  render({x, y, z, yaw, pitch}, water = null) {
+  render({x, y, z, yaw, pitch}, water = null, sky = null) {
     // Lower the internal resolution when frames are slow, raise it again
     // when they are fast (with hysteresis so it does not oscillate).
     const now = performance.now();
@@ -393,6 +413,9 @@ export class BoxelRenderer {
     const tanY = Math.tan(68 * Math.PI / 180 / 2);
     gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
     gl.uniform2f(this.u.res, w, h);
+    const sun = sky && Array.isArray(sky.sun) ? sky.sun : NOON_SUN;
+    const sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1;
+    gl.uniform3f(this.u.sun, sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen);
     if (this.heightMap) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.heightMap.tex);

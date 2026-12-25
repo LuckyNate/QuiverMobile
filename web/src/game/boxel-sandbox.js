@@ -43,6 +43,7 @@ import {BoxelSand} from '../engine/boxel/boxel-sand.js';
 import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
+import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
 
 
 const MARKUP = `<style>
@@ -98,6 +99,7 @@ export class BoxelSandbox {
     this.world.setStreamer(this.streamer);
     this.water = new BoxelWater({world: this.world});
     this.sand = new BoxelSand({world: this.world});
+    this.dayNight = new BoxelDayNight();
     try {
       this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
     } catch (err) {
@@ -210,7 +212,7 @@ export class BoxelSandbox {
     };
     this.water.rebuildSea(pose);
     this.water.updateOcean(pose);
-    this.renderer.render(pose, this.water.renderSnapshot(pose));
+    this.renderer.render(pose, this.water.renderSnapshot(pose), this.dayNight.sky());
     this.updateHud(now);
     if (this.running) requestAnimationFrame(this.frame);
   }

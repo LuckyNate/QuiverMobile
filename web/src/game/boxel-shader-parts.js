@@ -257,17 +257,52 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   return h;
 }
 
+// Day amount in [0, 1]: 0 deep night, 1 full day, smooth around the horizon.
+float dayAmount() {
+  return smoothstep(-0.08, 0.18, uSun.y);
+}
+
+// Direction to the light: the sun by day, the moon (opposite the sun) by night.
+vec3 lightDir() {
+  return normalize(mix(-uSun, uSun, dayAmount()));
+}
+
+// Aerial haze colour: pale by day, deep blue-grey by night.
+vec3 hazeColour() {
+  return mix(vec3(0.05, 0.08, 0.16), HAZE, dayAmount());
+}
+
 vec3 skyColour(vec3 dir) {
+  float day = dayAmount();
   float t = clamp(dir.y, 0.0, 1.0);
-  vec3 low = mix(HAZE, vec3(0.88, 0.94, 0.97), smoothstep(0.0, 0.16, t));
-  return mix(low, vec3(0.24, 0.47, 0.80), smoothstep(0.05, 0.65, t));
+  vec3 hz = hazeColour();
+  vec3 horizon = mix(hz, mix(vec3(0.07, 0.10, 0.20), vec3(0.88, 0.94, 0.97), day), smoothstep(0.0, 0.16, t));
+  vec3 zenith = mix(vec3(0.012, 0.022, 0.065), vec3(0.24, 0.47, 0.80), day);
+  vec3 sky = mix(horizon, zenith, smoothstep(0.05, 0.65, t));
+  // Warm glow near the horizon on the sun side at dawn and dusk.
+  vec2 flatDir = normalize(vec2(dir.x, dir.z) + vec2(1e-4));
+  vec2 flatSun = normalize(vec2(uSun.x, uSun.z) + vec2(1e-4));
+  float lowSun = 1.0 - smoothstep(0.0, 0.30, abs(uSun.y));
+  float band = 1.0 - smoothstep(0.0, 0.30, abs(dir.y));
+  sky = mix(sky, vec3(1.0, 0.48, 0.20), 0.55 * lowSun * band * (0.25 + 0.75 * max(dot(flatDir, flatSun), 0.0)));
+  // Sun and moon discs: opposite points of the same orbit.
+  float sunFace = smoothstep(SUN_EDGE, SUN_CORE, dot(dir, uSun)) * smoothstep(-0.03, 0.03, uSun.y);
+  sky = mix(sky, vec3(1.0, 0.93, 0.72), sunFace);
+  vec3 moonDir = -uSun;
+  float moonFace = smoothstep(MOON_EDGE, MOON_CORE, dot(dir, moonDir)) * smoothstep(-0.03, 0.03, moonDir.y);
+  float moonGlow = pow(max(dot(dir, moonDir), 0.0), 300.0) * (1.0 - day) * smoothstep(-0.03, 0.03, moonDir.y);
+  sky += vec3(0.45, 0.55, 0.85) * (moonFace * 0.85 + moonGlow * 0.35);
+  return sky;
 }
 
 // Smooth hill lighting from the terrain gradient at the hit column: slopes
-// that face the sun are bright, slopes that face away are in soft shade.
+// that face the light are bright, slopes that face away are in soft shade.
+// Day light is the sun; night light is the dimmer, cooler moon.
 float hillLight(vec2 grad) {
   vec3 n = normalize(vec3(-grad.x, 1.0, -grad.y));
-  return 0.58 + 0.5 * max(dot(n, SUN), 0.0);
+  float day = dayAmount();
+  float lit = max(dot(n, lightDir()), 0.0);
+  return mix(0.32 + 0.20 * lit, 0.58 + 0.5 * lit, day);
 }
 
 `;
@@ -329,6 +364,9 @@ export class BoxelMainSource {
   vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec3 rd = normalize(uFwd + uRight * ndc.x * uTan.x + uUp * ndc.y * uTan.y);
   vec3 ro = uCam;
+  float day = dayAmount();
+  vec3 L = lightDir();
+  vec3 hz = hazeColour();
   Hit hit = marchBase(ro, rd, 0.0);
   vec3 c;
   if (hit.got) {
@@ -355,7 +393,7 @@ export class BoxelMainSource {
     float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
-    c = mix(c, HAZE, hazeAmount(hit.t));
+    c = mix(c, hz, hazeAmount(hit.t));
   } else {
     c = skyColour(rd);
   }
@@ -371,19 +409,19 @@ export class BoxelMainSource {
       // depth at the hit point sets the colour from shallow teal to deep blue.
       vec3 p = ro + rd * tBox;
       float seaDepth = max(0.0, wTop - heightAt(p.xz));
-      float litSea = 0.70 + 0.38 * max(SUN.y, 0.0);
+      float litSea = mix(0.46, 0.70, day) + mix(0.14, 0.38, day) * max(L.y, 0.0);
       vec3 deep = colorRgb(WATER_COLOR);
       vec3 shallow = vec3(0.33, 0.70, 0.70);
       wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;
     } else if (wTop < -0.5) {
       // Sand box: an opaque coloured box using its own boxel colour.
-      float litSand = 0.64 + 0.44 * max(dot(nW, SUN), 0.0);
+      float litSand = mix(0.36, 0.64, day) + mix(0.20, 0.44, day) * max(dot(nW, L), 0.0);
       wc = colorRgb(int(-wTop + 0.5)) * litSand;
     } else {
-      float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
+      float litW = mix(0.38, 0.66, day) + mix(0.18, 0.42, day) * max(dot(nW, L), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;
     }
-    c = mix(wc, HAZE, hazeAmount(tBox));
+    c = mix(wc, hz, hazeAmount(tBox));
   }
   // Inside water (a water box or the sea volume below sea level): filter the
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel

@@ -69,6 +69,18 @@ export const HAZE_START_METRES = 40;
 export const HAZE_METRES = 58;
 /** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
 export const BLUR_CELL_SPAN = 8;
+/** Real minutes one full game day/night cycle lasts: one real clock hour is one game day. */
+export const DAY_CYCLE_MINUTES = 60;
+/** Game hours in one day: midnight is 00:00 and noon is 12:00. */
+export const GAME_HOURS_PER_DAY = 24;
+/** Real minutes one game hour lasts: DAY_CYCLE_MINUTES / GAME_HOURS_PER_DAY (2.5). */
+export const GAME_HOUR_MINUTES = DAY_CYCLE_MINUTES / GAME_HOURS_PER_DAY;
+/** Tilt of the sun and moon orbit in radians: the noon sun sits this far from straight overhead. */
+export const SUN_ORBIT_TILT = 0.4;
+/** Angular radius of the sun disc in radians. */
+export const SUN_DISC_RADIANS = 0.035;
+/** Angular radius of the moon disc in radians. */
+export const MOON_DISC_RADIANS = 0.028;
 /** Baked camera height map: a square RGBA8 texture of 16-bit packed curve heights around the camera. */
 export const HEIGHT_MAP_TEXELS = 1024;
 /** Fine boxels per height map texel edge (two, so a texel is 16 cm and the smooth curve is sampled well above its shortest wave). */

@@ -47,8 +47,8 @@ test('distance blur and aerial haze are normalized lerps from the distance const
   assert.ok(HAZE_START_METRES > 0 && HAZE_START_METRES < HAZE_METRES && HAZE_METRES <= VIEW_METRES, 'haze runs from its start to its end, no later than the view edge');
   assert.ok(HAZE_START_METRES >= BLUR_METRES, 'haze starts no earlier than the distance blur');
   assert.ok(src.includes('float hazeAmount(float t) {') && src.includes('return clamp((t - HAZE_START) / (HAZE_END - HAZE_START), 0.0, 1.0);'), 'haze amount is normalized to 0..1 between its two distance constants');
-  assert.ok(src.includes('c = mix(c, HAZE, hazeAmount(hit.t));'), 'terrain lerps into haze by the normalized amount');
-  assert.ok(src.includes('c = mix(wc, HAZE, hazeAmount(tBox));'), 'water and sand lerp into haze by the normalized amount');
+  assert.ok(src.includes('c = mix(c, hz, hazeAmount(hit.t));'), 'terrain lerps into haze by the normalized amount');
+  assert.ok(src.includes('c = mix(wc, hz, hazeAmount(tBox));'), 'water and sand lerp into haze by the normalized amount');
   assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);'), 'grain fades out by full blur');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');
