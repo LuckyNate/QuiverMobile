@@ -33,7 +33,8 @@
  * ground, gravel on moderate slopes, mud on low flats, moss on high ground
  * below snow, sand in low ground, and a swamp basin about sea level of almost
  * black brown swamp mud and dark green swamp moss about half under shallow
- * water, with soil and stone below. The sea fills every
+ * water, with soil and stone below. Particle weather follows the terrain:
+ * rain in the swamp basin, snow on high snow ground. The sea fills every
  * column below sea level down to the terrain as anchored boxel-water boxes
  * around the camera, with the dynamic ocean patch under a player in the sea
  * (W1-W4 of docs/WATER.md). The app has no dig or place controls.
@@ -50,6 +51,7 @@ import {createStreamer, stepStreamer} from '../engine/boxel/boxel-streamer.js';
 import {BoxelPlayer} from '../engine/boxel/boxel-player.js';
 import {BoxelRenderer} from './boxel-renderer.js';
 import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
+import {BoxelWeather} from '../engine/boxel/boxel-weather.js';
 
 
 const MARKUP = `<style>
@@ -106,6 +108,7 @@ export class BoxelSandbox {
     this.water = new BoxelWater({world: this.world});
     this.sand = new BoxelSand({world: this.world});
     this.dayNight = new BoxelDayNight();
+    this.weather = new BoxelWeather({field: this.world.field});
     try {
       this.renderer = new BoxelRenderer({canvas: this.canvas, world: this.world});
     } catch (err) {
@@ -218,7 +221,8 @@ export class BoxelSandbox {
     };
     this.water.rebuildSea(pose);
     this.water.updateOcean(pose);
-    this.renderer.render(pose, this.water.renderSnapshot(pose), this.dayNight.sky());
+    const weather = this.weather.update(dt, pose.x, pose.z);
+    this.renderer.render(pose, this.water.renderSnapshot(pose), this.dayNight.sky(), weather);
     this.updateHud(now);
     if (this.running) requestAnimationFrame(this.frame);
   }

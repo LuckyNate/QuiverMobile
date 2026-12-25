@@ -1,9 +1,9 @@
 /**
  * BoxelShaderParts — the static GLSL of the boxel fragment shader, one class
  * per part. `boxelFragmentSource` composes the preamble (field twin, water
- * uniforms) with these parts in order: the ray march, the water test and the
- * fragment entry point. The parts hold no state, so the generated shader is
- * exactly the same on every call.
+ * uniforms) with these parts in order: the ray march, the water test, the
+ * weather particle overlay and the fragment entry point. The parts hold no
+ * state, so the generated shader is exactly the same on every call.
  */
 import {
   SLOPE_SAMPLE_METRES,
@@ -352,7 +352,61 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out
   }
 }
 
-/** Fragment entry point: one ray per pixel, terrain or sky, then water and tint. */
+/**
+ * Weather particle overlay: rain streaks and snow flakes drawn in the same
+ * single pass. `uWeather` is `{rain, snow, time}`: rain and snow amounts in
+ * [0, 1] and the particle time in seconds. Particles live on a world-space
+ * layer a few metres in front of the camera: each pixel looks at one point on
+ * that layer through its ray, and a hashed grid cell around that point holds
+ * one rain streak or snow flake. Nothing is drawn underwater.
+ */
+export class BoxelWeatherSource {
+  /** @returns {string} GLSL for weatherOverlay() */
+  glsl() {
+    return `// Rain streaks and snow flakes over the finished terrain, sky and water
+// colour. uWeather = (rain amount, snow amount, particle time, unused).
+vec3 weatherOverlay(vec3 col, vec3 ro, vec3 rd) {
+  float rainAmt = uWeather.x;
+  float snowAmt = uWeather.y;
+  float t = uWeather.z;
+  float light = mix(WEATHER_LIGHT_NIGHT, WEATHER_LIGHT_DAY, dayAmount());
+  if (rainAmt > 0.001) {
+    vec3 p = ro + rd * RAIN_LAYER;
+    vec2 wind = RAIN_WIND * t;
+    vec3 q = vec3((p.x + wind.x) / RAIN_CELL, (p.y + t * RAIN_FALL) / RAIN_STREAK, (p.z + wind.y) / RAIN_CELL);
+    ivec3 cell = ivec3(floor(q));
+    vec3 f = fract(q);
+    float h1 = hashCell(cell, 11);
+    float h2 = hashCell(cell, 12);
+    float h3 = hashCell(cell, 13);
+    vec2 off = vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2);
+    float lateral = 1.0 - smoothstep(0.0, RAIN_WIDTH, length(f.xz - off));
+    float y = fract(f.y + h3);
+    float streak = lateral * smoothstep(0.0, RAIN_TIP, y) * smoothstep(0.0, RAIN_TIP, 1.0 - y);
+    col = mix(col, WEATHER_RAIN_COLOR * light, streak * rainAmt * RAIN_OPACITY);
+  }
+  if (snowAmt > 0.001) {
+    vec3 p = ro + rd * SNOW_LAYER;
+    vec3 q = vec3(p.x, p.y + t * SNOW_FALL, p.z) / SNOW_CELL;
+    ivec3 cell = ivec3(floor(q));
+    vec3 f = fract(q);
+    float h1 = hashCell(cell, 21);
+    float h2 = hashCell(cell, 22);
+    float h3 = hashCell(cell, 23);
+    vec3 off = vec3(0.2 + 0.6 * h1, 0.2 + 0.6 * h2, 0.2 + 0.6 * h3);
+    off.x += sin(t * SNOW_DRIFT_SPEED + h1 * 6.2832) * SNOW_DRIFT / SNOW_CELL;
+    off.z += cos(t * SNOW_DRIFT_SPEED * 0.8 + h2 * 6.2832) * SNOW_DRIFT / SNOW_CELL;
+    float flake = 1.0 - smoothstep(SNOW_RADIUS * 0.3, SNOW_RADIUS, length(f - off));
+    col = mix(col, WEATHER_SNOW_COLOR * light, flake * snowAmt * SNOW_OPACITY);
+  }
+  return col;
+}
+
+`;
+  }
+}
+
+/** Fragment entry point: one ray per pixel, terrain or sky, then water, tint and weather. */
 export class BoxelMainSource {
   /** @returns {string} GLSL for main() */
   glsl() {
@@ -423,6 +477,9 @@ export class BoxelMainSource {
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
   // grain and the material colours keep their contrast and never smooth out.
   if (uUnderwater == 1) c *= UNDERWATER_TINT;
+  // Particle weather: rain in the swamp and snow on snow ground, drawn in
+  // this same pass over the finished terrain, sky and water colour.
+  if (uUnderwater == 0) c = weatherOverlay(c, ro, rd);
   // Distance blur lives in this one pass: far probe cells average wider
   // columns and the grain fades out by VIEW. Aerial haze is a normalized lerp
   // from HAZE_START to HAZE_END in the same pass. No offscreen target and no

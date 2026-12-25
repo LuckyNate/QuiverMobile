@@ -71,6 +71,11 @@
  * water and sand from the sun by day and the moon by night; the haze colour
  * darkens with the night.
  *
+ * Particle weather follows the terrain: `BoxelWeather` picks rain in the swamp
+ * basin and snow on high snow ground; the renderer receives its state as
+ * `weather` (`{rain, snow, time}`) in `render(pose, water, sky, weather)` and
+ * the shader draws the streaks and flakes in the same single pass.
+ *
  * The internal resolution adapts to the frame rate (quality 0.4..1) so the
  * view stays usable on slow GPUs.
  */
@@ -92,6 +97,11 @@ import {
   SAND_LIGHT_NIGHT_BASE, SAND_LIGHT_DAY_BASE, SAND_LIGHT_NIGHT_DIR, SAND_LIGHT_DAY_DIR,
   WATER_BOX_LIGHT_NIGHT_BASE, WATER_BOX_LIGHT_DAY_BASE, WATER_BOX_LIGHT_NIGHT_DIR, WATER_BOX_LIGHT_DAY_DIR,
   UNDERWATER_TINT, GRAIN_BRIGHTNESS, ROCK_BLOTCH_BASE, ROCK_BLOTCH_SWING, ROCK_BLOTCH_FREQUENCY,
+  WEATHER_LIGHT_NIGHT, WEATHER_LIGHT_DAY,
+  RAIN_LAYER_METRES, RAIN_CELL_METRES, RAIN_STREAK_METRES, RAIN_FALL_METRES_PER_SECOND,
+  RAIN_WIND_METRES_PER_SECOND, RAIN_WIDTH, RAIN_TIP, RAIN_OPACITY, WEATHER_RAIN_COLOR,
+  SNOW_LAYER_METRES, SNOW_CELL_METRES, SNOW_FALL_METRES_PER_SECOND, SNOW_DRIFT_METRES,
+  SNOW_DRIFT_SPEED, SNOW_RADIUS, SNOW_OPACITY, WEATHER_SNOW_COLOR,
   ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z,
   MARCH_STEPS, PROBE_STEPS, PROBE_CLEARANCE_CELLS, PROBE_STEP_CELLS,
   CAMERA_FOV_DEGREES, QUALITY_MAX_PIXELS, QUALITY_MIN, QUALITY_DROP_FACTOR, QUALITY_RISE_FACTOR,
@@ -100,7 +110,7 @@ import {
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
 import {
-  BoxelHeightSource, BoxelMarchSource, BoxelWaterSource, BoxelMainSource
+  BoxelHeightSource, BoxelMarchSource, BoxelWaterSource, BoxelWeatherSource, BoxelMainSource
 } from './boxel-shader-parts.js';
 
 /** Sun used when the caller gives no sky state: noon, the highest sun. */
@@ -136,6 +146,7 @@ uniform vec3 uFwd;
 uniform vec2 uTan;
 uniform vec2 uRes;
 uniform vec3 uSun;
+uniform vec4 uWeather;
 uniform highp sampler2D uHeightMap;
 uniform vec2 uMapOrigin;
 uniform float uMapMetres;
@@ -184,7 +195,17 @@ ${glslConsts([
   ['float', 'ROCK_BLOTCH_FREQUENCY', ROCK_BLOTCH_FREQUENCY],
   ['vec2', 'ROCK_BLOTCH_SHIFT', [ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z]],
   ['int', 'MARCH_STEPS', MARCH_STEPS], ['int', 'PROBE_STEPS', PROBE_STEPS],
-  ['float', 'PROBE_CLEARANCE', PROBE_CLEARANCE_CELLS], ['float', 'PROBE_MIN_STEP', PROBE_STEP_CELLS]
+  ['float', 'PROBE_CLEARANCE', PROBE_CLEARANCE_CELLS], ['float', 'PROBE_MIN_STEP', PROBE_STEP_CELLS],
+  ['float', 'WEATHER_LIGHT_NIGHT', WEATHER_LIGHT_NIGHT], ['float', 'WEATHER_LIGHT_DAY', WEATHER_LIGHT_DAY],
+  ['vec3', 'WEATHER_RAIN_COLOR', WEATHER_RAIN_COLOR], ['vec3', 'WEATHER_SNOW_COLOR', WEATHER_SNOW_COLOR],
+  ['vec2', 'RAIN_WIND', RAIN_WIND_METRES_PER_SECOND],
+  ['float', 'RAIN_LAYER', RAIN_LAYER_METRES], ['float', 'RAIN_CELL', RAIN_CELL_METRES],
+  ['float', 'RAIN_STREAK', RAIN_STREAK_METRES], ['float', 'RAIN_FALL', RAIN_FALL_METRES_PER_SECOND],
+  ['float', 'RAIN_WIDTH', RAIN_WIDTH], ['float', 'RAIN_TIP', RAIN_TIP], ['float', 'RAIN_OPACITY', RAIN_OPACITY],
+  ['float', 'SNOW_LAYER', SNOW_LAYER_METRES], ['float', 'SNOW_CELL', SNOW_CELL_METRES],
+  ['float', 'SNOW_FALL', SNOW_FALL_METRES_PER_SECOND], ['float', 'SNOW_DRIFT', SNOW_DRIFT_METRES],
+  ['float', 'SNOW_DRIFT_SPEED', SNOW_DRIFT_SPEED], ['float', 'SNOW_RADIUS', SNOW_RADIUS],
+  ['float', 'SNOW_OPACITY', SNOW_OPACITY]
 ])}
 ${fieldGlsl(field)}
 const int WATER_BOXES = ${WATER_RENDER_BOXES};
@@ -193,7 +214,7 @@ uniform int uWaterCount;
 uniform int uUnderwater;
 uniform vec4 uWaterMin[WATER_BOXES];
 uniform vec4 uWaterMax[WATER_BOXES];
-${new BoxelHeightSource().glsl()}${new BoxelMarchSource().glsl()}${new BoxelWaterSource().glsl()}${new BoxelMainSource().glsl()}`;
+${new BoxelHeightSource().glsl()}${new BoxelMarchSource().glsl()}${new BoxelWaterSource().glsl()}${new BoxelWeatherSource().glsl()}${new BoxelMainSource().glsl()}`;
 };
 
 /** Bake pass: write the curve height at every height map texel centre as a 16-bit RGBA8 pair. */
@@ -266,7 +287,7 @@ export class BoxelRenderer {
       waterCount: u('uWaterCount'), underwater: u('uUnderwater'),
       waterMin: u('uWaterMin'), waterMax: u('uWaterMax'),
       heightMap: u('uHeightMap'), mapOrigin: u('uMapOrigin'),
-      mapMetres: u('uMapMetres'), mapReady: u('uMapReady'), sun: u('uSun')
+      mapMetres: u('uMapMetres'), mapReady: u('uMapReady'), sun: u('uSun'), weather: u('uWeather')
     };
     /** Float32 uniform staging for the water snapshot (min/max per box). */
     this.waterMin = new Float32Array(WATER_RENDER_BOXES * 4);
@@ -410,9 +431,11 @@ export class BoxelRenderer {
    * frozen render snapshot from `BoxelWater.renderSnapshot`; with no snapshot
    * the shader skips the water test and draws terrain and sky as before. `sky`
    * is an optional `BoxelDayNight.sky()` state; with no sky state the shader
-   * uses a noon sun.
+   * uses a noon sun. `weather` is an optional frozen `BoxelWeather` state
+   * (`{rain, snow, time}`); with no weather state the shader draws no
+   * particles.
    */
-  render({x, y, z, yaw, pitch}, water = null, sky = null) {
+  render({x, y, z, yaw, pitch}, water = null, sky = null, weather = null) {
     // Lower the internal resolution when frames are slow, raise it again
     // when they are fast (with hysteresis so it does not oscillate).
     const now = performance.now();
@@ -469,6 +492,10 @@ export class BoxelRenderer {
     const sun = sky && Array.isArray(sky.sun) ? sky.sun : NOON_SUN;
     const sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1;
     gl.uniform3f(this.u.sun, sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen);
+    gl.uniform4f(this.u.weather,
+      Math.min(1, Math.max(0, Number(weather?.rain) || 0)),
+      Math.min(1, Math.max(0, Number(weather?.snow) || 0)),
+      Number(weather?.time) || 0, 0);
     if (this.heightMap) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.heightMap.tex);

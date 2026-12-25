@@ -33,7 +33,8 @@
  * three tones (plain, dry, lush). A swamp basin at about sea level is almost
  * black brown swamp mud and dark green swamp moss, with about half of its
  * floor shallow water and half land within a few boxels of the water surface.
- * Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
+ * Particle weather follows the terrain: rain over swamp mud and moss, snow
+ * over snow ground. Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
  * rock top come `ROCK_DEPTH` rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
@@ -147,6 +148,31 @@ export const WATER_BOX_LIGHT_NIGHT_DIR = 0.18;
 export const WATER_BOX_LIGHT_DAY_DIR = 0.42;
 /** Underwater colour filter: it multiplies the final colour. */
 export const UNDERWATER_TINT = [0.30, 0.62, 0.78];
+/** Weather particles: seconds to blend between terrain areas, and metres from the player for the four extra terrain samples. */
+export const WEATHER_BLEND_SECONDS = 1.5;
+export const WEATHER_SAMPLE_METRES = 2.0;
+/** Light on weather particles by night and by day. */
+export const WEATHER_LIGHT_NIGHT = 0.42;
+export const WEATHER_LIGHT_DAY = 0.95;
+/** Rain: layer distance (m), cell width (m), streak height (m), fall speed (m/s), wind drift (m/s), width and end fade in cells, opacity, colour. */
+export const RAIN_LAYER_METRES = 6.0;
+export const RAIN_CELL_METRES = 0.5;
+export const RAIN_STREAK_METRES = 0.9;
+export const RAIN_FALL_METRES_PER_SECOND = 13.0;
+export const RAIN_WIND_METRES_PER_SECOND = [1.6, 0.5];
+export const RAIN_WIDTH = 0.045;
+export const RAIN_TIP = 0.25;
+export const RAIN_OPACITY = 0.6;
+export const WEATHER_RAIN_COLOR = [0.70, 0.80, 0.92];
+/** Snow: layer distance (m), cell size (m), fall speed (m/s), drift (m) and wobble speed (rad/s), radius in cells, opacity, colour. */
+export const SNOW_LAYER_METRES = 5.5;
+export const SNOW_CELL_METRES = 0.6;
+export const SNOW_FALL_METRES_PER_SECOND = 1.2;
+export const SNOW_DRIFT_METRES = 0.22;
+export const SNOW_DRIFT_SPEED = 1.4;
+export const SNOW_RADIUS = 0.055;
+export const SNOW_OPACITY = 0.85;
+export const WEATHER_SNOW_COLOR = [0.95, 0.97, 1.0];
 /** Per-boxel grain brightness swing: 1.0 + (hash - 0.5) * GRAIN_BRIGHTNESS. */
 export const GRAIN_BRIGHTNESS = 0.16;
 /** Rock and stone blotch tone: base luminance, swing, noise frequency and offset. */
