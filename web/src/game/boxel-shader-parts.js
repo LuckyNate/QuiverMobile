@@ -5,7 +5,33 @@
  * fragment entry point. The parts hold no state, so the generated shader is
  * exactly the same on every call.
  */
-import {BLUR_CELL_SPAN} from '../engine/boxel/boxel-spec.js';
+import {BLUR_CELL_SPAN, SLOPE_SAMPLE_METRES} from '../engine/boxel/boxel-spec.js';
+
+/** Height sample: the baked camera height map with the analytic curve as fallback, plus its gradient. */
+export class BoxelHeightSource {
+  /** @returns {string} GLSL for heightAt() and heightGrad() */
+  glsl() {
+    return `
+// Terrain height in metres: the baked camera height map when it is ready and
+// the point is inside it, else the analytic curve. The map is baked from the
+// same terrainHeight GLSL, so CPU and GPU stay in step.
+float heightAt(vec2 p) {
+  if (uMapReady == 0) return terrainHeight(p);
+  vec2 uv = (p - uMapOrigin) / uMapMetres;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return terrainHeight(p);
+  return texture(uHeightMap, uv).r;
+}
+
+// Gradient of the height field at p (metres per metre), forward differences
+// over SLOPE_SAMPLE_METRES, like terrainGrad but through heightAt.
+vec2 heightGrad(vec2 p, float h0) {
+  float e = ${Number(SLOPE_SAMPLE_METRES).toFixed(2)};
+  return vec2(heightAt(p + vec2(e, 0.0)) - h0, heightAt(p + vec2(0.0, e)) - h0) / e;
+}
+
+`;
+  }
+}
 
 /** Ray march: cell hash, level of detail, boxel column probe, hill light, sky. */
 export class BoxelMarchSource {
@@ -66,7 +92,7 @@ float cellSize(int k) {
 // row 0, so boxel columns reach this far up.
 float coarseTop(ivec2 col, float c) {
   vec2 ctr = (vec2(col) + 0.5) * c;
-  return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
+  return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
 }
 
 // Walk coarse boxel columns from t0 at cell edge c and return the first boxel
@@ -160,7 +186,7 @@ Hit marchBase(vec3 ro, vec3 rd, float startT) {
   float nearClear = 1e9;
   for (int i = 0; i < 192; i++) {
     vec3 p = ro + rd * t;
-    float clear = p.y - terrainHeight(p.xz);
+    float clear = p.y - heightAt(p.xz);
     float c = cellSize(lodLevel(t));
     if (clear < nearClear) { nearClear = clear; nearT = t; }
     // Probe as soon as the ray is within 3 cells of the smooth surface: on a
@@ -275,8 +301,8 @@ export class BoxelMainSource {
   if (hit.got) {
     float cw = cellSize(hit.level);
     vec2 ctr = (vec2(hit.cell.xz) + 0.5) * cw;
-    float hm = terrainHeight(ctr);
-    vec2 grad = terrainGrad(ctr, hm);
+    float hm = heightAt(ctr);
+    vec2 grad = heightGrad(ctr, hm);
     float slope = length(grad);
     float lit = hillLight(grad);
     int surf = surfaceMaterial(ctr, hm, slope);
@@ -310,7 +336,7 @@ export class BoxelMainSource {
       // Anchored sea box: water from sea level down to the terrain, so the
       // depth at the hit point sets the colour from shallow teal to deep blue.
       vec3 p = ro + rd * tBox;
-      float seaDepth = max(0.0, wTop - terrainHeight(p.xz));
+      float seaDepth = max(0.0, wTop - heightAt(p.xz));
       float litSea = 0.70 + 0.38 * max(SUN.y, 0.0);
       vec3 deep = colorRgb(WATER_COLOR);
       vec3 shallow = vec3(0.33, 0.70, 0.70);

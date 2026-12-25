@@ -194,7 +194,7 @@ test('the renderer shader draws boxel sea boxes with a depth tint and an underwa
   assert.ok(src.includes('seaBox = uWaterMin[i].w > 0.5;'));
   assert.ok(src.includes('topY = uWaterMax[i].y;'));
   assert.ok(src.includes('if (wSea) {'));
-  assert.ok(src.includes('float seaDepth = max(0.0, wTop - terrainHeight(p.xz));'));
+  assert.ok(src.includes('float seaDepth = max(0.0, wTop - heightAt(p.xz));'));
   assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   const glsl = fieldGlsl(world.field);

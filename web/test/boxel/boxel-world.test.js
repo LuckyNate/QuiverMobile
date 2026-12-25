@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT, SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT,
+  HEIGHT_MAP_TEXELS, HEIGHT_MAP_PLANCKS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
+  SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
-  ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
+  SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
   SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR
@@ -47,6 +49,26 @@ test('distance blur is wide averaged cells and haze in one pass, complete at VIE
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');
   assert.equal(boxelRendererModule.boxelBlurFragmentSource, undefined, 'the screen-space blur pass is gone');
+});
+
+test('the camera height map covers the view and the shader samples it with an analytic fallback', () => {
+  assert.equal(HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_PLANCKS * PLANCK_METRES, 'texel edge is HEIGHT_MAP_PLANCKS boxels');
+  assert.equal(HEIGHT_MAP_METRES, HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES, 'map side is texels times texel edge');
+  assert.ok(HEIGHT_MAP_METRES / 2 > VIEW_METRES + HEIGHT_MAP_REBAKE_METRES / 2 + SLOPE_SAMPLE_METRES,
+    'half the map covers the view, half a re-bake snap and one gradient sample');
+  const src = boxelFragmentSource(DEFAULT_FIELD);
+  assert.ok(src.includes('uniform highp sampler2D uHeightMap;'));
+  assert.ok(src.includes('float heightAt(vec2 p) {'));
+  assert.ok(src.includes('if (uMapReady == 0) return terrainHeight(p);'), 'analytic curve is the fallback');
+  assert.ok(src.includes('if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return terrainHeight(p);'), 'outside the map uses the analytic curve');
+  assert.ok(src.includes('return texture(uHeightMap, uv).r;'), 'inside the map heightAt samples the baked height');
+  assert.ok(src.includes('float clear = p.y - heightAt(p.xz);'), 'the march steps on the baked height map');
+  assert.ok(src.includes('return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'), 'coarse columns snap the baked height to boxel rows');
+  assert.ok(src.includes('float hm = heightAt(ctr);') && src.includes('vec2 grad = heightGrad(ctr, hm);'), 'the hit reads height and gradient through the map');
+  assert.ok(!src.includes('float clear = p.y - terrainHeight(p.xz);'), 'the march step no longer computes the curve noise');
+  const bake = boxelRendererModule.boxelHeightBakeSource(DEFAULT_FIELD);
+  assert.ok(bake.includes('outColor = vec4(terrainHeight(p), 0.0, 0.0, 1.0);'), 'the bake pass stores the curve height per texel');
+  assert.ok(bake.includes(`gl_FragCoord.xy / ${HEIGHT_MAP_TEXELS.toFixed(1)} * uMapMetres`), 'bake texel centres cover the map');
 });
 
 test('terrain layers give solid boxels a color property: material top, soil, stone, air is 0', () => {
@@ -210,11 +232,11 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(!src.includes('const float SEA'), 'the shader has no sea plane');
   assert.ok(src.includes('uniform int uUnderwater;'));
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater rays skip sea boxes');
-  assert.ok(src.includes('float seaDepth = max(0.0, wTop - terrainHeight(p.xz));'));
+  assert.ok(src.includes('float seaDepth = max(0.0, wTop - heightAt(p.xz));'));
   assert.ok(src.includes('wc = mix(shallow, deep, smoothstep(0.0, 14.0, seaDepth)) * litSea;'));
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
-  assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
+  assert.ok(src.includes('return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
   assert.ok(src.includes('int col = layerColor(surf, depth, hit.level);'), 'a hit draws only the colour of the boxel it hits');
   assert.ok(!src.includes('float rowTop') && !src.includes('texCol = baseColor(texel)') && !src.includes('if (texCol == 0)'), 'no top or side colour rules and no fine-lookup fallback');
   assert.ok(!src.includes('texel'), 'the texel lookup is gone');

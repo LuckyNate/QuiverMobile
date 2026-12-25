@@ -42,6 +42,9 @@
  * fades out, and the hit colour blends into the haze. At `VIEW_METRES` the
  * blur is complete (`HAZE_METRES` equals `VIEW_METRES`), so the view edge is
  * fully blurred into haze. There is no separate screen-space filter pass.
+ * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`) and
+ * samples it on every ray step instead of evaluating the noise per step; the
+ * analytic curve GLSL stays as the outside-map and no-float-target fallback.
  */
 
 /** Edge of one Planck (one atomic volume) in metres: 8 cm (12.5 to a metre). */
@@ -62,6 +65,15 @@ export const BLUR_METRES = 22;
 export const HAZE_METRES = VIEW_METRES;
 /** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
 export const BLUR_CELL_SPAN = 8;
+/** Baked camera height map: a square texture of curve height around the camera. */
+export const HEIGHT_MAP_TEXELS = 1024;
+/** Fine boxels per height map texel edge (two, so a texel is 16 cm and the smooth curve is sampled well above its shortest wave). */
+export const HEIGHT_MAP_PLANCKS = 2;
+export const HEIGHT_MAP_TEXEL_METRES = HEIGHT_MAP_PLANCKS * PLANCK_METRES;
+/** Side of the square height map in metres: HEIGHT_MAP_TEXELS texels of HEIGHT_MAP_TEXEL_METRES. */
+export const HEIGHT_MAP_METRES = HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES;
+/** Camera travel that moves the baked height map to a new grid centre; the map covers VIEW_METRES + half this step + one SLOPE_SAMPLE_METRES. */
+export const HEIGHT_MAP_REBAKE_METRES = 32;
 
 /** Terrain materials: the rule that picks the material of a solid boxel. */
 export const AIR = 0;

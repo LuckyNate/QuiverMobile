@@ -19,11 +19,17 @@
  * a water box or the sea volume), the shader skips the sea boxes and filters
  * the view blue-green, so the sea floor shows with its boxel grain.
  *
- * The world is a boxel height field populated on demand on the GPU: for any
- * boxel the shader evaluates the field curve (any curve record supplies the
- * GLSL `terrainHeight`, its slope bound and optional tone) and never reads a
- * 3D array. Rays march the smooth curve with clearance-sized steps, then snap
- * the hit to the exact boxel of its level of detail:
+ * The world is a boxel height field populated on demand: a terrain curve
+ * supplies the height (and optional tone) and nothing stores a 3D array. The
+ * renderer bakes that curve into a square camera height map (`HEIGHT_MAP_*
+ * constants`: `HEIGHT_MAP_TEXELS` 16F texels of `HEIGHT_MAP_TEXEL_METRES`
+ * metres, re-centred on a `HEIGHT_MAP_REBAKE_METRES` grid when the camera
+ * travels), then the shader samples the map (`heightAt`) on every ray step,
+ * boxel column and gradient instead of evaluating the noise per step. The
+ * analytic curve GLSL (`terrainHeight` from `fieldGlsl(field)`) bakes the map
+ * and stays as the outside-map and no-half-float-target fallback. Rays march
+ * the height with clearance-sized steps, then snap the hit to the exact boxel
+ * of its level of detail:
  *
  *   level k cell edge = PLANCK_METRES * 2^k
  *   near the camera one cell covers at least SCREEN_PIXEL_SIZE pixels
@@ -34,8 +40,8 @@
  * column that covers up to `BLUR_CELL_SPAN` screen pixels (fewer probe
  * columns), the per-boxel grain fades out, and the hit colour blends into
  * haze. At `VIEW_METRES` the blur is complete, so the view edge is fully
- * blurred into haze. There is no offscreen target and no screen-space blur
- * pass: the whole frame is one draw call straight to the canvas.
+ * blurred into haze. There is no per-frame offscreen colour target and no
+ * screen-space blur pass: the view is one draw call straight to the canvas.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -55,10 +61,13 @@
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  BLUR_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES
+  BLUR_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES,
+  HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
-import {BoxelMarchSource, BoxelWaterSource, BoxelMainSource} from './boxel-shader-parts.js';
+import {
+  BoxelHeightSource, BoxelMarchSource, BoxelWaterSource, BoxelMainSource
+} from './boxel-shader-parts.js';
 
 const MAX_PIXELS = 480000;
 const MIN_QUALITY = 0.4;
@@ -81,6 +90,10 @@ uniform vec3 uUp;
 uniform vec3 uFwd;
 uniform vec2 uTan;
 uniform vec2 uRes;
+uniform highp sampler2D uHeightMap;
+uniform vec2 uMapOrigin;
+uniform float uMapMetres;
+uniform int uMapReady;
 
 out vec4 outColor;
 
@@ -100,8 +113,20 @@ uniform int uWaterCount;
 uniform int uUnderwater;
 uniform vec4 uWaterMin[WATER_BOXES];
 uniform vec4 uWaterMax[WATER_BOXES];
-${new BoxelMarchSource().glsl()}${new BoxelWaterSource().glsl()}${new BoxelMainSource().glsl()}`;
+${new BoxelHeightSource().glsl()}${new BoxelMarchSource().glsl()}${new BoxelWaterSource().glsl()}${new BoxelMainSource().glsl()}`;
 };
+
+/** Bake pass: write the curve height at every height map texel centre. */
+export const boxelHeightBakeSource = field => `#version 300 es
+precision highp float;
+uniform vec2 uMapOrigin;
+uniform float uMapMetres;
+out vec4 outColor;
+${field.curve.glsl()}
+void main() {
+  vec2 p = uMapOrigin + gl_FragCoord.xy / ${HEIGHT_MAP_TEXELS.toFixed(1)} * uMapMetres;
+  outColor = vec4(terrainHeight(p), 0.0, 0.0, 1.0);
+}`;
 
 function compile(gl, type, source, name) {
   const shader = gl.createShader(type);
@@ -156,7 +181,9 @@ export class BoxelRenderer {
       cam: u('uCam'), right: u('uRight'), up: u('uUp'), fwd: u('uFwd'),
       tan: u('uTan'), res: u('uRes'),
       waterCount: u('uWaterCount'), underwater: u('uUnderwater'),
-      waterMin: u('uWaterMin'), waterMax: u('uWaterMax')
+      waterMin: u('uWaterMin'), waterMax: u('uWaterMax'),
+      heightMap: u('uHeightMap'), mapOrigin: u('uMapOrigin'),
+      mapMetres: u('uMapMetres'), mapReady: u('uMapReady')
     };
     /** Float32 uniform staging for the water snapshot (min/max per box). */
     this.waterMin = new Float32Array(WATER_RENDER_BOXES * 4);
@@ -177,6 +204,82 @@ export class BoxelRenderer {
     this.lastFrame = 0;
     this.slowFrames = 0;
     this.fastFrames = 0;
+    this.heightMap = null;
+    this.bakeProgram = null;
+    this.bakeU = null;
+    this.mapCentreX = NaN;
+    this.mapCentreZ = NaN;
+    this.mapOriginX = 0;
+    this.mapOriginZ = 0;
+    this._createHeightMap();
+  }
+
+  /**
+   * Create the baked camera height map and its bake program. The map is a 16F
+   * square texture filled from the curve GLSL. Without a half-float render
+   * target the renderer keeps the analytic curve fallback.
+   */
+  _createHeightMap() {
+    const gl = this.gl;
+    const floatTargets = gl.getExtension('EXT_color_buffer_float');
+    const halfTargets = floatTargets ? null : gl.getExtension('EXT_color_buffer_half_float');
+    if (!floatTargets && !halfTargets) return;
+    const internal = floatTargets ? gl.R16F : gl.RGBA16F;
+    const format = floatTargets ? gl.RED : gl.RGBA;
+    const n = HEIGHT_MAP_TEXELS;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, n, n, 0, format, gl.HALF_FLOAT, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      return;
+    }
+    const vs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'height map vertex');
+    const fs = compile(gl, gl.FRAGMENT_SHADER, boxelHeightBakeSource(this.field), 'height map fragment');
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      return;
+    }
+    this.heightMap = {tex, fbo};
+    this.bakeProgram = program;
+    const bu = name => gl.getUniformLocation(program, name);
+    this.bakeU = {origin: bu('uMapOrigin'), metres: bu('uMapMetres')};
+  }
+
+  /** Bake the curve height into the camera height map centred on (cx, cz) metres. */
+  _bakeHeightMap(cx, cz) {
+    const gl = this.gl, n = HEIGHT_MAP_TEXELS;
+    this.mapCentreX = cx;
+    this.mapCentreZ = cz;
+    this.mapOriginX = cx - HEIGHT_MAP_METRES / 2;
+    this.mapOriginZ = cz - HEIGHT_MAP_METRES / 2;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.heightMap.fbo);
+    gl.viewport(0, 0, n, n);
+    gl.useProgram(this.bakeProgram);
+    gl.uniform2f(this.bakeU.origin, this.mapOriginX, this.mapOriginZ);
+    gl.uniform1f(this.bakeU.metres, HEIGHT_MAP_METRES);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   /** Size the canvas to the CSS box, capped so ray marching stays cheap. */
@@ -230,6 +333,11 @@ export class BoxelRenderer {
     const {gl} = this;
     this.resize();
     const w = this.width, h = this.height;
+    if (this.heightMap) {
+      const step = HEIGHT_MAP_REBAKE_METRES;
+      const cx = Math.round(x / step) * step, cz = Math.round(z / step) * step;
+      if (cx !== this.mapCentreX || cz !== this.mapCentreZ) this._bakeHeightMap(cx, cz);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(this.program);
@@ -249,6 +357,16 @@ export class BoxelRenderer {
     const tanY = Math.tan(68 * Math.PI / 180 / 2);
     gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
     gl.uniform2f(this.u.res, w, h);
+    if (this.heightMap) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.heightMap.tex);
+      gl.uniform1i(this.u.heightMap, 0);
+      gl.uniform2f(this.u.mapOrigin, this.mapOriginX, this.mapOriginZ);
+      gl.uniform1f(this.u.mapMetres, HEIGHT_MAP_METRES);
+      gl.uniform1i(this.u.mapReady, 1);
+    } else {
+      gl.uniform1i(this.u.mapReady, 0);
+    }
     const waterBoxes = water && Array.isArray(water.boxes) ? water.boxes : [];
     const waterCount = Math.min(waterBoxes.length, WATER_RENDER_BOXES);
     gl.uniform1i(this.u.waterCount, waterCount);
