@@ -27,7 +27,8 @@
  * at every step. Every size conversion uses `world.planck`.
  */
 import {
-  SAND_COLOR, SAND_FIXED_STEP, SAND_MAX_SUBSTEPS, SAND_MAX_FALL_LAYERS, SAND_REST_STEPS
+  SAND_COLOR, SAND_FIXED_STEP, SAND_MAX_SUBSTEPS, SAND_MAX_FALL_LAYERS, SAND_REST_STEPS,
+  SAND_TIME_EPS
 } from './boxel-spec.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -166,9 +167,9 @@ export class BoxelSand {
         } else if (below === 'water') {
           if (this._sinkIntoWater(x, y, z, x, y - 1, z)) { moves++; continue; }
         } else {
-          const offset = (x + y + z + this.tick) & 3;
-          for (let i = 0; i < 4; i++) {
-            const [dx, dz] = DIRS[(i + offset) & 3];
+          const offset = (x + y + z + this.tick) & (DIRS.length - 1);
+          for (let i = 0; i < DIRS.length; i++) {
+            const [dx, dz] = DIRS[(i + offset) & (DIRS.length - 1)];
             const nx = x + dx, ny = y - 1, nz = z + dz;
             if (!this._isAir(nx, ny, nz)) continue;
             if (this._moveToAir(x, y, z, nx, ny, nz)) { moves++; break; }
@@ -200,7 +201,7 @@ export class BoxelSand {
     this.remainder += dt;
     const startRevision = this.revision;
     let steps = 0, moves = 0;
-    while (steps < SAND_MAX_SUBSTEPS && this.remainder >= SAND_FIXED_STEP - 1e-9) {
+    while (steps < SAND_MAX_SUBSTEPS && this.remainder >= SAND_FIXED_STEP - SAND_TIME_EPS) {
       this.remainder = Math.max(0, this.remainder - SAND_FIXED_STEP);
       moves += this._substep();
       steps++;

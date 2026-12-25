@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
@@ -52,8 +52,8 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.equal(materialColor(SAND), SAND_COLOR);
   assert.equal(materialColor(SNOW), SNOW_COLOR);
   assert.equal(materialColor(AIR), 0, 'air has no boxel color');
-  assert.equal(SOIL_DEPTH, 2);
-  assert.equal(ROCK_DEPTH, 4);
+  assert.equal(SOIL_DEPTH, Math.max(1, Math.round(SOIL_DEPTH_METRES / PLANCK_METRES)));
+  assert.equal(ROCK_DEPTH, Math.max(1, Math.round(ROCK_DEPTH_METRES / PLANCK_METRES)));
   for (const c of [GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR,
     ROCK_COLOR, SAND_COLOR, SNOW_COLOR]) {
     assert.ok(Number.isInteger(c) && c > 0 && c <= MAX_COLOR, 'colors are 0xRRGGBB integers');

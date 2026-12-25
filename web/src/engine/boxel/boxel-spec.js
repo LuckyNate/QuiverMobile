@@ -45,6 +45,8 @@
 
 /** Edge of one Planck (one atomic volume) in metres: 5 cm (20 to a metre). */
 export const PLANCK_METRES = 0.05;
+/** Fixed simulation step in seconds shared by sand, water and player advance. */
+export const SIM_FIXED_STEP = 1 / 60;
 /** Minimum screen pixels one cell covers before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
@@ -77,7 +79,7 @@ export const ROCK_COLOR = 0x716b61;
 export const SAND_COLOR = 0xd8c48f;
 export const SNOW_COLOR = 0xe8eef4;
 /** Sand boxels: a loose granular third kind in the one store. */
-export const SAND_FIXED_STEP = 1 / 60;
+export const SAND_FIXED_STEP = SIM_FIXED_STEP;
 export const SAND_MAX_SUBSTEPS = 4;
 /** Maximum fall layers one sand cell moves in a fixed step. */
 export const SAND_MAX_FALL_LAYERS = 8;
@@ -85,15 +87,17 @@ export const SAND_MAX_FALL_LAYERS = 8;
 export const SAND_REST_STEPS = 2;
 /** Sand angle of repose: 1 horizontal boxel per 1 vertical boxel (45 degrees). */
 export const SAND_REPOSE_RUN = 1;
+export const SAND_TIME_EPS = 1e-9;
 /** Color of the boxel placed by a place edit: a warm sandstone, so placed
  * cubes stand apart from the green ground and the grey stone. */
 export const PLACE_COLOR = 0xc98a4b;
 /** Highest boxel color value (white). Color 0 means air. */
 export const MAX_COLOR = 0xffffff;
-/** Number of soil boxels under a grass top boxel. */
-export const SOIL_DEPTH = 2;
-/** Number of rock boxels under a rock top boxel. */
-export const ROCK_DEPTH = 4;
+/** Soil and rock band depths in metres, converted once to boxels with PLANCK_METRES. */
+export const SOIL_DEPTH_METRES = 0.10;
+export const SOIL_DEPTH = Math.max(1, Math.round(SOIL_DEPTH_METRES / PLANCK_METRES));
+export const ROCK_DEPTH_METRES = 0.20;
+export const ROCK_DEPTH = Math.max(1, Math.round(ROCK_DEPTH_METRES / PLANCK_METRES));
 
 /** Surface material thresholds of the terrain color rule. */
 /** Step in metres of the forward difference that measures the terrain slope. */
@@ -124,12 +128,13 @@ export const BRUSH_MAX = 32;
 
 /** Water box color: the legacy water material color. */
 export const WATER_COLOR = 0x2a8fb0;
-/** Coarse water index cell edge in boxels (1 m cube). */
-export const WATER_CELL_BOXELS = 100;
+/** Coarse water hash cell edge in metres, converted once to boxels with PLANCK_METRES. */
+export const WATER_CELL_METRES = 5.0;
+export const WATER_CELL_BOXELS = Math.max(1, Math.round(WATER_CELL_METRES / PLANCK_METRES));
 /** Maximum water boxes in one render snapshot (fragment uniform budget). */
 export const WATER_RENDER_BOXES = 64;
 /** Fixed water simulation step in seconds and the step cap per call (W2). */
-export const WATER_FIXED_STEP = 1 / 60;
+export const WATER_FIXED_STEP = SIM_FIXED_STEP;
 export const WATER_MAX_SUBSTEPS = 4;
 /** Maximum fall layers one column moves in one fixed step. */
 export const WATER_MAX_FALL_LAYERS = 8;
@@ -137,8 +142,27 @@ export const WATER_MAX_FALL_LAYERS = 8;
 export const WATER_MIN_HEAD = 2;
 /** Water density in kg/m^3 (W3 pressure and momentum). */
 export const WATER_DENSITY = 1000;
-/** Height in boxels of one pressure layer of a tall water box (20 cm). */
-export const WATER_PRESSURE_LAYER_BOXELS = 20;
+/** Height in metres of one pressure layer, converted once to boxels with PLANCK_METRES. */
+export const WATER_PRESSURE_LAYER_METRES = 1.0;
+export const WATER_PRESSURE_LAYER_BOXELS = Math.max(1, Math.round(WATER_PRESSURE_LAYER_METRES / PLANCK_METRES));
+/** Maximum residual flux carried between substeps (Plancks). */
+export const WATER_MAX_RESIDUAL = 4;
+/** Maximum column height tracked by one water occupancy mask. */
+export const WATER_COLUMN_MASK_LAYERS = 52;
+/** Powers of two cached for column-mask tests (mask layers plus two guard bits). */
+export const WATER_POW2_COUNT = WATER_COLUMN_MASK_LAYERS + 2;
+/** Maximum layers scanned above a box to find the free surface. */
+export const WATER_FREE_SURFACE_SCAN_LAYERS = 64;
+/** Minimum and maximum rows above a pool top for a splash cell. */
+export const WATER_SPLASH_MIN_ROWS = 2;
+export const WATER_SPLASH_MAX_ROWS = 8;
+/** Numerical epsilons for fixed-step remainder, residual and tie tests. */
+export const WATER_TIME_EPS = 1e-9;
+export const WATER_RESIDUAL_EPS = 1e-9;
+export const WATER_SUB_PLANCK_NUDGE = 1e-9;
+export const WATER_COMPACT_EPS = 1e-9;
+export const WATER_COMPACT_TIE_EPS = 1e-12;
+export const WATER_COHESION_TIE_EPS = 1e-12;
 /** Sparse pressure solver: iteration cap and relative residual tolerance. */
 export const WATER_PRESSURE_MAX_ITERATIONS = 200;
 export const WATER_PRESSURE_TOLERANCE = 1e-7;
@@ -159,6 +183,10 @@ export const WATER_COHESION_SPEED = 0.15;
 export const WATER_COHESION_GAIN = 0.5;
 /** W4: largest connected body (Plancks) the local surface-energy pass scans. */
 export const WATER_COHESION_MAX_UNITS = 4096;
+/** W4: maximum cohesion exchanges per pass, candidate removals and search radius. */
+export const WATER_COHESION_MAX_MOVES = 4;
+export const WATER_COHESION_REMOVE_LIMIT = 8;
+export const WATER_COHESION_RADIUS = 2;
 /** W4: normal impact speed (m/s) at which a drop impact throws detached splash boxes. */
 export const WATER_SPLASH_SPEED = 1.0;
 /** W4: fraction of the impact speed returned to splash water as upward speed. */
@@ -193,6 +221,20 @@ export const WAKE_SPRAY_SPEED = 2.5;
 export const WAKE_PUSH_CELLS = 6;
 export const WAKE_SPLASH_CELLS = 10;
 export const WAKE_SPLASH_UP = 2.4;
+/** Wake and splash shape and velocity coefficients. */
+export const WAKE_SPLASH_BASE_UP = 0.7;
+export const WAKE_SPLASH_UP_PER_SPEED = 0.35;
+export const WAKE_SPLASH_FLOOR = 0.55;
+export const WAKE_SPLASH_SPAN = 0.45;
+export const WAKE_SPLASH_SELF = 0.25;
+export const WAKE_SPLASH_RADIAL = 0.7;
+export const WAKE_SIDE_MAX = 1.3;
+export const WAKE_PUSH_VELOCITY_FACTOR = 0.3;
+export const WAKE_DROP_BASE_UP = 0.9;
+export const WAKE_DROP_UP_PER_SPEED = 0.2;
+export const WAKE_CREST_UP = 0.15;
+export const WAKE_PUSH_ATTEMPTS = 64;
+export const WAKE_DIRECTION_EPS = 1e-6;
 /** Dynamic water within this horizontal distance (1.92 m) and height above sea level
  * (2.56 m), converted once to boxels with the boxel edge, belongs to the ocean patch
  * and is released when the patch is removed. */
@@ -200,8 +242,12 @@ export const SEA_PATCH_CLEAR_METRES = 1.92;
 export const SEA_PATCH_CLEAR_BOXELS = Math.max(1, Math.round(SEA_PATCH_CLEAR_METRES / PLANCK_METRES));
 export const SEA_PATCH_CLEAR_UP_METRES = 2.56;
 export const SEA_PATCH_CLEAR_UP = Math.max(1, Math.round(SEA_PATCH_CLEAR_UP_METRES / PLANCK_METRES));
-/** Quiet substeps after the last wake before the ocean patch is flattened to a fresh slab. */
-export const SEA_PATCH_REST_STEPS = 24;
+/** Quiet time in seconds after the last wake before the ocean patch is flattened. */
+export const SEA_PATCH_REST_SECONDS = 0.4;
+export const SEA_PATCH_REST_STEPS = Math.max(1, Math.round(SEA_PATCH_REST_SECONDS / WATER_FIXED_STEP));
+/** Sea cell terrain classification: square sample count and keep height in metres. */
+export const SEA_CELL_SAMPLES = 9;
+export const SEA_CELL_KEEP_METRES = 0.6;
 
 /** Sea surface elevation in metres: water fills every column below it. */
 export const SEA_LEVEL_METRES = 0;
@@ -212,8 +258,9 @@ export const WORLD_TOP_METRES = 100;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';
-/** Streamed boxel tile edge in cells (64 columns = 3.2 m at 5 cm). */
-export const TILE_CELLS = 64;
+/** Streamed boxel tile edge in metres, converted once to cells with PLANCK_METRES. */
+export const TILE_CELL_METRES = 3.2;
+export const TILE_CELLS = Math.max(1, Math.round(TILE_CELL_METRES / PLANCK_METRES));
 /** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
 export const STREAM_WINDOW = 8;
 /** Maximum streamed tiles built per update. */
@@ -232,11 +279,35 @@ export const FLY_SPEED = 14;
 export const GRAVITY = 9.81;
 export const JUMP_SPEED = 5.2;
 export const STEP_UP = 0.45;
+/** Player sampling, movement, look and substep numbers. */
+export const PLAYER_FIXED_STEP = SIM_FIXED_STEP;
+export const PLAYER_FOOT_STEP_METRES = PLANCK_METRES;
+export const PLAYER_MOVE_STEP_METRES = 2 * PLANCK_METRES;
+export const PLAYER_LOOK_SENSITIVITY = 0.005;
+export const PLAYER_TURN_SPEED = 1.8;
+export const PLAYER_TILT_SPEED = 1.5;
+export const PLAYER_PITCH_LIMIT = 1.56;
+export const PLAYER_FLY_RISE_SPEED = 10;
+export const PLAYER_GROUND_TOLERANCE_METRES = 0.00001;
+export const PLAYER_AIR_STEP_SLOP_METRES = 0.001;
 /** Home position and look: a lush grassy rise that faces a rocky, snow-capped hill. */
 export const HOME_X = 4;
 export const HOME_Z = -4;
 export const HOME_YAW = 3.67;
 export const HOME_PITCH = -0.16;
+
+/** Boxel hash cell edge and numeric key ranges shared by the store and water solver. */
+export const BOXEL_CELL_BOXELS = 8;
+export const BOXEL_KEY_BIAS = 65536;
+export const BOXEL_KEY_SPAN = 2 * BOXEL_KEY_BIAS;
+export const WATER_COLUMN_KEY_BIAS = 16777216;
+export const WATER_COLUMN_KEY_SPAN = 2 * WATER_COLUMN_KEY_BIAS;
+export const SEA_CELL_KEY_BIAS = 32768;
+export const SEA_CELL_KEY_SPAN = 2 * SEA_CELL_KEY_BIAS;
+/** World raycast and block edit limits. */
+export const WORLD_RAYCAST_MAX_METRES = 10;
+export const WORLD_BLOCK_MAX_BOXELS = 256;
+export const WORLD_RAY_EPS = 1e-6;
 
 /** Color of a solid boxel of a terrain material; 0 (air) when there is none. */
 export function materialColor(material) {

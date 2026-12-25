@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, STONE_COLOR, WATER_FIXED_STEP, WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS,
+  PLANCK_METRES, STONE_COLOR, WATER_FIXED_STEP, WATER_DENSITY, WATER_PRESSURE_LAYER_METRES, WATER_PRESSURE_LAYER_BOXELS,
   WATER_PRESSURE_MAX_ITERATIONS, WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS,
   WATER_VISCOSITY, WATER_WALL_FRICTION, TILE_CELLS
 } from '../../src/engine/boxel/boxel-spec.js';
@@ -79,7 +79,7 @@ function tankHeights(water, length) {
 
 test('W3 constants and solver record: a level pool stays level at rest with no drift', () => {
   assert.equal(WATER_DENSITY, 1000);
-  assert.equal(WATER_PRESSURE_LAYER_BOXELS, 20);
+  assert.equal(WATER_PRESSURE_LAYER_BOXELS, Math.max(1, Math.round(WATER_PRESSURE_LAYER_METRES / PLANCK_METRES)));
   assert.equal(WATER_PRESSURE_MAX_ITERATIONS, 200);
   assert.equal(WATER_PRESSURE_TOLERANCE, 1e-7);
   assert.equal(WATER_REST_SPEED, 1e-3);

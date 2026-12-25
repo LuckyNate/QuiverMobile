@@ -17,7 +17,8 @@
  */
 import {
   PLANCK_METRES, MAX_COLOR, WORLD_TOP_METRES, AIR, SOIL, GRASS, STONE,
-  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR
+  GRASS_COLOR, SOIL_COLOR, STONE_COLOR, PLACE_COLOR,
+  WORLD_RAYCAST_MAX_METRES, WORLD_BLOCK_MAX_BOXELS, WORLD_RAY_EPS
 } from './boxel-spec.js';
 import {
   DEFAULT_FIELD, createTerrainField, fieldColorAt, fieldColumnTop
@@ -122,8 +123,8 @@ export class BoxelWorld {
    * (wx, wy, wz). `color` 0 digs the cube. Returns the number of stored edits.
    */
   setBlock(wx, wy, wz, n, color) {
-    if (!Number.isInteger(n) || n < 1 || n > 256)
-      throw new RangeError('Boxel block size must be an integer 1..256');
+    if (!Number.isInteger(n) || n < 1 || n > WORLD_BLOCK_MAX_BOXELS)
+      throw new RangeError(`Boxel block size must be an integer 1..${WORLD_BLOCK_MAX_BOXELS}`);
     if (!Number.isInteger(wx) || !Number.isInteger(wy) || !Number.isInteger(wz))
       throw new TypeError('Boxel coordinates must be integers');
     if (!Number.isInteger(color) || color < 0 || color > MAX_COLOR)
@@ -140,13 +141,13 @@ export class BoxelWorld {
    * 1x1x1 Planck grid with a boxel DDA and reads the CPU mirror. Returns the
    * hit boxel, its color, the face normal and the distance in metres.
    */
-  raycast(origin, direction, maxDist = 10) {
+  raycast(origin, direction, maxDist = WORLD_RAYCAST_MAX_METRES) {
     const P = this.planck;
     const len = Math.hypot(direction.x, direction.y, direction.z);
     if (!(len > 0)) return null;
     const dx = direction.x / len, dy = direction.y / len, dz = direction.z / len;
     const ox = origin.x / P, oy = (origin.y - this.floorMetres) / P, oz = origin.z / P;
-    const tStart = 1e-6;
+    const tStart = WORLD_RAY_EPS;
     const tExit = maxDist / P;
     const qx = ox + dx * tStart, qy = oy + dy * tStart, qz = oz + dz * tStart;
     let cx = Math.floor(qx), cy = Math.floor(qy), cz = Math.floor(qz);

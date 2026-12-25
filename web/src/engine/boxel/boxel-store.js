@@ -20,16 +20,18 @@
  * conversion uses the world's `planck`; no size is copied from a module
  * constant.
  */
-import {MAX_COLOR, SAND_COLOR, WATER_COLOR} from './boxel-spec.js';
+import {
+  MAX_COLOR, SAND_COLOR, WATER_COLOR, BOXEL_CELL_BOXELS, BOXEL_KEY_BIAS, BOXEL_KEY_SPAN,
+  SEA_CELL_KEY_BIAS, SEA_CELL_KEY_SPAN
+} from './boxel-spec.js';
+
+export {BOXEL_CELL_BOXELS};
 
 /** Boxel kinds. */
 export const SOLID = 'solid';
 export const WATER = 'water';
 export const SAND = 'sand';
 const KINDS = new Set([SOLID, WATER, SAND]);
-
-/** Coarse hash cell edge for the dynamic boxel index, in boxels (a hash bucket, not a size). */
-export const BOXEL_CELL_BOXELS = 8;
 
 /** One boxel box record. Frozen. */
 export class Boxel {
@@ -66,9 +68,10 @@ export class Mixel {
 const AXES = [['x', 'w'], ['y', 'h'], ['z', 'l']];
 
 function cellKey(cx, cy, cz) {
-  if (cx < -65536 || cx >= 65536 || cy < -65536 || cy >= 65536 || cz < -65536 || cz >= 65536)
+  if (cx < -BOXEL_KEY_BIAS || cx >= BOXEL_KEY_BIAS || cy < -BOXEL_KEY_BIAS || cy >= BOXEL_KEY_BIAS ||
+      cz < -BOXEL_KEY_BIAS || cz >= BOXEL_KEY_BIAS)
     return cx + ',' + cy + ',' + cz;
-  return ((cx + 65536) * 131072 + (cy + 65536)) * 131072 + (cz + 65536);
+  return ((cx + BOXEL_KEY_BIAS) * BOXEL_KEY_SPAN + (cy + BOXEL_KEY_BIAS)) * BOXEL_KEY_SPAN + (cz + BOXEL_KEY_BIAS);
 }
 
 function checkGeometry(box, name = 'Boxel') {
@@ -260,7 +263,7 @@ export class BoxelStore {
   }
 
   _seaXZKey(cx, cz) {
-    return (cx + 32768) * 65536 + (cz + 32768);
+    return (cx + SEA_CELL_KEY_BIAS) * SEA_CELL_KEY_SPAN + (cz + SEA_CELL_KEY_BIAS);
   }
 
   /** Register one validated record and update its kind index and count. */

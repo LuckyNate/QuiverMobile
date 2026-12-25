@@ -7,15 +7,14 @@
  */
 
 import {
-  PLANCK_METRES, EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP,
-  HOME_X, HOME_Z, HOME_YAW, HOME_PITCH
+  EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP,
+  HOME_X, HOME_Z, HOME_YAW, HOME_PITCH, WORLD_TOP_METRES,
+  PLAYER_FIXED_STEP, PLAYER_FOOT_STEP_METRES, PLAYER_MOVE_STEP_METRES,
+  PLAYER_LOOK_SENSITIVITY, PLAYER_TURN_SPEED, PLAYER_TILT_SPEED, PLAYER_PITCH_LIMIT,
+  PLAYER_FLY_RISE_SPEED, PLAYER_GROUND_TOLERANCE_METRES, PLAYER_AIR_STEP_SLOP_METRES
 } from './boxel-spec.js';
 
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
-/** Footprint sample spacing in metres: one boxel edge from the boxel definition. */
-const FOOT_STEP = PLANCK_METRES;
-/** Largest movement substep in metres, from the boxel definition. */
-const MOVE_STEP = 2 * PLANCK_METRES;
 
 export class BoxelPlayer {
   constructor({world, x = HOME_X, z = HOME_Z} = {}) {
@@ -40,7 +39,7 @@ export class BoxelPlayer {
   /** Lowest feet elevation: the world floor (below sea level). */
   get minFeet() { return this.world.floorMetres ?? 0; }
   /** Highest feet elevation a flight may reach: the world top. */
-  get maxFeet() { return this.world.topMetres ?? 100; }
+  get maxFeet() { return this.world.topMetres ?? WORLD_TOP_METRES; }
 
   /** Return to the home spot and the home look (facing the rocky hill). */
   home() {
@@ -58,12 +57,12 @@ export class BoxelPlayer {
   /**
    * Highest solid column top under the footprint circle, in metres. Samples
    * the circle on the boxel grid: the terrain slope is below 1.1, so the top
-   * found is within about 2 cm of the highest boxel touching the footprint.
+   * found is within one footprint sample step of the highest boxel touching it.
    */
   floor(x, z) {
     const P = this.world.planck;
     const j0 = Math.floor((z - FOOT_RADIUS) / P), j1 = Math.floor((z + FOOT_RADIUS) / P);
-    const di = Math.max(1, Math.round(FOOT_STEP / P));
+    const di = Math.max(1, Math.round(PLAYER_FOOT_STEP_METRES / P));
     let top = -Infinity;
     const i0 = Math.floor((x - FOOT_RADIUS) / P), i1 = Math.floor((x + FOOT_RADIUS) / P);
     for (let wz = j0 + Math.floor(di / 2); wz <= j1; wz += di) {
@@ -80,8 +79,8 @@ export class BoxelPlayer {
 
   /** Apply a pointer drag look delta in pixels. */
   look(dx, dy) {
-    this.yaw -= dx * .005;
-    this.pitch = clamp(this.pitch - dy * .005, -1.56, 1.56);
+    this.yaw -= dx * PLAYER_LOOK_SENSITIVITY;
+    this.pitch = clamp(this.pitch - dy * PLAYER_LOOK_SENSITIVITY, -PLAYER_PITCH_LIMIT, PLAYER_PITCH_LIMIT);
     return this;
   }
 
@@ -104,31 +103,31 @@ export class BoxelPlayer {
   /** Advance one substep with a controls input snapshot. */
   step(dt, input = {}) {
     const moveX = input.moveX ?? 0, moveZ = input.moveZ ?? 0;
-    this.yaw += (input.turn ?? 0) * dt * 1.8;
-    this.pitch = clamp(this.pitch + (input.tilt ?? 0) * dt * 1.5, -1.56, 1.56);
+    this.yaw += (input.turn ?? 0) * dt * PLAYER_TURN_SPEED;
+    this.pitch = clamp(this.pitch + (input.tilt ?? 0) * dt * PLAYER_TILT_SPEED, -PLAYER_PITCH_LIMIT, PLAYER_PITCH_LIMIT);
     const ax = moveX + (input.strafe ?? 0), az = moveZ + (input.advance ?? 0);
     const speed = (this.flying ? FLY_SPEED : WALK_SPEED) * dt / Math.max(1, Math.hypot(ax, az));
     const dx = (ax * Math.cos(this.yaw) + az * Math.sin(this.yaw)) * speed;
     const dz = (az * Math.cos(this.yaw) - ax * Math.sin(this.yaw)) * speed;
-    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / MOVE_STEP));
+    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / PLAYER_MOVE_STEP_METRES));
     for (let i = 0; i < n; i++) {
-      const limit = this.feet + (!this.flying && this.grounded ? STEP_UP : .001);
+      const limit = this.feet + (!this.flying && this.grounded ? STEP_UP : PLAYER_AIR_STEP_SLOP_METRES);
       if (this.floor(this.x + dx / n, this.z) <= limit) this.x += dx / n;
       if (this.floor(this.x, this.z + dz / n) <= limit) this.z += dz / n;
     }
-    if (this.flying) this.vy = 10 * (input.rise ?? 0);
+    if (this.flying) this.vy = PLAYER_FLY_RISE_SPEED * (input.rise ?? 0);
     else this.vy -= GRAVITY * dt;
     const ground = this.floor(this.x, this.z);
     this.feet = clamp(this.feet + this.vy * dt, ground, this.maxFeet);
     if (this.feet < this.minFeet) this.feet = this.minFeet;
-    this.grounded = this.feet <= ground + .00001;
+    this.grounded = this.feet <= ground + PLAYER_GROUND_TOLERANCE_METRES;
     if (this.grounded || this.feet >= this.maxFeet) this.vy = 0;
     return this;
   }
 
-  /** Advance a frame in 1/60 s substeps. */
+  /** Advance a frame in fixed substeps. */
   advance(dt, input = {}) {
-    const n = Math.max(1, Math.ceil(dt * 60));
+    const n = Math.max(1, Math.ceil(dt / PLAYER_FIXED_STEP));
     for (let i = 0; i < n; i++) this.step(dt / n, input);
     return this;
   }

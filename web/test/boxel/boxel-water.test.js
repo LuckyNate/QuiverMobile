@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, WATER_COLOR, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR
+  PLANCK_METRES, WATER_COLOR, WATER_CELL_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
@@ -22,7 +22,7 @@ const AIR_Y = Math.round(1 / PLANCK_METRES);
 
 test('water constants and geometry helpers: units, overlap, merge and exact prism cut', () => {
   assert.equal(WATER_COLOR, 0x2a8fb0);
-  assert.equal(WATER_CELL_BOXELS, 100);
+  assert.equal(WATER_CELL_BOXELS, Math.max(1, Math.round(WATER_CELL_METRES / PLANCK_METRES)));
   assert.equal(WATER_RENDER_BOXES, 64);
   assert.equal(boxUnits({x: 1, y: 2, z: 3, w: 2, h: 3, l: 4}), 24);
   const box = {x: 0, y: 0, z: 0, w: 5, h: 4, l: 3};

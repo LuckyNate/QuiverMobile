@@ -53,7 +53,7 @@
  * air) or another water box. The box store validates both on every add.
  *
  * The store indexes every box by the coarse cells (`cellBoxels` boxels per
- * cell edge, 100 = 1 m by default) that it intersects. A box may span many
+ * cell edge, `WATER_CELL_METRES` = 5 m by default) that it intersects. A box may span many
  * cells and is never split at a cell, tile or window edge. Geometry changes
  * are local: add a box, cut a prism from a box (up to six remainders), or
  * merge two water boxes whose union is one box. None of these enumerates the
@@ -69,36 +69,41 @@
  * streamer or edits.
  */
 import {
-  GRAVITY, VIEW_METRES, WATER_CELL_BOXELS, WATER_RENDER_BOXES, STONE_COLOR,
+  GRAVITY, VIEW_METRES, WATER_CELL_BOXELS, WATER_CELL_METRES, WATER_RENDER_BOXES, STONE_COLOR,
   WATER_FIXED_STEP, WATER_MAX_SUBSTEPS, WATER_MAX_FALL_LAYERS, WATER_MIN_HEAD,
   WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS, WATER_PRESSURE_MAX_ITERATIONS,
   WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS, WATER_VISCOSITY, WATER_WALL_FRICTION,
   WATER_DROP_MAX_UNITS, WATER_DROP_COHESION_SPEED, WATER_COHESION_SPEED, WATER_COHESION_GAIN,
-  WATER_COHESION_MAX_UNITS, WATER_SPLASH_SPEED, WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS,
-  SEA_LEVEL_METRES, SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES,
+  WATER_COHESION_MAX_UNITS, WATER_COHESION_MAX_MOVES, WATER_COHESION_REMOVE_LIMIT, WATER_COHESION_RADIUS,
+  WATER_SPLASH_SPEED, WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS,
+  WATER_COLUMN_MASK_LAYERS, WATER_POW2_COUNT, WATER_MAX_RESIDUAL, WATER_FREE_SURFACE_SCAN_LAYERS,
+  WATER_SPLASH_MIN_ROWS, WATER_SPLASH_MAX_ROWS, WATER_TIME_EPS, WATER_RESIDUAL_EPS,
+  WATER_SUB_PLANCK_NUDGE, WATER_COMPACT_EPS, WATER_COMPACT_TIE_EPS, WATER_COHESION_TIE_EPS,
+  WATER_COLUMN_KEY_BIAS, WATER_COLUMN_KEY_SPAN, BOXEL_CELL_BOXELS,
+  SEA_LEVEL_METRES, SEA_CELL_BOXELS, SEA_CELL_SAMPLES, SEA_CELL_KEEP_METRES,
+  SEA_CELL_KEY_BIAS, SEA_CELL_KEY_SPAN, SEA_BUILD_METRES, SEA_REBUILD_METRES,
   SEA_PATCH_BOXELS, SEA_PATCH_LAYERS, SEA_PATCH_ABOVE_METRES, SEA_PATCH_CLEAR_BOXELS, SEA_PATCH_CLEAR_UP,
   SEA_PATCH_REST_STEPS,
   WAKE_MIN_SPEED, WAKE_SPRAY_SPEED, WAKE_PUSH_CELLS, WAKE_SPLASH_CELLS, WAKE_SPLASH_UP,
+  WAKE_SPLASH_BASE_UP, WAKE_SPLASH_UP_PER_SPEED, WAKE_SPLASH_FLOOR, WAKE_SPLASH_SPAN,
+  WAKE_SPLASH_SELF, WAKE_SPLASH_RADIAL, WAKE_SIDE_MAX, WAKE_PUSH_VELOCITY_FACTOR,
+  WAKE_DROP_BASE_UP, WAKE_DROP_UP_PER_SPEED, WAKE_CREST_UP, WAKE_PUSH_ATTEMPTS, WAKE_DIRECTION_EPS,
   EYE, HEAD, FOOT_RADIUS
 } from './boxel-spec.js';
 import {
-  BoxelStore, BOXEL_CELL_BOXELS, SAND, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge,
+  BoxelStore, SAND, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge,
   boxUnits
 } from './boxel-store.js';
 
 export {boxUnits, boxesIntersect, boxContains, boxesTouch, cutBoxes, canMerge};
 
 /** Powers of two for exact bit tests on column masks (pairs up to 2^53). */
-const POW2 = Array.from({length: 54}, (_, i) => 2 ** i);
-/** Maximum column height tracked by one water occupancy mask. */
-const COLUMN_MASK_LAYERS = 52;
+const POW2 = Array.from({length: WATER_POW2_COUNT}, (_, i) => 2 ** i);
 
-/** Numeric map key for a water column (wx, wz); exact within +/- 16.7 M Plancks. */
+/** Numeric map key for a water column (wx, wz). */
 function columnKey(wx, wz) {
-  return (wx + 16777216) * 33554432 + (wz + 16777216);
+  return (wx + WATER_COLUMN_KEY_BIAS) * WATER_COLUMN_KEY_SPAN + (wz + WATER_COLUMN_KEY_BIAS);
 }
-
-const WATER_HASH_BOXELS = BOXEL_CELL_BOXELS;
 
 function checkGeometry(box, name = 'Water box') {
   if (!box || typeof box !== 'object') throw new TypeError(`${name} must be an object`);
@@ -155,7 +160,7 @@ export class BoxelWater {
     // Hash cells stay small even with the 1 m default: a store that holds
     // thousands of small boxes in one square metre must keep O(1) lookup.
     if (this.store.activeWater.size === 0 && this.store.sand.size === 0)
-      this.store.setCellBoxels(Math.min(cellBoxels, WATER_HASH_BOXELS));
+      this.store.setCellBoxels(Math.min(cellBoxels, BOXEL_CELL_BOXELS));
     /** Bumped on every geometry change (add, cut, merge, transfer). */
     this.revision = 0;
     /** Fixed-step time in seconds not simulated yet. */
@@ -528,7 +533,7 @@ export class BoxelWater {
     this.remainder += dt;
     let steps = 0, transfers = 0, unitsMoved = 0;
     let iterations = 0, pressureResidual = 0, maxSpeed = 0, meanSpeed = 0;
-    while (steps < WATER_MAX_SUBSTEPS && this.remainder >= WATER_FIXED_STEP - 1e-9) {
+    while (steps < WATER_MAX_SUBSTEPS && this.remainder >= WATER_FIXED_STEP - WATER_TIME_EPS) {
       this.remainder = Math.max(0, this.remainder - WATER_FIXED_STEP);
       const res = this._substep(WATER_FIXED_STEP);
       steps++;
@@ -741,7 +746,7 @@ export class BoxelWater {
       return wx < oc.x || wx >= oc.x + oc.w || wz < oc.z || wz >= oc.z + oc.l;
     };
     for (const b of boxes) {
-      if (b.h > COLUMN_MASK_LAYERS) {
+      if (b.h > WATER_COLUMN_MASK_LAYERS) {
         for (let wz = b.z; wz < b.z + b.l; wz++) for (let wx = b.x; wx < b.x + b.w; wx++) colFull.add(columnKey(wx, wz));
         continue;
       }
@@ -750,7 +755,7 @@ export class BoxelWater {
         const k = columnKey(wx, wz);
         if (colFull.has(k)) continue;
         const off = b.y - colBase.get(k);
-        if (off < 0 || off + b.h > COLUMN_MASK_LAYERS) { colFull.add(k); continue; }
+        if (off < 0 || off + b.h > WATER_COLUMN_MASK_LAYERS) { colFull.add(k); continue; }
         colMask.set(k, (colMask.get(k) ?? 0) + bits * POW2[off]);
       }
     }
@@ -768,7 +773,7 @@ export class BoxelWater {
       const base = colBase.get(k);
       if (base === undefined) return false;
       const off = wy - base;
-      if (off < 0 || off >= COLUMN_MASK_LAYERS) return false;
+      if (off < 0 || off >= WATER_COLUMN_MASK_LAYERS) return false;
       return Math.floor(colMask.get(k) / POW2[off]) % 2 === 1;
     };
     const stateAt = (wx, wy, wz) => {
@@ -887,7 +892,7 @@ export class BoxelWater {
     const sideOpen = (nx, wy, nz, topYc) => {
       if (topYc === undefined) return false;
       let fy = wy - 1;
-      while (fy > wy - 64 && stateAt(nx, fy, nz) === 0) fy--;
+      while (fy > wy - WATER_FREE_SURFACE_SCAN_LAYERS && stateAt(nx, fy, nz) === 0) fy--;
       return topYc - fy >= WATER_MIN_HEAD;
     };
     for (const b of boxes) {
@@ -1137,13 +1142,13 @@ export class BoxelWater {
       if (!top.has(k) || dropCols.has(k)) this.sideRes.delete(key);
     }
     let transfers = dropTransfers, unitsMoved = dropUnits, maxFlux = 0;
-    const MAX_RESIDUAL = 4;
     const inserted = [];
     const removes = [], inserts = [];
     for (const [k, topY] of top) {
       if (dropCols.has(k)) continue;
-      // Decode the column from its key: k = (wx + 2^24) * 2^25 + (wz + 2^24).
-      const wx = Math.floor(k / 33554432) - 16777216, wz = (k % 33554432) - 16777216;
+      // Decode the column from its key using the shared column-key bias and span.
+      const wx = Math.floor(k / WATER_COLUMN_KEY_SPAN) - WATER_COLUMN_KEY_BIAS;
+      const wz = (k % WATER_COLUMN_KEY_SPAN) - WATER_COLUMN_KEY_BIAS;
       const botY = bot.get(k);
       const bT = topBox.get(k);
       const iT = nodeOf(bT, topY);
@@ -1171,7 +1176,7 @@ export class BoxelWater {
         const rate = udB[3] * dt / P;
         let state = this.fall.get(k);
         if (!state) { state = {v: 0, r: 0}; this.fall.set(k, state); }
-        if (rate > 0) state.r = Math.min(MAX_RESIDUAL + WATER_MAX_FALL_LAYERS, state.r + rate);
+        if (rate > 0) state.r = Math.min(WATER_MAX_RESIDUAL + WATER_MAX_FALL_LAYERS, state.r + rate);
         let moved = 0, tY = segTop, bY = floatBox.y;
         const cap = Math.min(WATER_MAX_FALL_LAYERS, Math.floor(state.r));
         for (; moved < cap; moved++) {
@@ -1180,21 +1185,21 @@ export class BoxelWater {
           inserted.push(id); transfers++; unitsMoved++;
           state.r -= 1; tY--; bY--;
         }
-        if (state.r <= 1e-9) state.r = 0;
+        if (state.r <= WATER_RESIDUAL_EPS) state.r = 0;
       } else {
         this.fall.delete(k);
         if (stateAt(wx, topY + 1, wz) === 0) {
           const u = udT[2];
           if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
           if (u > 0) {
-            let res = Math.min(MAX_RESIDUAL, (this.riseRes.get(k) ?? 0) + u * dt / P);
+            let res = Math.min(WATER_MAX_RESIDUAL, (this.riseRes.get(k) ?? 0) + u * dt / P);
             while (res >= 1) {
               res -= 1;
               inserts.push({cell: cell(wx, topY + 1, wz), map: this.riseRes, key: k});
             }
             if (res > 0) this.riseRes.set(k, res); else this.riseRes.delete(k);
           } else if (u < 0) {
-            const res = Math.min(MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P);
+            const res = Math.min(WATER_MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P);
             this.recedeRes.set(k, res);
           }
         }
@@ -1207,14 +1212,14 @@ export class BoxelWater {
           if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
           const sk = sideKey(k, d);
           if (u > 0) {
-            let res = Math.min(MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
+            let res = Math.min(WATER_MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
             while (res >= 1) {
               res -= 1;
               inserts.push({cell: cell(nx, topY, nz), map: this.sideRes, key: sk});
             }
             if (res > 0) this.sideRes.set(sk, res); else this.sideRes.delete(sk);
           } else if (u < 0) {
-            this.recedeRes.set(k, Math.min(MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P));
+            this.recedeRes.set(k, Math.min(WATER_MAX_RESIDUAL, (this.recedeRes.get(k) ?? 0) + (-u) * dt / P));
           }
         }
         // Side air cells below the column top: gaps, tunnels and cavities.
@@ -1232,7 +1237,7 @@ export class BoxelWater {
               if (Math.abs(u) > maxFlux) maxFlux = Math.abs(u);
               if (u <= 0) continue;
               const sk = sideKey(k, d);
-              let res = Math.min(MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
+              let res = Math.min(WATER_MAX_RESIDUAL, (this.sideRes.get(sk) ?? 0) + u * dt / P);
               while (res >= 1) {
                 res -= 1;
                 inserts.push({cell: cell(nx, wy, nz), map: this.sideRes, key: sk});
@@ -1438,9 +1443,9 @@ export class BoxelWater {
       const shift = [0, 0, 0];
       const hits = [];
       for (const axis of [1, 0, 2]) {
-        // The 1e-9 Planck nudge absorbs floating-point sums that land a hair
+        // The sub-Planck nudge absorbs floating-point sums that land a hair
         // below an integer (0.9999999999 must move 1 Planck, not 0).
-        let n = Math.trunc(rem[axis] + Math.sign(rem[axis]) * 1e-9);
+        let n = Math.trunc(rem[axis] + Math.sign(rem[axis]) * WATER_SUB_PLANCK_NUDGE);
         n = Math.max(-MAX, Math.min(MAX, n));
         if (!n) continue;
         const dir = n > 0 ? 1 : -1;
@@ -1526,7 +1531,7 @@ export class BoxelWater {
           for (const c of cand) {
             if (splash.length >= WATER_SPLASH_CELLS) break;
             const rx = c.r[0], ry = c.r[1], rz = c.r[2];
-            for (let up = 2; up <= 8; up++) {
+            for (let up = WATER_SPLASH_MIN_ROWS; up <= WATER_SPLASH_MAX_ROWS; up++) {
               const ix = rx, iy = ry + up, iz = rz;
               const unit = cell(ix, iy, iz);
               if (this._firstSolid(unit) || this._seaOverlap(unit) || this.waterAt(ix, iy, iz)) continue;
@@ -1650,8 +1655,8 @@ export class BoxelWater {
         const nsx = Sx - rx + ix, nsy = Sy - ry + iy, nsz = Sz - rz + iz;
         const nt = T - (rx * rx + ry * ry + rz * rz) + (ix * ix + iy * iy + iz * iz);
         const delta = nt - (nsx * nsx + nsy * nsy + nsz * nsz) / N - C0;
-        if (!(delta < -1e-9)) continue;
-        if (!best || delta < best.delta - 1e-12) best = {r, i, delta};
+        if (!(delta < -WATER_COMPACT_EPS)) continue;
+        if (!best || delta < best.delta - WATER_COMPACT_TIE_EPS) best = {r, i, delta};
       }
     }
     if (!best) return false;
@@ -1703,9 +1708,8 @@ export class BoxelWater {
     }
     const ZERO = BoxelWater._zeroMotion();
     let moves = 0, unitsMoved = 0;
-    const MAX_MOVES = 4;
     for (const root of [...groups.keys()].sort((a, b) => a - b)) {
-      if (moves >= MAX_MOVES) break;
+      if (moves >= WATER_COHESION_MAX_MOVES) break;
       const list = groups.get(root).sort((a, b) => a.id - b.id);
       let units = 0, speedSum = 0, speedN = 0;
       for (const b of list) {
@@ -1768,11 +1772,13 @@ export class BoxelWater {
     if (rems.length === 0) return false;
     rems.sort((a, b) => a.delta - b.delta || a.c[0] - b.c[0] || a.c[1] - b.c[1] || a.c[2] - b.c[2]);
     let best = null;
-    for (const rem of rems.slice(0, 8)) {
+    for (const rem of rems.slice(0, WATER_COHESION_REMOVE_LIMIT)) {
       const r = rem.c;
       // Gravity competes with cohesion: never raise water; insert only on a
       // support (solid or water below) so the surface relaxes sideways/down.
-      for (let dz = -2; dz <= 2; dz++) for (let dy = -2; dy <= 0; dy++) for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -WATER_COHESION_RADIUS; dz <= WATER_COHESION_RADIUS; dz++)
+        for (let dy = -WATER_COHESION_RADIUS; dy <= 0; dy++)
+          for (let dx = -WATER_COHESION_RADIUS; dx <= WATER_COHESION_RADIUS; dx++) {
         if (!dx && !dy && !dz) continue;
         const ix = r[0] + dx, iy = r[1] + dy, iz = r[2] + dz;
         if (state(ix, iy, iz) !== 0) continue;
@@ -1794,8 +1800,8 @@ export class BoxelWater {
         }
         const total = rem.delta + add;
         if (total > -WATER_COHESION_GAIN) continue;
-        if (!best || total < best.total - 1e-12 ||
-            (Math.abs(total - best.total) <= 1e-12 &&
+        if (!best || total < best.total - WATER_COHESION_TIE_EPS ||
+            (Math.abs(total - best.total) <= WATER_COHESION_TIE_EPS &&
               (ix < best.i[0] || (ix === best.i[0] && (iy < best.i[1] || (iy === best.i[1] && iz < best.i[2])))))) {
           best = {r, i: [ix, iy, iz], total};
         }
@@ -1823,7 +1829,7 @@ export class BoxelWater {
    * Cached classification of one sea grid cell (cx, cz) of `SEA_CELL_BOXELS`
    * boxels: a coarse water box from the world floor row 0 up to the sea
    * surface when the terrain reaches sea level inside the cell, else null.
-   * A 9 x 9 sample grid of the field curve decides; a cell whose samples are
+   * A `SEA_CELL_SAMPLES` x `SEA_CELL_SAMPLES` sample grid of the field curve decides; a cell whose samples are
    * near sea level is kept (a sea box over land is masked by the terrain in
    * front of it).
    */
@@ -1836,12 +1842,12 @@ export class BoxelWater {
       const C = SEA_CELL_BOXELS, P = this.world.planck, field = this.world.field;
       const x0 = cx * C, z0 = cz * C;
       let lowest = Infinity;
-      for (let j = 0; j < 9; j++) for (let i = 0; i < 9; i++) {
-        const wx = x0 + (i + 0.5) * C / 9, wz = z0 + (j + 0.5) * C / 9;
+      for (let j = 0; j < SEA_CELL_SAMPLES; j++) for (let i = 0; i < SEA_CELL_SAMPLES; i++) {
+        const wx = x0 + (i + 0.5) * C / SEA_CELL_SAMPLES, wz = z0 + (j + 0.5) * C / SEA_CELL_SAMPLES;
         const h = field.curve.heightMetres((wx + 0.5) * P, (wz + 0.5) * P);
         if (h < lowest) lowest = h;
       }
-      if (lowest < SEA_LEVEL_METRES + 0.6) box = {x: x0, y: 0, z: z0, w: C, h: seaBoxels, l: C};
+      if (lowest < SEA_LEVEL_METRES + SEA_CELL_KEEP_METRES) box = {x: x0, y: 0, z: z0, w: C, h: seaBoxels, l: C};
     }
     this.seaCellCache.set(key, box);
     return box;
@@ -1880,7 +1886,7 @@ export class BoxelWater {
 
   /** XZ key of the sea cell (cx, cz); sea boxes never cross a sea cell border. */
   _seaXZKey(cx, cz) {
-    return (cx + 32768) * 65536 + (cz + 32768);
+    return (cx + SEA_CELL_KEY_BIAS) * SEA_CELL_KEY_SPAN + (cz + SEA_CELL_KEY_BIAS);
   }
 
   /** Build the anchored sea boxels in the store, cut by the ocean patch prism when active. */
@@ -2065,7 +2071,7 @@ export class BoxelWater {
     const n = Math.min(WAKE_SPLASH_CELLS, cand.length);
     const stride = cand.length / n;
     const unitMass = WATER_DENSITY * P * P * P;
-    const upBase = Math.min(WAKE_SPLASH_UP, 0.35 * Math.abs(vy) + 0.7);
+    const upBase = Math.min(WAKE_SPLASH_UP, WAKE_SPLASH_UP_PER_SPEED * Math.abs(vy) + WAKE_SPLASH_BASE_UP);
     const ry = oc.seaRow + 1;
     let moved = 0;
     for (let i = 0; i < n; i++) {
@@ -2073,11 +2079,11 @@ export class BoxelWater {
       if (this.waterAt(wx, ry, wz)) continue;
       const dx = (wx + 0.5) * P - p.x, dz = (wz + 0.5) * P - p.z;
       const d = Math.hypot(dx, dz) || 1;
-      const f = entering ? 0.55 + 0.45 * (i + 1) / n : 0.55 + 0.45 * (n - i) / n;
+      const f = entering ? WAKE_SPLASH_FLOOR + WAKE_SPLASH_SPAN * (i + 1) / n : WAKE_SPLASH_FLOOR + WAKE_SPLASH_SPAN * (n - i) / n;
       const vNew = {
-        vx: Math.max(-1.3, Math.min(1.3, vx * 0.25 + dx / d * 0.7)),
+        vx: Math.max(-WAKE_SIDE_MAX, Math.min(WAKE_SIDE_MAX, vx * WAKE_SPLASH_SELF + dx / d * WAKE_SPLASH_RADIAL)),
         vy: upBase * f,
-        vz: Math.max(-1.3, Math.min(1.3, vz * 0.25 + dz / d * 0.7))
+        vz: Math.max(-WAKE_SIDE_MAX, Math.min(WAKE_SIDE_MAX, vz * WAKE_SPLASH_SELF + dz / d * WAKE_SPLASH_RADIAL))
       };
       const id = this._commitTransfer(
         {x: wx, y: oc.seaRow - 1, z: wz, w: 1, h: 1, l: 1},
@@ -2099,7 +2105,7 @@ export class BoxelWater {
    * as a crest (one Planck above the surface) or, at `WAKE_SPRAY_SPEED` or
    * faster, as a detached droplet one Planck higher. Successive calls walk the
    * footprint in a fixed stride so the lift spreads over the body. The moved
-   * water takes the body velocity scaled by 0.3; the momentum change goes to
+   * water takes the body velocity scaled by `WAKE_PUSH_VELOCITY_FACTOR`; the momentum change goes to
    * `ledger.external`.
    */
   _playerPush(p, oc, fx0, fx1, fz0, fz1, vx, vy, vz) {
@@ -2109,11 +2115,11 @@ export class BoxelWater {
     const speed = Math.hypot(vx, vy, vz);
     const hSpeed = Math.hypot(vx, vz);
     const droplet = speed >= WAKE_SPRAY_SPEED;
-    const ax = hSpeed > 1e-6 ? vx / hSpeed : 1, az = hSpeed > 1e-6 ? vz / hSpeed : 0;
+    const ax = hSpeed > WAKE_DIRECTION_EPS ? vx / hSpeed : 1, az = hSpeed > WAKE_DIRECTION_EPS ? vz / hSpeed : 0;
     const top = oc.seaRow - 1, ty = droplet ? oc.seaRow + 1 : oc.seaRow;
     const start = this.wakePhase ?? 0;
     let attempts = 0, moved = 0;
-    const limit = Math.min(area, 64);
+    const limit = Math.min(area, WAKE_PUSH_ATTEMPTS);
     while (moved < WAKE_PUSH_CELLS && attempts < limit) {
       const k = start + attempts++;
       const wx = fx0 + ((k * 7 + Math.floor(k / 5) * 3) % fw);
@@ -2134,8 +2140,8 @@ export class BoxelWater {
       if (id < 0) continue;
       const old = this.motion.get(id) ?? BoxelWater._zeroMotion();
       const vNew = droplet
-        ? {vx: Math.max(-1.3, Math.min(1.3, vx * 0.3)), vy: Math.min(WAKE_SPLASH_UP, 0.9 + 0.2 * Math.abs(vy)), vz: Math.max(-1.3, Math.min(1.3, vz * 0.3))}
-        : {vx: vx * 0.3, vy: 0.15, vz: vz * 0.3};
+        ? {vx: Math.max(-WAKE_SIDE_MAX, Math.min(WAKE_SIDE_MAX, vx * WAKE_PUSH_VELOCITY_FACTOR)), vy: Math.min(WAKE_SPLASH_UP, WAKE_DROP_BASE_UP + WAKE_DROP_UP_PER_SPEED * Math.abs(vy)), vz: Math.max(-WAKE_SIDE_MAX, Math.min(WAKE_SIDE_MAX, vz * WAKE_PUSH_VELOCITY_FACTOR))}
+        : {vx: vx * WAKE_PUSH_VELOCITY_FACTOR, vy: WAKE_CREST_UP, vz: vz * WAKE_PUSH_VELOCITY_FACTOR};
       this.motion.set(id, vNew);
       this.ledger.external[0] += unitMass * (vNew.vx - old.vx);
       this.ledger.external[1] += unitMass * (vNew.vy - old.vy);
