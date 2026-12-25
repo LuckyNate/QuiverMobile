@@ -333,7 +333,7 @@ test('the boxel renderer fragment source carries the water block from the snapsh
   assert.ok(src.includes('Hit hit = marchBase(ro, rd, 0.0);'), 'terrain march stays in the shader');
   assert.ok(!src.includes('mix(wc, HAZE'), 'water has no aerial haze');
   assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);') && src.includes('cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;'), 'one random brightness per hit boxel, fading with distance');
-  assert.ok(src.includes('int col = layerColor(surf, depth, hit.level);') && !src.includes('texCol = baseColor(texel)') && !src.includes('if (texCol == 0)') && !src.includes('texel'), 'terrain draws only the material base colour of the hit boxel with no fine lookup');
+  assert.ok(src.includes('int col = layerColor(surf, depth, hit.level);') && !src.includes('texCol = baseColor(texel)') && !src.includes('if (texCol == 0)') && !src.includes('texCol') && !src.includes('texelCol'), 'terrain draws only the material base colour of the hit boxel with no fine lookup');
   assert.ok(!src.includes('farCol'), 'terrain never blends to a smooth far color');
   assert.ok(src.includes('h = (h ^ uint(p.x)) * 0x85ebca6bu;'), 'grain uses the integer hash');
   assert.ok(!src.includes('43758'), 'grain hash never calls sin() on large coordinates');

@@ -4,6 +4,7 @@ import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
   LOD_LEVELS, VIEW_METRES, BLUR_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_PLANCKS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
+  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
@@ -54,18 +55,29 @@ test('the camera height map covers the view and the shader samples it with an an
   assert.equal(HEIGHT_MAP_METRES, HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES, 'map side is texels times texel edge');
   assert.ok(HEIGHT_MAP_METRES / 2 > VIEW_METRES + HEIGHT_MAP_REBAKE_METRES / 2 + SLOPE_SAMPLE_METRES,
     'half the map covers the view, half a re-bake snap and one gradient sample');
+  assert.ok(HEIGHT_MAP_LOW_METRES < WORLD_FLOOR_METRES, 'height encoding reaches below the world floor');
+  assert.ok(HEIGHT_MAP_HIGH_METRES > WORLD_TOP_METRES, 'height encoding reaches above the world top');
+  assert.equal(HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_HIGH_METRES - HEIGHT_MAP_LOW_METRES);
+  assert.ok(HEIGHT_MAP_SPAN_METRES / (HEIGHT_MAP_LEVELS - 1) < HEIGHT_MAP_TEXEL_METRES / 16,
+    '16-bit height steps are far finer than a texel edge');
   const src = boxelFragmentSource(DEFAULT_FIELD);
   assert.ok(src.includes('uniform highp sampler2D uHeightMap;'));
+  assert.ok(src.includes('float heightDecode(vec2 hiLo) {'), 'packed height bytes decode to metres');
+  assert.ok(src.includes(`const float HM_TEXELS = ${Number(HEIGHT_MAP_TEXELS).toFixed(1)};`));
+  assert.ok(src.includes(`const float HM_LOW = ${Number(HEIGHT_MAP_LOW_METRES).toFixed(2)};`));
+  assert.ok(src.includes(`const float HM_SPAN = ${Number(HEIGHT_MAP_SPAN_METRES).toFixed(2)};`));
   assert.ok(src.includes('float heightAt(vec2 p) {'));
   assert.ok(src.includes('if (uMapReady == 0) return terrainHeight(p);'), 'analytic curve is the fallback');
   assert.ok(src.includes('if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return terrainHeight(p);'), 'outside the map uses the analytic curve');
-  assert.ok(src.includes('return texture(uHeightMap, uv).r;'), 'inside the map heightAt samples the baked height');
+  assert.ok(src.includes('texelFetch(uHeightMap, a, 0).rg'), 'the map is fetched as plain RGBA8 texels, with no float filter');
+  assert.ok(src.includes('return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);'), 'heightAt filters the four nearest texels by hand');
+  assert.ok(!src.includes('texture(uHeightMap'), 'heightAt never uses filtered float sampling');
   assert.ok(src.includes('float clear = p.y - heightAt(p.xz);'), 'the march steps on the baked height map');
   assert.ok(src.includes('return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'), 'coarse columns snap the baked height to boxel rows');
   assert.ok(src.includes('float hm = heightAt(ctr);') && src.includes('vec2 grad = heightGrad(ctr, hm);'), 'the hit reads height and gradient through the map');
   assert.ok(!src.includes('float clear = p.y - terrainHeight(p.xz);'), 'the march step no longer computes the curve noise');
   const bake = boxelRendererModule.boxelHeightBakeSource(DEFAULT_FIELD);
-  assert.ok(bake.includes('outColor = vec4(terrainHeight(p), 0.0, 0.0, 1.0);'), 'the bake pass stores the curve height per texel');
+  assert.ok(bake.includes('float n = floor(t * 65535.0 + 0.5);') && bake.includes('outColor = vec4(hi / 255.0, (n - hi * 256.0) / 255.0, 0.0, 1.0);'), 'the bake pass packs a 16-bit height into two bytes of each RGBA8 texel');
   assert.ok(bake.includes(`gl_FragCoord.xy / ${HEIGHT_MAP_TEXELS.toFixed(1)} * uMapMetres`), 'bake texel centres cover the map');
 });
 
@@ -237,7 +249,7 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes('return floor((heightAt(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
   assert.ok(src.includes('int col = layerColor(surf, depth, hit.level);'), 'a hit draws only the colour of the boxel it hits');
   assert.ok(!src.includes('float rowTop') && !src.includes('texCol = baseColor(texel)') && !src.includes('if (texCol == 0)'), 'no top or side colour rules and no fine-lookup fallback');
-  assert.ok(!src.includes('texel'), 'the texel lookup is gone');
+  assert.ok(!src.includes('texCol') && !src.includes('texelCol'), 'the per-boxel texel colour lookup is gone');
   assert.ok(src.includes('cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;'), 'each hit boxel gets one random brightness on its material base colour');
   assert.ok(src.includes('if (clear <= c * 3.0) {'), 'the probe margin covers a coarse column top on a steep slope');
   assert.ok(src.includes('float s = (clear - c * 3.0) / (SLOPE - rd.y);'), 'steps land on the probe band edge so no crest slips between samples');

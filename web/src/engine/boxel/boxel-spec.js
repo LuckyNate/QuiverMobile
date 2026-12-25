@@ -41,9 +41,11 @@
  * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), and the per-boxel
  * grain fades out. At `VIEW_METRES` the blur is complete. There is no aerial
  * haze mix and no separate screen-space filter pass.
- * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`) and
- * samples it on every ray step instead of evaluating the noise per step; the
- * analytic curve GLSL stays as the outside-map and no-float-target fallback.
+ * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`): an
+ * RGBA8 texture of 16-bit packed heights that every WebGL2 device can render
+ * and fetch. Ray steps, boxel columns and gradients sample it instead of
+ * evaluating the noise per step; the analytic curve GLSL stays as the
+ * outside-map and failed-bake fallback.
  */
 
 /** Edge of one Planck (one atomic volume) in metres: 8 cm (12.5 to a metre). */
@@ -62,7 +64,7 @@ export const VIEW_METRES = 58;
 export const BLUR_METRES = 22;
 /** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
 export const BLUR_CELL_SPAN = 8;
-/** Baked camera height map: a square texture of curve height around the camera. */
+/** Baked camera height map: a square RGBA8 texture of 16-bit packed curve heights around the camera. */
 export const HEIGHT_MAP_TEXELS = 1024;
 /** Fine boxels per height map texel edge (two, so a texel is 16 cm and the smooth curve is sampled well above its shortest wave). */
 export const HEIGHT_MAP_PLANCKS = 2;
@@ -269,6 +271,16 @@ export const SEA_LEVEL_METRES = 0;
 export const WORLD_FLOOR_METRES = -100;
 /** Highest elevation in metres a place edit or the flying player may reach. */
 export const WORLD_TOP_METRES = 100;
+/** Height map encoding: the 16-bit packed value covers the floor and top bounds plus this margin in metres. */
+export const HEIGHT_MAP_MARGIN_METRES = 16;
+/** Lowest height in metres the baked height map can store (world floor minus the margin). */
+export const HEIGHT_MAP_LOW_METRES = WORLD_FLOOR_METRES - HEIGHT_MAP_MARGIN_METRES;
+/** Highest height in metres the baked height map can store (world top plus the margin). */
+export const HEIGHT_MAP_HIGH_METRES = WORLD_TOP_METRES + HEIGHT_MAP_MARGIN_METRES;
+/** Metres one 16-bit height map value spans (high minus low). */
+export const HEIGHT_MAP_SPAN_METRES = HEIGHT_MAP_HIGH_METRES - HEIGHT_MAP_LOW_METRES;
+/** Quantized levels of the 16-bit height map value (2^16). */
+export const HEIGHT_MAP_LEVELS = 65536;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';

@@ -5,21 +5,48 @@
  * fragment entry point. The parts hold no state, so the generated shader is
  * exactly the same on every call.
  */
-import {BLUR_CELL_SPAN, SLOPE_SAMPLE_METRES} from '../engine/boxel/boxel-spec.js';
+import {
+  BLUR_CELL_SPAN, SLOPE_SAMPLE_METRES,
+  HEIGHT_MAP_TEXELS, HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES
+} from '../engine/boxel/boxel-spec.js';
 
 /** Height sample: the baked camera height map with the analytic curve as fallback, plus its gradient. */
 export class BoxelHeightSource {
   /** @returns {string} GLSL for heightAt() and heightGrad() */
   glsl() {
     return `
+const float HM_TEXELS = ${Number(HEIGHT_MAP_TEXELS).toFixed(1)};
+const float HM_LOW = ${Number(HEIGHT_MAP_LOW_METRES).toFixed(2)};
+const float HM_SPAN = ${Number(HEIGHT_MAP_SPAN_METRES).toFixed(2)};
+
+// One map texel holds a 16-bit height in its red and green bytes, scaled over
+// HM_SPAN metres from HM_LOW. Plain RGBA8 texels work on every WebGL2 device.
+float heightDecode(vec2 hiLo) {
+  float n = floor(hiLo.x * 255.0 + 0.5) * 256.0 + floor(hiLo.y * 255.0 + 0.5);
+  return HM_LOW + n / 65535.0 * HM_SPAN;
+}
+
 // Terrain height in metres: the baked camera height map when it is ready and
 // the point is inside it, else the analytic curve. The map is baked from the
-// same terrainHeight GLSL, so CPU and GPU stay in step.
+// same terrainHeight GLSL, so CPU and GPU stay in step. Four nearest texels
+// are fetched and filtered by hand, so the map needs no float filtering.
 float heightAt(vec2 p) {
   if (uMapReady == 0) return terrainHeight(p);
   vec2 uv = (p - uMapOrigin) / uMapMetres;
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return terrainHeight(p);
-  return texture(uHeightMap, uv).r;
+  vec2 f = uv * HM_TEXELS - 0.5;
+  ivec2 i0 = ivec2(floor(f));
+  vec2 w = f - vec2(i0);
+  ivec2 last = ivec2(${HEIGHT_MAP_TEXELS - 1});
+  ivec2 a = clamp(i0, ivec2(0), last);
+  ivec2 b = clamp(i0 + ivec2(1, 0), ivec2(0), last);
+  ivec2 c = clamp(i0 + ivec2(0, 1), ivec2(0), last);
+  ivec2 d = clamp(i0 + ivec2(1, 1), ivec2(0), last);
+  float h00 = heightDecode(texelFetch(uHeightMap, a, 0).rg);
+  float h10 = heightDecode(texelFetch(uHeightMap, b, 0).rg);
+  float h01 = heightDecode(texelFetch(uHeightMap, c, 0).rg);
+  float h11 = heightDecode(texelFetch(uHeightMap, d, 0).rg);
+  return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
 }
 
 // Gradient of the height field at p (metres per metre), forward differences

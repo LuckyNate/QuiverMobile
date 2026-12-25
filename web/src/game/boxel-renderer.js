@@ -22,12 +22,16 @@
  * The world is a boxel height field populated on demand: a terrain curve
  * supplies the height (and optional tone) and nothing stores a 3D array. The
  * renderer bakes that curve into a square camera height map (`HEIGHT_MAP_*
- * constants`: `HEIGHT_MAP_TEXELS` 16F texels of `HEIGHT_MAP_TEXEL_METRES`
- * metres, re-centred on a `HEIGHT_MAP_REBAKE_METRES` grid when the camera
- * travels), then the shader samples the map (`heightAt`) on every ray step,
- * boxel column and gradient instead of evaluating the noise per step. The
+ * constants`: `HEIGHT_MAP_TEXELS` RGBA8 texels, each two bytes of 16-bit
+ * height at `HEIGHT_MAP_TEXEL_METRES` metres, re-centred on a
+ * `HEIGHT_MAP_REBAKE_METRES` grid when the camera travels), then the shader
+ * samples the map (`heightAt`) on every ray step, boxel column and gradient
+ * instead of evaluating the noise per step. The map uses plain RGBA8 texels
+ * and `texelFetch`, so every WebGL2 device can render and read it. The
  * analytic curve GLSL (`terrainHeight` from `fieldGlsl(field)`) bakes the map
- * and stays as the outside-map and no-half-float-target fallback. Rays march
+ * and stays as the outside-map fallback, and the renderer checks every bake
+ * against the CPU curve: a bad map is dropped and the analytic curve runs
+ * instead. Rays march
  * the height with clearance-sized steps, then snap the hit to the exact boxel
  * of its level of detail:
  *
@@ -63,7 +67,8 @@
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
   BLUR_METRES, WATER_COLOR, WATER_RENDER_BOXES,
-  HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES
+  HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
+  HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 import {
@@ -116,7 +121,7 @@ uniform vec4 uWaterMax[WATER_BOXES];
 ${new BoxelHeightSource().glsl()}${new BoxelMarchSource().glsl()}${new BoxelWaterSource().glsl()}${new BoxelMainSource().glsl()}`;
 };
 
-/** Bake pass: write the curve height at every height map texel centre. */
+/** Bake pass: write the curve height at every height map texel centre as a 16-bit RGBA8 pair. */
 export const boxelHeightBakeSource = field => `#version 300 es
 precision highp float;
 uniform vec2 uMapOrigin;
@@ -125,7 +130,10 @@ out vec4 outColor;
 ${field.curve.glsl()}
 void main() {
   vec2 p = uMapOrigin + gl_FragCoord.xy / ${HEIGHT_MAP_TEXELS.toFixed(1)} * uMapMetres;
-  outColor = vec4(terrainHeight(p), 0.0, 0.0, 1.0);
+  float t = clamp((terrainHeight(p) - ${Number(HEIGHT_MAP_LOW_METRES).toFixed(2)}) / ${Number(HEIGHT_MAP_SPAN_METRES).toFixed(2)}, 0.0, 1.0);
+  float n = floor(t * 65535.0 + 0.5);
+  float hi = floor(n / 256.0);
+  outColor = vec4(hi / 255.0, (n - hi * 256.0) / 255.0, 0.0, 1.0);
 }`;
 
 function compile(gl, type, source, name) {
@@ -211,29 +219,26 @@ export class BoxelRenderer {
     this.mapCentreZ = NaN;
     this.mapOriginX = 0;
     this.mapOriginZ = 0;
+    this.mapValid = false;
+    this.mapBroken = false;
+    this.bakeCheck = new Uint8Array(4);
     this._createHeightMap();
   }
 
   /**
-   * Create the baked camera height map and its bake program. The map is a 16F
-   * square texture filled from the curve GLSL. Without a half-float render
-   * target the renderer keeps the analytic curve fallback.
+   * Create the baked camera height map and its bake program. The map is a
+   * plain RGBA8 square texture filled with 16-bit packed heights from the
+   * curve GLSL, so it needs no float render target or float filtering.
    */
   _createHeightMap() {
-    const gl = this.gl;
-    const floatTargets = gl.getExtension('EXT_color_buffer_float');
-    const halfTargets = floatTargets ? null : gl.getExtension('EXT_color_buffer_half_float');
-    if (!floatTargets && !halfTargets) return;
-    const internal = floatTargets ? gl.R16F : gl.RGBA16F;
-    const format = floatTargets ? gl.RED : gl.RGBA;
-    const n = HEIGHT_MAP_TEXELS;
+    const gl = this.gl, n = HEIGHT_MAP_TEXELS;
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, n, n, 0, format, gl.HALF_FLOAT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -272,14 +277,41 @@ export class BoxelRenderer {
     this.mapCentreZ = cz;
     this.mapOriginX = cx - HEIGHT_MAP_METRES / 2;
     this.mapOriginZ = cz - HEIGHT_MAP_METRES / 2;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.heightMap.fbo);
     gl.viewport(0, 0, n, n);
     gl.useProgram(this.bakeProgram);
     gl.uniform2f(this.bakeU.origin, this.mapOriginX, this.mapOriginZ);
     gl.uniform1f(this.bakeU.metres, HEIGHT_MAP_METRES);
     gl.bindVertexArray(this.vao);
+    for (let i = 0; i < 16 && gl.getError() !== gl.NO_ERROR; i++) {}
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.mapValid = this._heightMapMatches();
+    if (!this.mapValid) this.mapBroken = true;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /**
+   * Check five baked texels against the CPU curve. A baked map that does not
+   * match the curve (wrong bytes, GL error or a height outside the encoding
+   * range) marks the map broken so the shader uses the analytic curve.
+   */
+  _heightMapMatches() {
+    const gl = this.gl, n = HEIGHT_MAP_TEXELS, px = this.bakeCheck;
+    if (gl.getError() !== gl.NO_ERROR) return false;
+    const pts = [[n >> 1, n >> 1], [n >> 2, n >> 2], [(3 * n) >> 2, n >> 2],
+      [n >> 2, (3 * n) >> 2], [(3 * n) >> 2, (3 * n) >> 2]];
+    for (const [tx, ty] of pts) {
+      gl.readPixels(tx, ty, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      if (gl.getError() !== gl.NO_ERROR) return false;
+      const baked = HEIGHT_MAP_LOW_METRES + (px[0] * 256 + px[1]) / 65535 * HEIGHT_MAP_SPAN_METRES;
+      const wx = this.mapOriginX + (tx + 0.5) / n * HEIGHT_MAP_METRES;
+      const wz = this.mapOriginZ + (ty + 0.5) / n * HEIGHT_MAP_METRES;
+      const exact = this.field.curve.heightMetres(wx, wz);
+      if (!Number.isFinite(exact) || Math.abs(baked - exact) > 0.25) return false;
+    }
+    return true;
   }
 
   /** Size the canvas to the CSS box, capped so ray marching stays cheap. */
@@ -333,7 +365,7 @@ export class BoxelRenderer {
     const {gl} = this;
     this.resize();
     const w = this.width, h = this.height;
-    if (this.heightMap) {
+    if (this.heightMap && !this.mapBroken) {
       const step = HEIGHT_MAP_REBAKE_METRES;
       const cx = Math.round(x / step) * step, cz = Math.round(z / step) * step;
       if (cx !== this.mapCentreX || cz !== this.mapCentreZ) this._bakeHeightMap(cx, cz);
@@ -363,7 +395,7 @@ export class BoxelRenderer {
       gl.uniform1i(this.u.heightMap, 0);
       gl.uniform2f(this.u.mapOrigin, this.mapOriginX, this.mapOriginZ);
       gl.uniform1f(this.u.mapMetres, HEIGHT_MAP_METRES);
-      gl.uniform1i(this.u.mapReady, 1);
+      gl.uniform1i(this.u.mapReady, this.mapValid ? 1 : 0);
     } else {
       gl.uniform1i(this.u.mapReady, 0);
     }
