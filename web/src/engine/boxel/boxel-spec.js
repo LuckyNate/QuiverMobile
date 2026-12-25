@@ -165,9 +165,10 @@ export const RAIN_WIDTH = 0.045;
 export const RAIN_TIP = 0.25;
 export const RAIN_OPACITY = 0.6;
 export const WEATHER_RAIN_COLOR = [0.70, 0.80, 0.92];
-/** Snow: layer distance (m), cell size (m), fall speed (m/s), drift (m) and wobble speed (rad/s), radius in cells, opacity, colour. */
+/** Snow: layer distance (m), cell width (m), fall distance before a flake recycles (m), fall speed (m/s), drift (m) and wobble speed (rad/s), radius in cells, opacity, colour. A flake lives `SNOW_FALL_SPAN_METRES / SNOW_FALL_METRES_PER_SECOND` seconds (2.5 s), long enough to fall far. */
 export const SNOW_LAYER_METRES = 5.5;
 export const SNOW_CELL_METRES = 0.6;
+export const SNOW_FALL_SPAN_METRES = 3.0;
 export const SNOW_FALL_METRES_PER_SECOND = 1.2;
 export const SNOW_DRIFT_METRES = 0.22;
 export const SNOW_DRIFT_SPEED = 1.4;

@@ -358,7 +358,9 @@ bool waterHit(vec3 ro, vec3 rd, float tLimit, out float tHit, out vec3 nHit, out
  * [0, 1] and the particle time in seconds. Particles live on a world-space
  * layer a few metres in front of the camera: each pixel looks at one point on
  * that layer through its ray, and a hashed grid cell around that point holds
- * one rain streak or snow flake. Nothing is drawn underwater.
+ * one rain streak or snow flake. A snow cell is taller than it is wide
+ * (`SNOW_SPAN` against `SNOW_CELL`), so each flake falls a long way before it
+ * recycles at the top of the cell. Nothing is drawn underwater.
  */
 export class BoxelWeatherSource {
   /** @returns {string} GLSL for weatherOverlay() */
@@ -387,7 +389,8 @@ vec3 weatherOverlay(vec3 col, vec3 ro, vec3 rd) {
   }
   if (snowAmt > 0.001) {
     vec3 p = ro + rd * SNOW_LAYER;
-    vec3 q = vec3(p.x, p.y + t * SNOW_FALL, p.z) / SNOW_CELL;
+    vec3 span = vec3(SNOW_CELL, SNOW_SPAN, SNOW_CELL);
+    vec3 q = vec3(p.x, p.y + t * SNOW_FALL, p.z) / span;
     ivec3 cell = ivec3(floor(q));
     vec3 f = fract(q);
     float h1 = hashCell(cell, 21);
@@ -396,7 +399,8 @@ vec3 weatherOverlay(vec3 col, vec3 ro, vec3 rd) {
     vec3 off = vec3(0.2 + 0.6 * h1, 0.2 + 0.6 * h2, 0.2 + 0.6 * h3);
     off.x += sin(t * SNOW_DRIFT_SPEED + h1 * 6.2832) * SNOW_DRIFT / SNOW_CELL;
     off.z += cos(t * SNOW_DRIFT_SPEED * 0.8 + h2 * 6.2832) * SNOW_DRIFT / SNOW_CELL;
-    float flake = 1.0 - smoothstep(SNOW_RADIUS * 0.3, SNOW_RADIUS, length(f - off));
+    vec3 d = (f - off) * span;
+    float flake = 1.0 - smoothstep(SNOW_RADIUS * 0.3 * SNOW_CELL, SNOW_RADIUS * SNOW_CELL, length(d));
     col = mix(col, WEATHER_SNOW_COLOR * light, flake * snowAmt * SNOW_OPACITY);
   }
   return col;

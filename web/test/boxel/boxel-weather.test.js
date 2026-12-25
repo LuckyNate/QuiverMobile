@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SNOW_HEIGHT, WEATHER_BLEND_SECONDS, WEATHER_RAIN_COLOR, WEATHER_SNOW_COLOR,
+  SNOW_HEIGHT, SNOW_CELL_METRES, SNOW_FALL_SPAN_METRES, SNOW_FALL_METRES_PER_SECOND,
+  WEATHER_BLEND_SECONDS, WEATHER_RAIN_COLOR, WEATHER_SNOW_COLOR,
   SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
 import {DEFAULT_FIELD, heightAt} from '../../src/engine/boxel/terrain-field.js';
@@ -57,6 +58,9 @@ test('the fragment shader draws rain streaks and snow flakes in the one pass fro
   assert.ok(src.includes('vec3 weatherOverlay(vec3 col, vec3 ro, vec3 rd) {'));
   assert.ok(src.includes('uWeather.x') && src.includes('uWeather.y') && src.includes('uWeather.z'));
   assert.ok(src.includes('hashCell(cell, 11)') && src.includes('hashCell(cell, 21)'), 'rain and snow use hashed cells');
+  assert.ok(SNOW_FALL_SPAN_METRES > SNOW_CELL_METRES, 'snow cells are taller than wide');
+  assert.ok(SNOW_FALL_SPAN_METRES / SNOW_FALL_METRES_PER_SECOND >= 2, 'each flake falls at least 2 s before it recycles');
+  assert.ok(src.includes('vec3 span = vec3(SNOW_CELL, SNOW_SPAN, SNOW_CELL);'), 'snow falls through a tall span');
   assert.ok(src.includes('if (uUnderwater == 0) c = weatherOverlay(c, ro, rd);'), 'particles skip underwater');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'still one pass straight to the canvas');
 });
