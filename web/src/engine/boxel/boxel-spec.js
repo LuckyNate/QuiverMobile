@@ -36,28 +36,32 @@
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
  * 16 cm, 32 cm ...). Near the camera the renderer uses the finest level where
  * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
- * `BLUR_METRES` a pixel blur grows with distance: it lets far probe cells
- * cover more pixels (fewer columns to walk), a screen-space blur pass softens
- * far pixels, and the hit colour blends into the haze. At `VIEW_METRES` the
- * blur is complete (`HAZE_METRES` equals
- * `VIEW_METRES`), so the view edge is fully blurred instead of averaged into
- * visible cells.
+ * `BLUR_METRES` a distance blur grows with distance in the one terrain pass:
+ * each far cell is one boxel-averaged column that covers up to
+ * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), the per-boxel grain
+ * fades out, and the hit colour blends into the haze. At `VIEW_METRES` the
+ * blur is complete (`HAZE_METRES` equals `VIEW_METRES`), so the view edge is
+ * fully blurred into haze. There is no separate screen-space filter pass.
  */
 
 /** Edge of one Planck (one atomic volume) in metres: 8 cm (12.5 to a metre). */
 export const PLANCK_METRES = 0.08;
 /** Fixed simulation step in seconds shared by sand, water and player advance. */
 export const SIM_FIXED_STEP = 1 / 60;
+/** Largest step in seconds one frame may advance, so a pause or slow frame cannot cause a huge simulation catch-up. */
+export const FRAME_MAX_DT = 0.1;
 /** Minimum screen pixels one cell covers before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
 export const VIEW_METRES = 58;
-/** Distance in metres where the pixel blur starts. */
+/** Distance in metres where the distance blur starts. */
 export const BLUR_METRES = 22;
 /** Distance in metres where the blur is complete: the view edge. */
 export const HAZE_METRES = VIEW_METRES;
+/** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
+export const BLUR_CELL_SPAN = 8;
 
 /** Terrain materials: the rule that picks the material of a solid boxel. */
 export const AIR = 0;

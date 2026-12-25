@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT, SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
@@ -19,7 +19,9 @@ import {
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
-import {boxelFragmentSource, boxelBlurFragmentSource} from '../../src/game/boxel-renderer.js';
+import * as boxelRendererModule from '../../src/game/boxel-renderer.js';
+
+const {boxelFragmentSource} = boxelRendererModule;
 
 test('one Planck is an 8 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.08, 'the Planck cube is 8 cm on each edge, 12.5 to a metre');
@@ -28,22 +30,23 @@ test('one Planck is an 8 cm atomic volume', () => {
   assert.ok(BLUR_METRES < VIEW_METRES, 'blur starts before the view edge');
   assert.equal(HAZE_METRES, VIEW_METRES, 'pixel blur is complete at VIEW');
   assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
+  assert.ok(FRAME_MAX_DT > 0 && FRAME_MAX_DT <= 0.1, 'one frame step is capped so a pause cannot cause a huge catch-up');
 });
 
-test('pixel blur replaces distance cell averaging and is complete at VIEW', () => {
+test('distance blur is wide averaged cells and haze in one pass, complete at VIEW', () => {
   const src = boxelFragmentSource(DEFAULT_FIELD);
   assert.ok(src.includes('float pixelBlur(float t) {') && src.includes('return smoothstep(BLUR, VIEW, t);'), 'blur grows from BLUR to VIEW');
-  assert.ok(src.includes('float span = SPAN * (1.0 + 3.0 * pixelBlur(t));'), 'blur lets far probe cells cover more pixels');
+  assert.ok(BLUR_CELL_SPAN > 1, 'blur lets far averaged cells cover more screen pixels');
+  assert.ok(src.includes(`float span = SPAN * mix(1.0, ${BLUR_CELL_SPAN.toFixed(1)}, pixelBlur(t));`), 'far cells grow to BLUR_CELL_SPAN pixels wide');
   assert.ok(src.includes(`const float VIEW = ${VIEW_METRES.toFixed(1)};`));
   assert.ok(src.includes(`const float BLUR = ${BLUR_METRES.toFixed(1)};`));
   assert.ok(src.includes(`const float HAZE_END = ${HAZE_METRES.toFixed(1)};`));
   assert.equal(HAZE_METRES, VIEW_METRES, 'haze end is the view edge');
   assert.ok(src.includes('c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));'), 'terrain blurs fully to haze at the view edge');
   assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);'), 'grain fades out by full blur');
-  assert.ok(src.includes('outColor = vec4(c, blurMask);'), 'the main pass writes the distance blur mask');
-  const blur = boxelBlurFragmentSource();
-  assert.ok(blur.includes('uniform sampler2D uScene;') && blur.includes('texture(uScene, uv'), 'the blur pass samples the scene');
-  assert.ok(blur.includes('float extent = mask * uTexSize.y * MAX_BLUR;'), 'the blur radius grows with the hit-distance mask');
+  assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
+  assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');
+  assert.equal(boxelRendererModule.boxelBlurFragmentSource, undefined, 'the screen-space blur pass is gone');
 });
 
 test('terrain layers give solid boxels a color property: material top, soil, stone, air is 0', () => {

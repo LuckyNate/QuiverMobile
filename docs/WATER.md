@@ -414,7 +414,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 ### 9.3 Why this render path
 
 - The shipped renderer is one fragment shader with no depth buffer, no textures and no CPU geometry upload. A water ray test in the same shader needs no new pipeline, keeps the existing depth and haze behavior, and cannot desynchronize from the terrain view.
-- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: near the camera each box is still `PLANCK_METRES` accurate, and like terrain it fades and softens into haze through the screen-space blur pass from `BLUR_METRES` and is fully blurred at `VIEW_METRES`.
+- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: near the camera each box is still `PLANCK_METRES` accurate, and like terrain it fades and softens into haze from `BLUR_METRES`, with far hits averaged into wider cells and the colour blended into haze, complete at `VIEW_METRES`. There is no screen-space blur pass.
 - The cost is per pixel: the slab loop is skipped when `uWaterCount == 0`, and the CPU culls far and off-screen boxes before upload. Software WebGL is the worst case; measure W1 before raising the cap.
 
 ### 9.4 Render limits and later options
@@ -484,7 +484,7 @@ class BoxelWater {
 
 ```
 BoxelSandbox.frame(now)
-  dt = max(0, (now - last) / 1000)            unbounded, no frame time cap
+  dt = min(FRAME_MAX_DT, max(0, (now - last) / 1000))   capped at FRAME_MAX_DT
   advance(dt)
     BoxelPlayer.advance(dt, input)
     {streamer, events} = stepStreamer(streamer, x, z)

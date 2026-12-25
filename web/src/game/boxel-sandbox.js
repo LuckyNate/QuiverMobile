@@ -36,7 +36,7 @@
  * (W1-W4 of docs/WATER.md). The app has no dig or place controls.
  */
 import {Controls} from '../engine/play/controls.js';
-import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES} from '../engine/boxel/boxel-spec.js';
+import {PLANCK_METRES, LOD_LEVELS, VIEW_METRES, FRAME_MAX_DT} from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
 import {BoxelWater} from '../engine/boxel/boxel-water.js';
 import {BoxelSand} from '../engine/boxel/boxel-sand.js';
@@ -87,7 +87,6 @@ export class BoxelSandbox {
     this.frames = 0;
     this.fps = 0;
     this.running = false;
-    this.framePort = null;
     this.frame = this.frame.bind(this);
   }
 
@@ -127,16 +126,7 @@ export class BoxelSandbox {
     this.last = performance.now();
     this.tick = this.last;
     this.running = true;
-    if (typeof MessageChannel === 'function') {
-      this.framePort = new MessageChannel();
-      this.framePort.port1.onmessage = () => {
-        if (this.running) this.frame(performance.now());
-      };
-      this.framePort.port2.postMessage(null);
-    } else {
-      const next = () => { if (this.running) this.frame(performance.now()); };
-      setTimeout(next, 0);
-    }
+    requestAnimationFrame(this.frame);
     return this;
   }
 
@@ -209,9 +199,9 @@ export class BoxelSandbox {
     return events;
   }
 
-  /** One unbound recursive frame: advance, draw, refresh the HUD, then queue the next frame. */
+  /** One recursive frame: advance, draw, refresh the HUD, then ask for the next frame. */
   frame(now) {
-    const dt = Math.max(0, (now - this.last) / 1000);
+    const dt = Math.min(FRAME_MAX_DT, Math.max(0, (now - this.last) / 1000));
     this.last = now;
     this.advance(dt);
     const pose = {
@@ -222,9 +212,7 @@ export class BoxelSandbox {
     this.water.updateOcean(pose);
     this.renderer.render(pose, this.water.renderSnapshot(pose));
     this.updateHud(now);
-    if (!this.running) return;
-    if (this.framePort) this.framePort.port2.postMessage(null);
-    else setTimeout(() => { if (this.running) this.frame(performance.now()); }, 0);
+    if (this.running) requestAnimationFrame(this.frame);
   }
 
   /** Update the hint timer and the 2.5 Hz stats plate. */

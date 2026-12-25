@@ -8,7 +8,7 @@ import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelStore} from '../../src/engine/boxel/boxel-store.js';
 import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
 import {BoxelSand} from '../../src/engine/boxel/boxel-sand.js';
-import {boxelFragmentSource, boxelBlurFragmentSource} from '../../src/game/boxel-renderer.js';
+import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 
 const P = PLANCK_METRES;
 const AIR_Y = Math.round(1 / P);
@@ -99,8 +99,8 @@ test('the shader draws sand boxes as opaque coloured boxes', () => {
   assert.ok(src.includes('wc = colorRgb(int(-wTop + 0.5)) * litSand;'), 'sand uses its own colour property');
   assert.ok(src.includes('float litSand = 0.64 + 0.44 * max(dot(nW, SUN), 0.0);'));
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater still skips sea only');
-  assert.ok(src.includes('outColor = vec4(c, blurMask);'), 'the main pass carries the distance blur mask');
-  assert.ok(boxelBlurFragmentSource().includes('uFinal == 1 ? 1.0 : mask'), 'the final blur pass writes opaque pixels');
+  assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
+  assert.ok(!src.includes('blurMask') && !src.includes('uScene'), 'no offscreen screen-space blur pass');
   assert.ok(src.includes('c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));'), 'sand still gets distance haze');
 });
 
