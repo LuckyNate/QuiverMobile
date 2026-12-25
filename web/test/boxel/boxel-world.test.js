@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES,
   LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES, BLUR_METRES, HAZE_START_METRES, HAZE_METRES, FRAME_MAX_DT,
-  HEIGHT_MAP_TEXELS, HEIGHT_MAP_PLANCKS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
+  HEIGHT_MAP_TEXELS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
@@ -28,10 +28,9 @@ const {boxelFragmentSource} = boxelRendererModule;
 
 test('one Planck is an 8 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.08, 'the Planck cube is 8 cm on each edge, 12.5 to a metre');
-  assert.equal(LOD_LEVELS, 4, 'four boxel-averaged levels of detail');
-  assert.equal(LOD_LEVEL_METRES, 15, 'each level of detail covers a 15 m band');
+  assert.ok(Number.isInteger(LOD_LEVELS) && LOD_LEVELS > 0, 'the number of LOD levels is a positive whole number');
+  assert.ok(LOD_LEVEL_METRES > 0, 'each level of detail covers a positive distance band');
   assert.equal(VIEW_METRES, LOD_LEVELS * LOD_LEVEL_METRES, 'the view is the LOD bands end to end');
-  assert.equal(VIEW_METRES, 60, 'the default view is 60 m');
   assert.equal(Math.ceil(VIEW_METRES / LOD_LEVEL_METRES), LOD_LEVELS, 'the LOD bands fill the view');
   assert.ok(BLUR_METRES > 0, 'blur starts at a positive distance');
   assert.ok(BLUR_METRES < VIEW_METRES, 'blur starts before the view edge');
@@ -50,6 +49,7 @@ test('distance blur and aerial haze are normalized lerps from the distance const
   assert.ok(src.includes(`const float HAZE_END = ${HAZE_METRES.toFixed(1)};`));
   assert.ok(HAZE_START_METRES > 0 && HAZE_START_METRES < HAZE_METRES && HAZE_METRES <= VIEW_METRES, 'haze runs from its start to its end, no later than the view edge');
   assert.ok(HAZE_START_METRES >= BLUR_METRES, 'haze starts no earlier than the distance blur');
+  assert.ok(VIEW_METRES - HAZE_METRES > 0 && VIEW_METRES - HAZE_METRES <= 4, 'haze completes just before the view edge');
   assert.ok(src.includes('float hazeAmount(float t) {') && src.includes('return clamp((t - HAZE_START) / (HAZE_END - HAZE_START), 0.0, 1.0);'), 'haze amount is normalized to 0..1 between its two distance constants');
   assert.ok(src.includes('c = mix(c, hz, hazeAmount(hit.t));'), 'terrain lerps into haze by the normalized amount');
   assert.ok(src.includes('c = mix(wc, hz, hazeAmount(tBox));'), 'water and sand lerp into haze by the normalized amount');
@@ -60,8 +60,9 @@ test('distance blur and aerial haze are normalized lerps from the distance const
 });
 
 test('the camera height map covers the view and the shader samples it with an analytic fallback', () => {
-  assert.equal(HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_PLANCKS * PLANCK_METRES, 'texel edge is HEIGHT_MAP_PLANCKS boxels');
-  assert.equal(HEIGHT_MAP_METRES, HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES, 'map side is texels times texel edge');
+  assert.equal(HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES / HEIGHT_MAP_TEXELS, 'texel edge is the map side split into texels');
+  assert.equal(HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, 'map side is texels times texel edge');
+  assert.ok(HEIGHT_MAP_METRES > VIEW_METRES, 'the height map side follows the view');
   assert.ok(HEIGHT_MAP_METRES / 2 > VIEW_METRES + HEIGHT_MAP_REBAKE_METRES / 2 + SLOPE_SAMPLE_METRES,
     'half the map covers the view, half a re-bake snap and one gradient sample');
   assert.ok(HEIGHT_MAP_LOW_METRES < WORLD_FLOOR_METRES, 'height encoding reaches below the world floor');

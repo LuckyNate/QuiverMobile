@@ -41,7 +41,9 @@
  * fades the per-boxel grain out in the one terrain pass; at `VIEW_METRES` the
  * blur is complete. Aerial haze is a normalized lerp from `HAZE_START_METRES`
  * to `HAZE_METRES`, which ends before the view edge. There is no separate
- * screen-space filter pass.
+ * screen-space filter pass. Blur and haze distances, the height map side and
+ * the sea build radius all follow `VIEW_METRES`, so changing `LOD_LEVELS` or
+ * `LOD_LEVEL_METRES` keeps the horizon and the sea in step.
  * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`): an
  * RGBA8 texture of 16-bit packed heights that every WebGL2 device can render
  * and fetch. Ray steps, boxel columns and gradients sample it instead of
@@ -61,12 +63,18 @@ export const LOD_LEVELS = 4;
 export const LOD_LEVEL_METRES = 15;
 /** Far distance of the raymarch in metres: one `LOD_LEVEL_METRES` band per level (4 x 15 m = 60 m). */
 export const VIEW_METRES = LOD_LEVELS * LOD_LEVEL_METRES;
-/** Distance in metres where the distance blur starts. */
-export const BLUR_METRES = 22;
-/** Distance in metres where the aerial haze starts. */
-export const HAZE_START_METRES = 40;
-/** Distance in metres where the aerial haze is complete: before the view edge. */
-export const HAZE_METRES = 58;
+/** Fraction of the view where the distance blur starts: 22 m at the default 60 m view. */
+export const BLUR_START_FRACTION = 11 / 30;
+/** Distance in metres where the distance blur starts: BLUR_START_FRACTION * VIEW_METRES (follows the view, 22 m at 60 m). */
+export const BLUR_METRES = VIEW_METRES * BLUR_START_FRACTION;
+/** Fraction of the view where the aerial haze starts: 40 m at the default 60 m view. */
+export const HAZE_START_FRACTION = 2 / 3;
+/** Distance in metres where the aerial haze starts: HAZE_START_FRACTION * VIEW_METRES (follows the view, 40 m at 60 m). */
+export const HAZE_START_METRES = VIEW_METRES * HAZE_START_FRACTION;
+/** Distance in metres before the view edge where the aerial haze is complete (2 m). */
+export const HAZE_END_GAP_METRES = 2;
+/** Distance in metres where the aerial haze is complete: HAZE_END_GAP_METRES before the view edge (follows the view, 58 m at 60 m). */
+export const HAZE_METRES = VIEW_METRES - HAZE_END_GAP_METRES;
 /** Real minutes one full game day/night cycle lasts: one real clock hour is one game day. */
 export const DAY_CYCLE_MINUTES = 60;
 /** Game hours in one day: midnight is 00:00 and noon is 12:00. */
@@ -81,13 +89,14 @@ export const SUN_DISC_RADIANS = 0.035;
 export const MOON_DISC_RADIANS = 0.028;
 /** Baked camera height map: a square RGBA8 texture of 16-bit packed curve heights around the camera. */
 export const HEIGHT_MAP_TEXELS = 1024;
-/** Fine boxels per height map texel edge (two, so a texel is 16 cm and the smooth curve is sampled well above its shortest wave). */
-export const HEIGHT_MAP_PLANCKS = 2;
-export const HEIGHT_MAP_TEXEL_METRES = HEIGHT_MAP_PLANCKS * PLANCK_METRES;
-/** Side of the square height map in metres: HEIGHT_MAP_TEXELS texels of HEIGHT_MAP_TEXEL_METRES. */
-export const HEIGHT_MAP_METRES = HEIGHT_MAP_TEXELS * HEIGHT_MAP_TEXEL_METRES;
-/** Camera travel that moves the baked height map to a new grid centre; the map covers VIEW_METRES + half this step + one SLOPE_SAMPLE_METRES. */
+/** Camera travel that moves the baked height map to a new grid centre; the map covers VIEW_METRES + half this step + one SLOPE_SAMPLE_METRES + one view margin. */
 export const HEIGHT_MAP_REBAKE_METRES = 32;
+/** Margin in metres on each side of the height map beyond the view and half a re-bake step (8 m). */
+export const HEIGHT_MAP_VIEW_MARGIN_METRES = 8;
+/** Side of the square height map in metres: twice the view plus one re-bake step and one margin per side (follows the view, 168 m at 60 m). */
+export const HEIGHT_MAP_METRES = 2 * (VIEW_METRES + HEIGHT_MAP_REBAKE_METRES / 2 + HEIGHT_MAP_VIEW_MARGIN_METRES);
+/** Edge of one height map texel in metres: HEIGHT_MAP_METRES / HEIGHT_MAP_TEXELS (follows the view, 0.164 m at 60 m). */
+export const HEIGHT_MAP_TEXEL_METRES = HEIGHT_MAP_METRES / HEIGHT_MAP_TEXELS;
 
 /** Terrain materials: the rule that picks the material of a solid boxel. */
 export const AIR = 0;
@@ -226,11 +235,15 @@ export const WATER_SPLASH_RESTITUTION = 0.5;
 export const WATER_SPLASH_CELLS = 2;
 
 /** Anchored sea boxes: coarse cell edge in metres (48 m), converted once to boxels with the
- * boxel edge; build radius (55 m, inside the 60 m view; rebuild adds 12 m) and the
- * camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
+ * boxel edge; build radius (the view edge minus SEA_BUILD_INSET_METRES, so the sea always
+ * reaches past the view; rebuild adds 12 m) and the camera travel that triggers a rebuild;
+ * boxes cover cells within build + rebuild. */
 export const SEA_CELL_METRES = 48;
 export const SEA_CELL_BOXELS = Math.max(1, Math.round(SEA_CELL_METRES / PLANCK_METRES));
-export const SEA_BUILD_METRES = 55;
+/** Inset of the sea build radius from the view edge in metres (5 m, so sea boxes reach past the view). */
+export const SEA_BUILD_INSET_METRES = 5;
+/** Sea build radius in metres: VIEW_METRES - SEA_BUILD_INSET_METRES (follows the view, 55 m at 60 m). */
+export const SEA_BUILD_METRES = VIEW_METRES - SEA_BUILD_INSET_METRES;
 export const SEA_REBUILD_METRES = 12;
 
 /** Dynamic ocean surface patch: coarse grid cell edge in metres (0.48 m) and the

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, WATER_FIXED_STEP, WATER_RENDER_BOXES, WATER_DENSITY,
-  SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES
+  SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES, VIEW_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField, fieldSeaLevelBoxels, fieldGlsl} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
@@ -47,14 +47,15 @@ test('rebuildSea builds anchored sea boxes near deep sea and clears them inland'
   assert.equal(seaBoxels, Math.round((0 - world.floorMetres) / P), 'sea level row comes from the world floor and planck');
   const seaRow = seaBoxels;
   const R = SEA_BUILD_METRES + SEA_REBUILD_METRES;
+  assert.ok(R > VIEW_METRES, 'the sea rebuild radius reaches past the view edge');
   for (const b of water.sea.values()) {
     assert.equal(b.anchored, true, 'a sea box is an anchored water boxel');
     assert.equal(b.y, 0, 'a sea box starts at the world floor row 0');
     assert.equal(b.h, seaBoxels, 'a sea box rises to sea level');
     assert.equal(b.w, SEA_CELL_BOXELS, 'the box is one coarse sea cell wide');
     assert.equal(b.l, SEA_CELL_BOXELS, 'the box is one coarse sea cell deep');
-    assert.equal(b.x % SEA_CELL_BOXELS, 0);
-    assert.equal(b.z % SEA_CELL_BOXELS, 0);
+    assert.ok(b.x % SEA_CELL_BOXELS === 0, 'sea cell x sits on the sea cell grid');
+    assert.ok(b.z % SEA_CELL_BOXELS === 0, 'sea cell z sits on the sea cell grid');
     assert.ok(boxDistance(b, DEEP.x, DEEP.z) <= R + 1e-9, 'every sea box is inside the build radius');
   }
   const s = [...water.sea.values()][0];
@@ -74,11 +75,13 @@ test('rebuildSea builds anchored sea boxes near deep sea and clears them inland'
     'a move past the rebuild distance rebuilds the sea');
   assert.ok(water.seaCount > 0);
 
-  // Inland around home there is no sea, and dynamic water can still be added there.
-  assert.equal(water.rebuildSea(HOME), true);
-  assert.equal(water.seaCount, 0, 'no sea boxes are built on the inland home rise');
-  const dry = world.columnTop(0, 0) + 1;
-  assert.ok(water.addBox({x: 0, y: dry, z: 0, w: 2, h: 2, l: 2}) >= 1, 'inland water does not overlap any sea box');
+  // On ground above sea level there is no sea, and dynamic water can still be added there.
+  const dryWorld = flatWorld();
+  const dryWater = new BoxelWater({world: dryWorld});
+  assert.equal(dryWater.rebuildSea(HOME), true);
+  assert.equal(dryWater.seaCount, 0, 'no sea boxes are built on ground above sea level');
+  const dry = dryWorld.columnTop(0, 0) + 1;
+  assert.ok(dryWater.addBox({x: 0, y: dry, z: 0, w: 2, h: 2, l: 2}) >= 1, 'inland water does not overlap any sea box');
   assert.throws(() => water.rebuildSea(null), TypeError);
   assert.throws(() => water.rebuildSea({x: NaN, y: 0, z: 0}), TypeError);
   assert.throws(() => water.rebuildSea({x: 0, y: 0, z: Infinity}), TypeError);

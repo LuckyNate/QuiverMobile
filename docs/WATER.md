@@ -432,11 +432,12 @@ The sea is a set of anchored boxel-water boxes, separate from the simulated boxe
 ```
 SEA_CELL_METRES = 48      // coarse sea cell edge in metres
 SEA_CELL_BOXELS = Math.round(SEA_CELL_METRES / PLANCK_METRES)   // 600 at 8 cm
-SEA_BUILD_METRES = 55     // build radius (view edge is 60 m; rebuild adds 12 m)
+SEA_BUILD_INSET_METRES = 5 // sea build radius sits 5 m inside the view edge
+SEA_BUILD_METRES = VIEW_METRES - SEA_BUILD_INSET_METRES   // 55 at the 60 m view
 SEA_REBUILD_METRES = 12   // camera travel that triggers a rebuild
 ```
 
-- `rebuildSea(pose)` runs when the camera has moved `SEA_REBUILD_METRES` from the last anchor. It clears `BoxelWater.sea` and fills it with cells whose nearest point is within `SEA_BUILD_METRES + SEA_REBUILD_METRES` (67 m) of the camera and whose terrain reaches sea level: a 9 x 9 sample grid of the curve over the cell keeps the cell when the lowest sample is below `SEA_LEVEL_METRES + 0.6`.
+- `rebuildSea(pose)` runs when the camera has moved `SEA_REBUILD_METRES` from the last anchor. It clears `BoxelWater.sea` and fills it with cells whose nearest point is within `SEA_BUILD_METRES + SEA_REBUILD_METRES` (`VIEW_METRES` - 5 m + 12 m; 67 m at the 60 m view, so the sea always reaches past the view edge) of the camera and whose terrain reaches sea level: a 9 x 9 sample grid of the curve over the cell keeps the cell when the lowest sample is below `SEA_LEVEL_METRES + 0.6`.
 - A sea box is a water `Boxel` with `anchored: true`, `{x: cx * C, y: 0, z: cz * C, w: C, h: seaLevelBoxels, l: C}`: from the world floor row 0 up to sea level (row `fieldSeaLevelBoxels(field)`, 1250 at 8 cm). The render snapshot carries `sea: true` for it.
 - Sea boxes are not simulated: they add no `units`, no boxes to `boxes`, no pressure or transport work. They are read by `renderSnapshot` (with `sea: true`), `seaAt(wx, wy, wz)`, `seaCount`, `addBox`/drop checks and `stateAt`: a dynamic box cannot overlap a sea box, `stateAt` reports sea cells (including the carved ocean patch cell) as water so the patch slab is supported, and a drop that reaches a sea box or the patch is absorbed (removed, with its momentum booked to `ledger.boundary`).
 
