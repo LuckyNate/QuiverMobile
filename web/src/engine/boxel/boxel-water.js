@@ -1367,6 +1367,9 @@ export class BoxelWater {
       }
       if (linked || units > WATER_DROP_MAX_UNITS) continue;
       if (list.some(b => this._touchesSolid(b))) continue;
+      // The active ocean patch (and water attached to it) is supported by the
+      // anchored sea, even when the patch is only one layer deep.
+      if (this.ocean && list.some(b => boxesIntersect(b, this.ocean))) continue;
       out.push({root, ids: list.map(b => b.id), boxes: list, units});
     }
     return out;
@@ -1476,6 +1479,23 @@ export class BoxelWater {
         unitsMoved += drop.units;
       } else {
         for (const id of ids) this.motion.set(id, {...V});
+      }
+      // A drop that lands face-adjacent to other water is in contact with it.
+      // Treat that as a water hit, so a slow grid step cannot rest a drop on
+      // the pool surface without the impact and splash.
+      if (!hits.some(h => h.water.size)) {
+        const ownIds = new Set(ids), contact = new Set();
+        for (const g of geo) {
+          for (const id of this._idsNear(g)) {
+            if (ownIds.has(id)) continue;
+            const b = this.boxes.get(id);
+            if (b && boxesTouch(g, b)) contact.add(id);
+          }
+        }
+        if (contact.size) {
+          const axis = [0, 1, 2].reduce((a, b) => Math.abs(V[axisKey[b]]) > Math.abs(V[axisKey[a]]) ? b : a, 1);
+          hits.push({axis, dir: Math.sign(V[axisKey[axis]]) || 1, water: contact, sea: false});
+        }
       }
       // 2. A drop that hits the anchored sea joins it: its boxes leave the
       // store and the sea takes its momentum (boundary impulse).

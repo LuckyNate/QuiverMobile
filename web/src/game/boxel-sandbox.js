@@ -23,7 +23,7 @@
  * out of the sea box under the player, and `step(dt, {player})` feeds the
  * player body velocity to the wake (crests, droplets and splash drops).
  *
- * A Planck is the atomic volumetric spatial unit: one 5 cm cube. The world is
+ * A Planck is the atomic volumetric spatial unit: one `PLANCK_METRES` cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
  * curve: whatever lies below the curve is solid. Each solid boxel fills one
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
@@ -86,6 +86,8 @@ export class BoxelSandbox {
     this.tick = 0;
     this.frames = 0;
     this.fps = 0;
+    this.running = false;
+    this.framePort = null;
     this.frame = this.frame.bind(this);
   }
 
@@ -124,7 +126,17 @@ export class BoxelSandbox {
     this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
     this.last = performance.now();
     this.tick = this.last;
-    requestAnimationFrame(this.frame);
+    this.running = true;
+    if (typeof MessageChannel === 'function') {
+      this.framePort = new MessageChannel();
+      this.framePort.port1.onmessage = () => {
+        if (this.running) this.frame(performance.now());
+      };
+      this.framePort.port2.postMessage(null);
+    } else {
+      const next = () => { if (this.running) this.frame(performance.now()); };
+      setTimeout(next, 0);
+    }
     return this;
   }
 
@@ -197,9 +209,9 @@ export class BoxelSandbox {
     return events;
   }
 
-  /** One animation frame: advance, draw, refresh the HUD. */
+  /** One unbound recursive frame: advance, draw, refresh the HUD, then queue the next frame. */
   frame(now) {
-    const dt = Math.min(.05, Math.max(0, (now - this.last) / 1000));
+    const dt = Math.max(0, (now - this.last) / 1000);
     this.last = now;
     this.advance(dt);
     const pose = {
@@ -210,7 +222,9 @@ export class BoxelSandbox {
     this.water.updateOcean(pose);
     this.renderer.render(pose, this.water.renderSnapshot(pose));
     this.updateHud(now);
-    requestAnimationFrame(this.frame);
+    if (!this.running) return;
+    if (this.framePort) this.framePort.port2.postMessage(null);
+    else setTimeout(() => { if (this.running) this.frame(performance.now()); }, 0);
   }
 
   /** Update the hint timer and the 2.5 Hz stats plate. */

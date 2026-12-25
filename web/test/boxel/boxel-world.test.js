@@ -21,8 +21,8 @@ import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
 import {boxelFragmentSource, boxelBlurFragmentSource} from '../../src/game/boxel-renderer.js';
 
-test('one Planck is a 5 cm atomic volume', () => {
-  assert.equal(PLANCK_METRES, 0.05, 'the Planck cube is 5 cm on each edge, 20 to a metre');
+test('one Planck is an 8 cm atomic volume', () => {
+  assert.equal(PLANCK_METRES, 0.08, 'the Planck cube is 8 cm on each edge, 12.5 to a metre');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
   assert.ok(BLUR_METRES > 0, 'blur starts at a positive distance');
   assert.ok(BLUR_METRES < VIEW_METRES, 'blur starts before the view edge');

@@ -4,7 +4,7 @@ import {
   PLANCK_METRES, STONE_COLOR, WATER_FIXED_STEP, WATER_DENSITY,
   WATER_DROP_MAX_UNITS, WATER_DROP_COHESION_SPEED, WATER_COHESION_SPEED,
   WATER_COHESION_GAIN, WATER_COHESION_MAX_UNITS, WATER_SPLASH_SPEED,
-  WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS, WATER_SLEEP_STEPS
+  WATER_SPLASH_RESTITUTION, WATER_SPLASH_CELLS, WATER_SPLASH_MIN_ROWS, WATER_SLEEP_STEPS
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
@@ -127,11 +127,12 @@ test('a detached drop in zero gravity moves ballistically and keeps exact moment
     assert.ok(ledgerError(water) < MOMENTUM_EPS, 'ledger stays exact in free flight');
     assert.ok(ev.transfers >= 0, 'sub-Planck motion stores velocity in the residual');
   }
-  // One second at (1, 0.5, -0.3) m/s covers floor(v / planck) Plancks with no drift.
+  // One second at (1, 0.5, -0.3) m/s moves trunc(v / planck) whole Plancks and
+  // keeps the sub-Planck part in the residual, with no drift.
   const b = [...water.boxes.values()][0];
   assert.deepEqual([b.x, b.y, b.z],
-    [Math.round(1 / P), R(0.5) + Math.round(0.5 / P), Math.round(-0.3 / P)],
-    'exact integer displacement after one second');
+    [Math.trunc(1 / P), R(0.5) + Math.trunc(0.5 / P), Math.trunc(-0.3 / P)],
+    'exact whole-Planck displacement after one second');
   assert.deepEqual([b.w, b.h, b.l], [2, 2, 2]);
   const v = water.motion.get(b.id);
   assert.ok(Math.abs(v.vx - 1) < 1e-12 && Math.abs(v.vy - 0.5) < 1e-12 && Math.abs(v.vz + 0.3) < 1e-12,
@@ -142,10 +143,10 @@ test('a detached drop in zero gravity moves ballistically and keeps exact moment
 });
 
 test('a drop falls ballistically; a strong impact throws detached splash boxes that rejoin', () => {
-  const L = toBoxels(1.2), W = toBoxels(0.15), H = toBoxels(1.5);
+  const L = toBoxels(1.2), W = toBoxels(3 * PLANCK_METRES), H = toBoxels(1.5);
   const POOL_H = toBoxels(0.15);
-  const DROP_W = toBoxels(0.1), DROP_H = DROP_W, DROP_L = toBoxels(0.05);
-  const DROP_X = toBoxels(0.1), DROP_Z = toBoxels(0.05);
+  const DROP_W = toBoxels(2 * PLANCK_METRES), DROP_H = DROP_W, DROP_L = toBoxels(PLANCK_METRES);
+  const DROP_X = toBoxels(PLANCK_METRES), DROP_Z = toBoxels(PLANCK_METRES);
   const DROP_Y = R(1.2);
   const DROP_UNITS = DROP_W * DROP_H * DROP_L;
   const POOL_UNITS = L * POOL_H * W;
@@ -162,8 +163,8 @@ test('a drop falls ballistically; a strong impact throws detached splash boxes t
 
   const poolTopRow = AIR_Y + POOL_H - 1;
   const surfaceRow = AIR_Y + POOL_H;
-  const splashMinRow = poolTopRow + toBoxels(0.1);
-  const splashTopRow = AIR_Y + toBoxels(0.3);
+  const splashMinRow = poolTopRow + WATER_SPLASH_MIN_ROWS;
+  const splashTopRow = surfaceRow + WATER_SPLASH_MIN_ROWS;
   let splashStep = -1, splashUnits = 0, splashTop = 0, splashVy = 0, rejoinStep = -1;
   const MAX_STEPS = stepsFor(3);
   for (let i = 0; i < MAX_STEPS; i++) {
@@ -213,7 +214,7 @@ test('a drop falls ballistically; a strong impact throws detached splash boxes t
 });
 
 test('two detached drops collide, rejoin as one box and share momentum exactly', () => {
-  const W1 = toBoxels(0.1), W2 = toBoxels(0.2), H = toBoxels(0.1), D = toBoxels(0.1);
+  const W1 = toBoxels(PLANCK_METRES), W2 = 2 * W1, H = toBoxels(PLANCK_METRES), D = H;
   const X2 = toBoxels(0.7);
   const UNITS1 = W1 * H * D, UNITS2 = W2 * H * D, UNITS = UNITS1 + UNITS2;
   const water = new BoxelWater({world: flatWorld(), gravity: 0});
@@ -244,7 +245,7 @@ test('two detached drops collide, rejoin as one box and share momentum exactly',
   assert.ok(Math.abs(v.vx - vc) < 1e-12, 'the merged velocity is the mass-weighted mean');
   assert.ok(Math.abs(v.vy) < 1e-12 && Math.abs(v.vz) < 1e-12);
   // The merged body keeps its shape and velocity in free flight.
-  for (let i = 0; i < stepsFor(0.2); i++) water.step(DT);
+  for (let i = 0; i < stepsFor(P / Math.abs(vc)); i++) water.step(DT);
   assert.equal(water.boxes.size, 1, 'the merged box stays one box');
   const after = [...water.boxes.values()][0];
   assert.deepEqual([after.y, after.z, after.w, after.h, after.l], [R(0.5), 0, W1 + W2, H, D]);
@@ -298,8 +299,8 @@ test('a slow detached drop in zero gravity relaxes toward a cube in every axis o
 test('a disturbance makes a wave that travels to the far wall and reflects', () => {
   const L = toBoxels(1.2), H = toBoxels(0.6), W = toBoxels(0.05);
   const POOL_H = toBoxels(0.15);
-  const DROP_W = toBoxels(0.1), DROP_H = DROP_W, DROP_L = toBoxels(0.05);
-  const DROP_X = toBoxels(0.1), DROP_Y = R(0.7);
+  const DROP_W = toBoxels(2 * PLANCK_METRES), DROP_H = DROP_W, DROP_L = toBoxels(PLANCK_METRES);
+  const DROP_X = toBoxels(PLANCK_METRES), DROP_Y = R(0.7);
   const DROP_UNITS = DROP_W * DROP_H * DROP_L;
   const UNITS = L * POOL_H + DROP_UNITS;
   const world = flatWorld();

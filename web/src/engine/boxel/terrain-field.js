@@ -155,7 +155,7 @@ export function createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE
   });
 }
 
-/** Terrain field record with the default 5 cm Planck and the seeded curve. */
+/** Terrain field record with the default Planck edge and the seeded curve. */
 export const DEFAULT_FIELD = createTerrainField();
 
 /** Terrain height in metres at Planck column centre (wx, wz). Pure. */

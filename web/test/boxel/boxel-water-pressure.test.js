@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, STONE_COLOR, WATER_FIXED_STEP, WATER_DENSITY, WATER_PRESSURE_LAYER_METRES, WATER_PRESSURE_LAYER_BOXELS,
   WATER_PRESSURE_MAX_ITERATIONS, WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS,
-  WATER_VISCOSITY, WATER_WALL_FRICTION, TILE_CELLS
+  WATER_VISCOSITY, WATER_WALL_FRICTION, WATER_MIN_HEAD, TILE_CELLS
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
@@ -57,10 +57,10 @@ function addWalls(world, w, l, height) {
   }
 }
 
-/** Max difference between exact momentum and the gravity + boundary ledger. */
+/** Max difference between exact momentum and the gravity + boundary + external ledger. */
 function ledgerError(water) {
   const m = water.momentum(), l = water.ledger;
-  return Math.max(...m.map((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j]))));
+  return Math.max(...m.map((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j] + l.external[j]))));
 }
 
 /** Momentum tolerance from one boxel mass plus a relative part of the momentum. */
@@ -156,7 +156,7 @@ test('a released block forms a dam-break wave that travels across a tank and ref
   const UNITS = DAM_W * DAM_H;
   const HOLD = UNITS / 12, PILE = UNITS / 5, DRAIN = UNITS / 12;
   const REBOUND = UNITS / 4, REBOUND_LOW = UNITS * 5 / 24;
-  const FRONT_LIMIT = stepsFor(15), WALL_LIMIT = stepsFor(60), RUN = stepsFor(70);
+  const FRONT_LIMIT = stepsFor(20), WALL_LIMIT = stepsFor(60), RUN = stepsFor(70);
   const world = flatWorld();
   for (let x = -1; x <= L; x++) for (let z = -1; z <= 1; z++) for (let y = AIR_Y; y < AIR_Y + H; y++) {
     const inside = x >= 0 && x < L && z === 0;
@@ -240,8 +240,9 @@ test('momentum ledger: exact momentum equals gravity plus boundary impulses', ()
 });
 
 test('a scripted stone displaces exactly the water it enters, with valid occupancy elsewhere', () => {
-  const TANK = toBoxels(0.3), WATER_H = toBoxels(0.1), STONE_H = toBoxels(0.2);
-  const MOVE_W = toBoxels(0.1), STONE_Y = R(0.15);
+  const TANK = toBoxels(0.3), WATER_H = toBoxels(0.1);
+  const MOVE_W = 2 * WATER_H, STONE_W = 1, STONE_H = (MOVE_W * WATER_H) / STONE_W;
+  const STONE_Y = R(0.15);
   const UNITS = TANK * TANK * WATER_H;
   const MOVED_UNITS = MOVE_W * WATER_H * TANK;
   const world = flatWorld();
@@ -251,7 +252,7 @@ test('a scripted stone displaces exactly the water it enters, with valid occupan
   const before = occupancy(water);
   assert.equal(before.length, UNITS);
   const move = {
-    from: {x: -1, y: STONE_Y, z: 0, w: 1, h: STONE_H, l: TANK},
+    from: {x: -1, y: STONE_Y, z: 0, w: STONE_W, h: STONE_H, l: TANK},
     to: {x: 0, y: AIR_Y, z: 0, w: MOVE_W, h: WATER_H, l: TANK}
   };
   const ev = water.step(WATER_FIXED_STEP, {solidMoves: [move]});
@@ -341,7 +342,7 @@ test('water flows under an obstacle through a gap, around a pillar, and stays in
   // A tank with a wall and a gap under it.
   const L = toBoxels(0.7), H = toBoxels(0.6);
   const POOL_W = toBoxels(0.2), POOL_H = toBoxels(0.25);
-  const WALL_X = toBoxels(0.3), GAP = toBoxels(0.1);
+  const WALL_X = toBoxels(0.3), GAP = Math.max(WATER_MIN_HEAD, toBoxels(0.1));
   const RIGHT_X = toBoxels(0.4), FAR_X = toBoxels(0.45);
   const UNITS = POOL_W * POOL_H;
   const world = flatWorld();
@@ -367,7 +368,7 @@ test('water flows under an obstacle through a gap, around a pillar, and stays in
   }
   assert.ok(rightStep >= 0 && rightStep < stepsFor(8), 'water passes through the gap under the wall');
   const right = occupancy(water).filter(c => +c.split(',')[0] > WALL_X);
-  assert.ok(right.length >= 4, 'a body of water collects on the far side');
+  assert.ok(right.length >= WATER_MIN_HEAD, 'a body of water collects on the far side');
 
   // A pillar in the middle of a walled basin: water flows around it and fills both sides.
   const w2 = flatWorld();
@@ -389,7 +390,8 @@ test('water flows under an obstacle through a gap, around a pillar, and stays in
 
   // A submerged cavity with an air pocket keeps its water: no leak, no sink.
   const w3 = flatWorld();
-  const X0 = toBoxels(2.5), CAV = toBoxels(0.2), CAV_H = toBoxels(0.15), CAV_WATER = toBoxels(0.1);
+  const X0 = toBoxels(2.5), CAV = toBoxels(0.2);
+  const CAV_WATER = toBoxels(2 * PLANCK_METRES), CAV_H = CAV_WATER + toBoxels(PLANCK_METRES);
   const BASE = R(-1.0);
   for (let y = BASE; y < BASE + CAV_H; y++) for (let z = X0; z < X0 + CAV; z++) for (let x = X0; x < X0 + CAV; x++) w3.setVoxel(x, y, z, 0);
   const c3 = new BoxelWater({world: w3, cellBoxels: 4});
@@ -410,7 +412,7 @@ test('water flows under an obstacle through a gap, around a pillar, and stays in
 test('detached water falls, lands and stays represented with an exact count', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  const DROP = toBoxels(0.1), UNITS = DROP ** 3;
+  const DROP = toBoxels(2 * PLANCK_METRES), UNITS = DROP ** 3;
   water.addBox({x: 0, y: R(1.0), z: 0, w: DROP, h: DROP, l: DROP});
   let sawFloating = false;
   for (let i = 0; i < stepsFor(10); i++) {

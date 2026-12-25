@@ -128,9 +128,9 @@ test('TerrainField takes any curve as solidity: whatever is below the curve is s
     const h = Math.floor(curve.heightMetres(cx, cz) / PLANCK_METRES + 0.5);
     assert.equal(fieldHeightBoxels(f, wx, wz), h);
     assert.equal(fieldColorAt(f, wx, h - 1, wz), GRASS_COLOR, 'a gentle, mid-height ramp is grass');
-    assert.equal(fieldColorAt(f, wx, h - 2, wz), SOIL_COLOR);
-    assert.equal(fieldColorAt(f, wx, h - 3, wz), SOIL_COLOR);
-    assert.equal(fieldColorAt(f, wx, h - 4, wz), STONE_COLOR);
+    for (let d = 1; d <= SOIL_DEPTH; d++)
+      assert.equal(fieldColorAt(f, wx, h - 1 - d, wz), SOIL_COLOR, 'soil boxel under the top');
+    assert.equal(fieldColorAt(f, wx, h - 2 - SOIL_DEPTH, wz), STONE_COLOR, 'stone below the soil band');
     assert.equal(fieldColorAt(f, wx, h, wz), 0);
     assert.equal(fieldSolidAt(f, wx, h - 1, wz), true);
     assert.equal(fieldSolidAt(f, wx, h, wz), false);
@@ -224,25 +224,28 @@ test('BoxelTile gives exact boxel columns and colored greedy Mixels for one tile
 
 test('Coarse tiles average boxels into 2^k cells with averaged color', () => {
   const field = DEFAULT_FIELD;
-  const tile = buildTile(field, {level: 2, tx: 0, tz: 0, cells: 8});
-  const S = 4;
+  const LEVEL = 2;
+  const S = 1 << LEVEL;
+  const tile = buildTile(field, {level: LEVEL, tx: 0, tz: 0, cells: 8});
   assert.equal(tile.cellBoxels, S);
-  assert.equal(tile.soilCells, 0, 'the 2-boxel soil band averages away at 4-boxel cells');
-  assert.equal(tile.rockCells, 1, 'one rock cell survives at level 2');
+  assert.equal(tile.soilCells, SOIL_DEPTH >> LEVEL, 'soil band averaged by 2^level cells');
+  assert.equal(tile.rockCells, ROCK_DEPTH >> LEVEL, 'rock band averaged by 2^level cells');
   const surf = tileSurface(field, tile);
   for (let lz = 0; lz < 8; lz++) for (let lx = 0; lx < 8; lx++) {
     const wx = tile.originX + lx * S, wz = tile.originZ + lz * S;
     const cx = (wx + S * 0.5) * PLANCK_METRES, cz = (wz + S * 0.5) * PLANCK_METRES;
     const h = Math.max(0, Math.floor((field.curve.heightMetres(cx, cz) - field.floorMetres) / (S * PLANCK_METRES) + 0.5));
     const surface = fieldSurfaceMaterial(field, cx, cz);
+    const bandCells = surface === ROCK ? tile.rockCells : tile.soilCells;
+    const bandColor = surface === ROCK ? ROCK_COLOR : SOIL_COLOR;
+    const cellColor = depth => depth <= 0 ? materialColor(surface)
+      : depth <= bandCells ? bandColor : STONE_COLOR;
     assert.equal(surf[lx + 8 * lz], surface);
     assert.equal(tileColumnTop(tile, wx + 1, wz + 2), h * S - 1);
     assert.equal(tileColumnTopMetres(tile, wx, wz), h * S * PLANCK_METRES + field.floorMetres);
-    assert.equal(tileColorAt(field, tile, wx, (h - 1) * S + 3, wz), materialColor(surface), 'top coarse cell color');
-    assert.equal(tileColorAt(field, tile, wx, (h - 2) * S + 1, wz),
-      surface === ROCK ? ROCK_COLOR : STONE_COLOR,
-      'no soil cells at level 2; a rock surface keeps one rock cell');
-    assert.equal(tileColorAt(field, tile, wx, (h - 3) * S + 1, wz), STONE_COLOR, 'stone deeper down');
+    assert.equal(tileColorAt(field, tile, wx, (h - 1) * S + 3, wz), cellColor(0), 'top coarse cell color');
+    assert.equal(tileColorAt(field, tile, wx, (h - 2) * S + 1, wz), cellColor(1), 'coarse cell under the top');
+    assert.equal(tileColorAt(field, tile, wx, (h - 3) * S + 1, wz), cellColor(2), 'coarse cell deeper down');
     assert.equal(tileColorAt(field, tile, wx, h * S, wz), 0);
   }
   let volume = 0;
@@ -255,21 +258,19 @@ test('Coarse tiles average boxels into 2^k cells with averaged color', () => {
   }
   assert.equal(volume, tile.solidBoxels);
   assert.ok(colors.size >= 1, 'coarse Mixels carry the surface color and the stone body color');
-  // Level 1 keeps one soil cell: boxel-averaged from SOIL_DEPTH / 2.
-  const one = buildTile(field, {level: 1, tx: 0, tz: 0, cells: 4});
-  assert.equal(one.soilCells, 1);
-  assert.equal(one.rockCells, 2);
+  // Level 1 keeps the boxel-averaged bands from SOIL_DEPTH and ROCK_DEPTH.
+  const ONE_LEVEL = 1, ONE_S = 1 << ONE_LEVEL;
+  const one = buildTile(field, {level: ONE_LEVEL, tx: 0, tz: 0, cells: 4});
+  assert.equal(one.soilCells, SOIL_DEPTH >> ONE_LEVEL);
+  assert.equal(one.rockCells, ROCK_DEPTH >> ONE_LEVEL);
   const h1 = one.heights[0];
   const s1 = tileSurface(field, one)[0];
-  assert.equal(tileColorAt(field, one, 0, (h1 - 1) * 2, 0), materialColor(s1));
-  if (s1 === ROCK) {
-    assert.equal(tileColorAt(field, one, 0, (h1 - 2) * 2, 0), ROCK_COLOR);
-    assert.equal(tileColorAt(field, one, 0, (h1 - 3) * 2, 0), ROCK_COLOR);
-    assert.equal(tileColorAt(field, one, 0, (h1 - 4) * 2, 0), STONE_COLOR);
-  } else {
-    assert.equal(tileColorAt(field, one, 0, (h1 - 2) * 2, 0), SOIL_COLOR);
-    assert.equal(tileColorAt(field, one, 0, (h1 - 3) * 2, 0), STONE_COLOR);
-  }
+  const oneBand = s1 === ROCK ? one.rockCells : one.soilCells;
+  const oneBandColor = s1 === ROCK ? ROCK_COLOR : SOIL_COLOR;
+  assert.equal(tileColorAt(field, one, 0, (h1 - 1) * ONE_S, 0), materialColor(s1));
+  for (let d = 1; d <= oneBand; d++)
+    assert.equal(tileColorAt(field, one, 0, (h1 - 1 - d) * ONE_S, 0), oneBandColor, 'coarse band cell');
+  assert.equal(tileColorAt(field, one, 0, (h1 - 2 - oneBand) * ONE_S, 0), STONE_COLOR, 'stone below the coarse band');
   assert.equal(createSeededCurve({seed: TERRAIN_SEED}).hash, field.curve.hash);
 });
 

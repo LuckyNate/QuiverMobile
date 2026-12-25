@@ -28,7 +28,7 @@
  *   level k cell edge = PLANCK_METRES * 2^k
  *   near the camera one cell covers at least SCREEN_PIXEL_SIZE pixels
  *
- * A Planck is the atomic volumetric spatial unit: one 5 cm cube. Level 0 hits
+ * A Planck is the atomic volumetric spatial unit: one `PLANCK_METRES` cube. Level 0 hits
  * are true 1x1x1 Plancks. From `BLUR_METRES` a pixel blur grows with distance:
  * it lets far probe cells cover more pixels (fewer probe columns), a variable
  * screen-space blur pass softens far pixels using the hit distance, and the

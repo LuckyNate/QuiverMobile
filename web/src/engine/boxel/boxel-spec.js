@@ -16,7 +16,7 @@
  * docs/BOXEL.md is the full architecture spec.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
- * world, one 5 cm cube. A solid boxel fills a Planck and has a `color`
+ * world, one 8 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air.
@@ -25,7 +25,7 @@
  * level: the sea surface is elevation 0 m, the land rises to about +100 m far
  * inland and the sea floor drops to about -100 m far from shore. Boxel row 0
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
- * boxel row 2000 at 5 cm. Water fills every column below sea level down to the
+ * boxel row 1250 at 8 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
  * high gentle ground is snow, low ground is sand, and the other ground is
@@ -33,8 +33,8 @@
  * `SOIL_DEPTH` soil boxels and then stone; under a rock top come `ROCK_DEPTH`
  * rock boxels and then stone.
  *
- * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (5 cm,
- * 10 cm, 20 cm ...). Near the camera the renderer uses the finest level where
+ * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
+ * 16 cm, 32 cm ...). Near the camera the renderer uses the finest level where
  * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
  * `BLUR_METRES` a pixel blur grows with distance: it lets far probe cells
  * cover more pixels (fewer columns to walk), a screen-space blur pass softens
@@ -44,8 +44,8 @@
  * visible cells.
  */
 
-/** Edge of one Planck (one atomic volume) in metres: 5 cm (20 to a metre). */
-export const PLANCK_METRES = 0.05;
+/** Edge of one Planck (one atomic volume) in metres: 8 cm (12.5 to a metre). */
+export const PLANCK_METRES = 0.08;
 /** Fixed simulation step in seconds shared by sand, water and player advance. */
 export const SIM_FIXED_STEP = 1 / 60;
 /** Minimum screen pixels one cell covers before the next coarser level is used. */
@@ -262,7 +262,7 @@ export const TERRAIN_SEED = 'QuiverGL-64';
 /** Streamed boxel tile edge in metres, converted once to cells with PLANCK_METRES. */
 export const TILE_CELL_METRES = 3.2;
 export const TILE_CELLS = Math.max(1, Math.round(TILE_CELL_METRES / PLANCK_METRES));
-/** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
+/** Streamed tile window edge in tiles (tile edge is TILE_CELL_METRES, so the window edge is STREAM_WINDOW * TILE_CELL_METRES metres). */
 export const STREAM_WINDOW = 8;
 /** Maximum streamed tiles built per update. */
 export const STREAM_BUDGET = 8;
