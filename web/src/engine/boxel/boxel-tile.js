@@ -54,9 +54,8 @@
  * can: it grows X runs, then Y, then Z, down to the lowest unfilled boxel in
  * the tile. Layer boundaries and colour changes do not stop a Mixel, so one
  * tall Mixel can cover grass, soil and stone. Its single `color` is the
- * top boxel colour of its first column; the procedural boxel texture paints
- * every 2 cm square later with that boxel's own colour times a random
- * brightness.
+ * top boxel colour of its first column; Mixels are merged geometry only and
+ * add no colour rules.
  */
 import {
   SOIL_DEPTH, ROCK_DEPTH, AIR, STONE,
@@ -252,7 +251,7 @@ export function tileMixels(field, tile) {
     }
     for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) filled[i + j * N + k] = y + h;
     // One picked colour: the top boxel color of the Mixel's first column.
-    // The boxel texture paints every 2 cm square with its own colour*brightness.
+    // Mixels are merged geometry only and add no colour rules.
     const topFineY = (y + h) * S - 1;
     const color = tileColorAt(field, tile, ox + x * S, topFineY, oz + z * S);
     out.push(new Mixel(ox + x * S, y * S, oz + z * S, w * S, h * S, l * S, color));

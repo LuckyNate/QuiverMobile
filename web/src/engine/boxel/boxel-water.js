@@ -47,7 +47,7 @@
  * patch water and restores the anchored sea.
  *
  * A water box is `{id, x, y, z, w, h, l}` and covers the half-open range
- * `[x, x+w) x [y, y+h) x [z, z+l)` in fine 2 cm Planck coordinates. All water
+ * `[x, x+w) x [y, y+h) x [z, z+l)` in fine Planck coordinates. All water
  * boxes carry the material water (`WATER_COLOR` is drawn by the renderer).
  * Water never overlaps solid terrain, an edit (`BoxelWorld.colorAt` is 0 for
  * air) or another water box. The box store validates both on every add.

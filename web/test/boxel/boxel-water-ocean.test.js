@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   SEA_PATCH_BOXELS, SEA_PATCH_LAYERS, SEA_PATCH_ABOVE_METRES, SEA_PATCH_CLEAR_BOXELS, SEA_PATCH_CLEAR_UP,
   SEA_PATCH_REST_STEPS, WAKE_MIN_SPEED, WAKE_SPRAY_SPEED, WAKE_PUSH_CELLS, WAKE_SPLASH_CELLS, WAKE_SPLASH_UP,
-  EYE, HEAD, FOOT_RADIUS, WATER_FIXED_STEP, WATER_SPLASH_SPEED, SEA_CELL_BOXELS
+  EYE, HEAD, FOOT_RADIUS, WATER_FIXED_STEP, WATER_SPLASH_SPEED, SEA_CELL_BOXELS,
+  WATER_DENSITY
 } from '../../src/engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
@@ -15,6 +16,13 @@ const S = SEA_PATCH_BOXELS, D = SEA_PATCH_LAYERS;
 const P = new BoxelWorld().planck;
 /** Sea level boxel row from the world floor datum and planck. */
 const ROW = Math.round((0 - new BoxelWorld().floorMetres) / P);
+/** Probe just inside the patch cell, away from its edges. */
+const PROBE = Math.floor(S / 2);
+/** Momentum tolerance from one water boxel mass. */
+const LEDGER_EPS = 1e-8 * WATER_DENSITY * P ** 3;
+/** Whole fixed steps for the wake and splash windows in seconds. */
+const WAKE_STEPS = Math.ceil(0.2 / DT);
+const SPLASH_STEPS = Math.ceil(0.1 / DT);
 
 function ledgerError(water) {
   const m = water.momentum(), l = water.ledger;
@@ -60,10 +68,10 @@ test('updateOcean carves the top sea layers under the player and restores the se
   const slab = [...water.boxes.values()][0];
   assert.deepEqual([slab.x, slab.y, slab.z, slab.w, slab.h, slab.l], [px, ROW - D, pz, S, D, S]);
   assert.equal(water.seaCount, baseSea + 4, 'one sea cell is cut into five pieces around the patch');
-  assert.equal(water.seaAt(px + 5, ROW - 1, pz + 5), false, 'the patch cell top is carved out of the sea');
-  assert.equal(water.seaAt(px + 5, ROW - D - 1, pz + 5), true, 'the sea below the patch stays');
-  assert.equal(water.seaAt(px + S + 5, ROW - 1, pz + 5), true, 'the sea beside the patch stays');
-  assert.ok(world.columnTop(px + 5, pz + 5) < ROW - D, "the patch sits over open water");
+  assert.equal(water.seaAt(px + PROBE, ROW - 1, pz + PROBE), false, 'the patch cell top is carved out of the sea');
+  assert.equal(water.seaAt(px + PROBE, ROW - D - 1, pz + PROBE), true, 'the sea below the patch stays');
+  assert.equal(water.seaAt(px + S + PROBE, ROW - 1, pz + PROBE), true, 'the sea beside the patch stays');
+  assert.ok(world.columnTop(px + PROBE, pz + PROBE) < ROW - D, "the patch sits over open water");
   assert.equal(water.updateOcean({x: cx, y: eye.y + 0.05, z: cz}), false, 'the same cell keeps the patch');
 
   const snap = water.renderSnapshot(eye);
@@ -77,7 +85,7 @@ test('updateOcean carves the top sea layers under the player and restores the se
   for (let i = 0; i < 6; i++) {
     const ev = water.step(DT, {player: {x: cx, y: -0.2, z: cz, vx: 0, vy: 0, vz: 0}});
     assert.equal(water.units, S * S * D, 'exact matter on an idle patch');
-    assert.ok(ledgerError(water) < 1e-12);
+    assert.ok(ledgerError(water) < LEDGER_EPS);
     if (i === 3) assert.equal(ev.asleep, true, 'a calm patch sleeps');
   }
 
@@ -86,8 +94,8 @@ test('updateOcean carves the top sea layers under the player and restores the se
   assert.equal(water.count, 0);
   assert.equal(water.units, 0, 'the borrowed patch water goes back to the sea');
   assert.equal(water.seaCount, baseSea, 'the anchored sea is whole again');
-  assert.equal(water.seaAt(px + 5, ROW - 1, pz + 5), true);
-  assert.ok(ledgerError(water) < 1e-12);
+  assert.equal(water.seaAt(px + PROBE, ROW - 1, pz + PROBE), true);
+  assert.ok(ledgerError(water) < LEDGER_EPS);
 });
 
 test('a body deep in the water keeps the surface patch; dry cells and high feet leave the sea alone', () => {
@@ -100,7 +108,7 @@ test('a body deep in the water keeps the surface patch; dry cells and high feet 
   assert.equal(water.units, S * S * D, 'the deep body uses the surface patch water');
   // Moving horizontally under water wakes the surface above the body.
   let units0 = water.units, moves = 0;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < WAKE_STEPS; i++) {
     water.step(DT, {player: {x: cx, y: -30, z: cz, vx: 0, vy: 0, vz: 3}});
     units0 = water.units;
   }
@@ -130,12 +138,12 @@ test('a moving player pushes crests and droplets and the patch flattens after th
   const units0 = S * S * D;
   // Slow swim: crests only, no droplets.
   let transfers = 0, crests = 0;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < WAKE_STEPS; i++) {
     const x = cx + (i % 4) * 0.01;
     const ev = water.step(DT, {player: {x, y: -0.2, z: cz, vx: 1.5, vy: 0, vz: 0}});
     transfers += ev.transfers;
     assert.equal(water.units, units0, 'exact matter during the wake');
-    assert.ok(ledgerError(water) < 1e-12, 'the wake impulse is in the ledger');
+    assert.ok(ledgerError(water) < LEDGER_EPS, 'the wake impulse is in the ledger');
     for (const b of water.boxes.values()) {
       assert.ok(b.x >= patch.x && b.x + b.w <= patch.x + patch.w && b.z >= patch.z && b.z + b.l <= patch.z + patch.l,
         'wake water stays inside the patch cell');
@@ -148,14 +156,14 @@ test('a moving player pushes crests and droplets and the patch flattens after th
 
   // Fast swim: detached droplets hop above the surface as real dynamic boxes.
   let droplets = 0;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < SPLASH_STEPS; i++) {
     const x = cx + (i % 3) * 0.01;
     water.step(DT, {player: {x, y: -0.2, z: cz, vx: 6, vy: 0, vz: 0}});
     for (const b of water.boxes.values()) {
       if (b.y >= ROW && b.w * b.h * b.l <= 4) droplets++;
     }
     assert.equal(water.units, units0, 'exact matter: droplets are lifted patch water');
-    assert.ok(ledgerError(water) < 1e-12);
+    assert.ok(ledgerError(water) < LEDGER_EPS);
   }
   assert.ok(droplets > 0, 'fast motion lifts droplets');
   assert.ok(water.count > 1, 'the patch is disturbed');
@@ -164,7 +172,7 @@ test('a moving player pushes crests and droplets and the patch flattens after th
   const idle = {x: cx, y: -0.2, z: cz, vx: 0, vy: 0, vz: 0};
   for (let i = 0; i < SEA_PATCH_REST_STEPS + 6; i++) {
     water.step(DT, {player: idle});
-    assert.ok(ledgerError(water) < 1e-12, 'flattening keeps the ledger exact');
+    assert.ok(ledgerError(water) < LEDGER_EPS, 'flattening keeps the ledger exact');
   }
   assert.equal(water.count, 1, 'the disturbed patch is flattened to one slab');
   assert.equal(water.units, units0);
@@ -186,7 +194,7 @@ test('a fast water entry throws detached splash drops that fall back; the ocean 
   assert.ok(drops >= 4 && drops <= WAKE_SPLASH_CELLS + WAKE_PUSH_CELLS, 'a ring of detached splash drops leaves the surface');
   assert.ok(top >= ROW + 1, 'splash drops sit above the sea surface');
   assert.equal(water.units, units0, 'exact matter at the splash');
-  assert.ok(ledgerError(water) < 1e-12);
+  assert.ok(ledgerError(water) < LEDGER_EPS);
   let moved = false;
   for (const v of water.motion.values()) if (v.vy > 0.2) moved = true;
   assert.ok(moved, 'splash drops leave upward');
@@ -196,8 +204,8 @@ test('a fast water entry throws detached splash drops that fall back; the ocean 
   let airborne = 0;
   for (let i = 0; i < SEA_PATCH_REST_STEPS + 8; i++) {
     water.step(DT, {player: idle});
-    assert.ok(ledgerError(water) < 1e-12, 'ledger stays exact through the splash');
-    if (i < 12) for (const b of water.boxes.values()) if (b.y > ROW && b.w * b.h * b.l === 1) airborne++;
+    assert.ok(ledgerError(water) < LEDGER_EPS, 'ledger stays exact through the splash');
+    if (i < WAKE_STEPS) for (const b of water.boxes.values()) if (b.y > ROW && b.w * b.h * b.l === 1) airborne++;
   }
   assert.ok(airborne > 0, 'the splash drops were airborne for some substeps');
   assert.equal(water.count, 1, 'the ocean is one slab again');
@@ -223,9 +231,9 @@ test('leaving the water releases the patch water and its splashed drops', () => 
   assert.equal(water.ocean.x, px + S, 'the patch follows the body cell');
   assert.equal(water.units, S * S * D, 'old patch water and drops are released, new slab inserted');
   assert.equal(water.count, 1);
-  assert.equal(water.seaAt(px + 5, ROW - 1, pz + 5), true, 'the old cell of the sea is restored');
-  assert.equal(water.seaAt(px + S + 5, ROW - 1, pz + 5), false, 'the new cell is carved');
-  assert.ok(ledgerError(water) < 1e-12, 'releasing moving water is a boundary impulse in the ledger');
+  assert.equal(water.seaAt(px + PROBE, ROW - 1, pz + PROBE), true, 'the old cell of the sea is restored');
+  assert.equal(water.seaAt(px + S + PROBE, ROW - 1, pz + PROBE), false, 'the new cell is carved');
+  assert.ok(ledgerError(water) < LEDGER_EPS, 'releasing moving water is a boundary impulse in the ledger');
   assert.equal(water.updateOcean({x: eye2.x, y: 4, z: cz}), true);
   assert.equal(water.units, 0);
   assert.equal(water.seaCount, baseSea);

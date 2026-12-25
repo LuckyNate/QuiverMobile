@@ -7,13 +7,15 @@
  */
 
 import {
-  EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP,
+  PLANCK_METRES, EYE, FOOT_RADIUS, HEAD, WALK_SPEED, FLY_SPEED, GRAVITY, JUMP_SPEED, STEP_UP,
   HOME_X, HOME_Z, HOME_YAW, HOME_PITCH
 } from './boxel-spec.js';
 
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b));
-/** Footprint sample spacing in metres: fine enough for column tops. */
-const FOOT_STEP = 0.02;
+/** Footprint sample spacing in metres: one boxel edge from the boxel definition. */
+const FOOT_STEP = PLANCK_METRES;
+/** Largest movement substep in metres, from the boxel definition. */
+const MOVE_STEP = 2 * PLANCK_METRES;
 
 export class BoxelPlayer {
   constructor({world, x = HOME_X, z = HOME_Z} = {}) {
@@ -55,7 +57,7 @@ export class BoxelPlayer {
 
   /**
    * Highest solid column top under the footprint circle, in metres. Samples
-   * the circle on a 2 cm grid: the terrain slope is below 1.1, so the top
+   * the circle on the boxel grid: the terrain slope is below 1.1, so the top
    * found is within about 2 cm of the highest boxel touching the footprint.
    */
   floor(x, z) {
@@ -108,7 +110,7 @@ export class BoxelPlayer {
     const speed = (this.flying ? FLY_SPEED : WALK_SPEED) * dt / Math.max(1, Math.hypot(ax, az));
     const dx = (ax * Math.cos(this.yaw) + az * Math.sin(this.yaw)) * speed;
     const dz = (az * Math.cos(this.yaw) - ax * Math.sin(this.yaw)) * speed;
-    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.04));
+    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / MOVE_STEP));
     for (let i = 0; i < n; i++) {
       const limit = this.feet + (!this.flying && this.grounded ? STEP_UP : .001);
       if (this.floor(this.x + dx / n, this.z) <= limit) this.x += dx / n;

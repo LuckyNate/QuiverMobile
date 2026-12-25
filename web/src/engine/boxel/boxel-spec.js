@@ -16,7 +16,7 @@
  * docs/BOXEL.md is the full architecture spec.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
- * world, one 2 cm cube. A solid boxel fills a Planck and has a `color`
+ * world, one 5 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air.
@@ -25,7 +25,7 @@
  * level: the sea surface is elevation 0 m, the land rises to about +100 m far
  * inland and the sea floor drops to about -100 m far from shore. Boxel row 0
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
- * boxel row 5000 at 2 cm. Water fills every column below sea level down to the
+ * boxel row 2000 at 5 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
  * high gentle ground is snow, low ground is sand, and the other ground is
@@ -33,8 +33,8 @@
  * `SOIL_DEPTH` soil boxels and then stone; under a rock top come `ROCK_DEPTH`
  * rock boxels and then stone.
  *
- * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (2 cm,
- * 4 cm, 8 cm ...). Near the camera the renderer uses the finest level where
+ * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (5 cm,
+ * 10 cm, 20 cm ...). Near the camera the renderer uses the finest level where
  * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
  * `BLUR_METRES` a pixel blur grows with distance: it lets far probe cells
  * cover more pixels (fewer columns to walk) and blends the hit colour into
@@ -43,8 +43,8 @@
  * visible cells.
  */
 
-/** Edge of one Planck (one atomic volume) in metres: 2 cm. */
-export const PLANCK_METRES = 0.02;
+/** Edge of one Planck (one atomic volume) in metres: 5 cm (20 to a metre). */
+export const PLANCK_METRES = 0.05;
 /** Minimum screen pixels one cell covers before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
@@ -166,18 +166,23 @@ export const WATER_SPLASH_RESTITUTION = 0.5;
 /** W4: most surface cells one strong impact throws as detached splash boxes. */
 export const WATER_SPLASH_CELLS = 2;
 
-/** Anchored sea boxes: coarse cell edge in boxels (24 m), build radius (55 m, 3 m before the view edge; rebuild adds 12 m)
- * and the camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
-export const SEA_CELL_BOXELS = 2400;
+/** Anchored sea boxes: coarse cell edge in metres (48 m), converted once to boxels with the
+ * boxel edge; build radius (55 m, 3 m before the view edge; rebuild adds 12 m) and the
+ * camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
+export const SEA_CELL_METRES = 48;
+export const SEA_CELL_BOXELS = Math.max(1, Math.round(SEA_CELL_METRES / PLANCK_METRES));
 export const SEA_BUILD_METRES = 55;
 export const SEA_REBUILD_METRES = 12;
 
-/** Dynamic ocean surface patch: coarse grid cell edge in boxels (0.48 m at 2 cm) and the
- * top sea layers (boxels) that are simulated while the player is in the water.
+/** Dynamic ocean surface patch: coarse grid cell edge in metres (0.48 m) and the
+ * top sea depth in metres (0.08 m), converted once to boxels with the boxel edge,
+ * that are simulated while the player is in the water.
  * The patch stays active while the feet are below sea level or at most
  * `SEA_PATCH_ABOVE_METRES` above it and the body reaches into the patch. */
-export const SEA_PATCH_BOXELS = 24;
-export const SEA_PATCH_LAYERS = 4;
+export const SEA_PATCH_METRES = 0.48;
+export const SEA_PATCH_BOXELS = Math.max(1, Math.round(SEA_PATCH_METRES / PLANCK_METRES));
+export const SEA_PATCH_DEPTH_METRES = 0.08;
+export const SEA_PATCH_LAYERS = Math.max(1, Math.round(SEA_PATCH_DEPTH_METRES / PLANCK_METRES));
 export const SEA_PATCH_ABOVE_METRES = 0.5;
 /** Player wake on the ocean patch: smallest body speed (m/s) that pushes water,
  * speed (m/s) that lifts detached droplets, surface cells pushed per wake call,
@@ -188,10 +193,13 @@ export const WAKE_SPRAY_SPEED = 2.5;
 export const WAKE_PUSH_CELLS = 6;
 export const WAKE_SPLASH_CELLS = 10;
 export const WAKE_SPLASH_UP = 2.4;
-/** Dynamic water within this many boxels (horizontal) and boxels above sea level
- * belongs to the ocean patch and is released when the patch is removed. */
-export const SEA_PATCH_CLEAR_BOXELS = 96;
-export const SEA_PATCH_CLEAR_UP = 128;
+/** Dynamic water within this horizontal distance (1.92 m) and height above sea level
+ * (2.56 m), converted once to boxels with the boxel edge, belongs to the ocean patch
+ * and is released when the patch is removed. */
+export const SEA_PATCH_CLEAR_METRES = 1.92;
+export const SEA_PATCH_CLEAR_BOXELS = Math.max(1, Math.round(SEA_PATCH_CLEAR_METRES / PLANCK_METRES));
+export const SEA_PATCH_CLEAR_UP_METRES = 2.56;
+export const SEA_PATCH_CLEAR_UP = Math.max(1, Math.round(SEA_PATCH_CLEAR_UP_METRES / PLANCK_METRES));
 /** Quiet substeps after the last wake before the ocean patch is flattened to a fresh slab. */
 export const SEA_PATCH_REST_STEPS = 24;
 
@@ -204,7 +212,7 @@ export const WORLD_TOP_METRES = 100;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';
-/** Streamed boxel tile edge in cells (64 columns = 1.28 m at 2 cm). */
+/** Streamed boxel tile edge in cells (64 columns = 3.2 m at 5 cm). */
 export const TILE_CELLS = 64;
 /** Streamed tile window edge in tiles (8 x 8 tiles = 5.12 m square). */
 export const STREAM_WINDOW = 8;

@@ -23,7 +23,7 @@
  * out of the sea box under the player, and `step(dt, {player})` feeds the
  * player body velocity to the wake (crests, droplets and splash drops).
  *
- * A Planck is the atomic volumetric spatial unit: one 2 cm cube. The world is
+ * A Planck is the atomic volumetric spatial unit: one 5 cm cube. The world is
  * a boxel height field (stage 2) populated on demand on the GPU from a seeded
  * curve: whatever lies below the curve is solid. Each solid boxel fills one
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of

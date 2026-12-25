@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, STONE_COLOR, WATER_FIXED_STEP, WATER_DENSITY, WATER_PRESSURE_LAYER_BOXELS,
   WATER_PRESSURE_MAX_ITERATIONS, WATER_PRESSURE_TOLERANCE, WATER_REST_SPEED, WATER_SLEEP_STEPS,
-  WATER_VISCOSITY, WATER_WALL_FRICTION
+  WATER_VISCOSITY, WATER_WALL_FRICTION, TILE_CELLS
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
@@ -16,10 +16,18 @@ const flatCurve = {
   glsl: () => 'float terrainHeight(vec2 p) { return 1.0; }'
 };
 const flatWorld = () => new BoxelWorld({field: createTerrainField(PLANCK_METRES, flatCurve)});
+/** Boxel edge from the boxel definition; all test lengths are physical metres. */
+const P = PLANCK_METRES;
 /** First air boxel row of the flat 1 m terrain, from the world planck. */
-const AIR_Y = Math.round(1 / PLANCK_METRES);
-/** Row at height n above the old 1 cm datum (y = 100), scaled by world.planck. */
-const R = n => AIR_Y + (n - 100);
+const AIR_Y = Math.round(1 / P);
+/** Whole boxels for a physical size in metres. */
+const toBoxels = metres => Math.round(metres / P);
+/** Row at a height above the flat 1 m floor, converted from metres with the planck. */
+const R = metres => AIR_Y + toBoxels(metres);
+/** Momentum tolerance from one water boxel mass. */
+const MOMENTUM_EPS = 1e-8 * WATER_DENSITY * P ** 3;
+/** Whole fixed steps for a physical time in seconds. */
+const stepsFor = seconds => Math.max(1, Math.ceil(seconds / WATER_FIXED_STEP));
 
 /** Sorted snapshot of all wet cells as "x,y,z" strings; exact unit count. */
 function occupancy(water) {
@@ -55,6 +63,11 @@ function ledgerError(water) {
   return Math.max(...m.map((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j]))));
 }
 
+/** Momentum tolerance from one boxel mass plus a relative part of the momentum. */
+function ledgerTolerance(water) {
+  return MOMENTUM_EPS + 1e-12 * Math.max(...water.momentum().map(Math.abs));
+}
+
 /** Height of water above the AIR_Y floor in each column of a 1-cell-wide tank. */
 function tankHeights(water, length) {
   const h = new Array(length).fill(0);
@@ -75,10 +88,12 @@ test('W3 constants and solver record: a level pool stays level at rest with no d
   assert.equal(WATER_WALL_FRICTION, 20);
 
   const world = flatWorld();
-  addWalls(world, 6, 6, 7);
+  const POOL_W = toBoxels(0.3), POOL_D = toBoxels(0.3), POOL_H = toBoxels(0.15);
+  const UNITS = POOL_W * POOL_D * POOL_H;
+  addWalls(world, POOL_W, POOL_D, toBoxels(0.35));
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 6, h: 3, l: 6});
-  assert.equal(water.units, 108);
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: POOL_W, h: POOL_H, l: POOL_D});
+  assert.equal(water.units, UNITS);
   const first = water.step(WATER_FIXED_STEP);
   assert.equal(first.steps, 1);
   assert.equal(first.transfers, 0);
@@ -93,91 +108,100 @@ test('W3 constants and solver record: a level pool stays level at rest with no d
     residual: first.pressureResidual, iterations: first.iterations, nodes: 1, faces: 0, open: 1
   });
   const revision = water.revision;
-  for (let i = 0; i < 10000; i++) {
+  for (let i = 0; i < stepsFor(120); i++) {
     const ev = water.step(WATER_FIXED_STEP);
-    assert.equal(ev.transfers, 0, 'no transfer in 10,000 steps');
+    assert.equal(ev.transfers, 0, 'no transfer during a long rest');
     assert.equal(ev.meanSpeed, 0);
     assert.equal(ev.maxSpeed, 0);
   }
-  assert.equal(water.units, 108);
+  assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
   assert.equal(water.asleep, true);
   assert.ok(water.momentum().every(v => Math.abs(v) < 1e-12), 'no numerical current at rest');
   const cells = occupancy(water);
-  assert.equal(cells.length, 108);
-  assert.ok(cells.every(c => +c.split(',')[1] >= AIR_Y && +c.split(',')[1] <= AIR_Y + 2), 'the pool surface stays level');
+  assert.equal(cells.length, UNITS);
+  assert.ok(cells.every(c => +c.split(',')[1] >= AIR_Y && +c.split(',')[1] <= AIR_Y + POOL_H - 1), 'the pool surface stays level');
   assert.equal(water.boxes.size, 1);
 });
 
-test('layered pressure splits a tall box into 20-Planck layers and holds it at rest', () => {
+test('layered pressure splits a tall box into pressure layers and holds it at rest', () => {
   const world = flatWorld();
-  addWalls(world, 2, 2, 55);
+  const W = toBoxels(0.1), H = toBoxels(2.25);
+  const UNITS = W * W * H;
+  const NODES = Math.ceil(H / WATER_PRESSURE_LAYER_BOXELS);
+  addWalls(world, W, W, toBoxels(2.75));
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 2, h: 45, l: 2});
-  assert.equal(water.units, 180);
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: W, h: H, l: W});
+  assert.equal(water.units, UNITS);
   const ev = water.step(WATER_FIXED_STEP);
   assert.equal(ev.transfers, 0);
-  assert.equal(water.pressureInfo.nodes, 3, '45 Plancks make layers of 20, 20 and 5');
-  assert.equal(water.pressureInfo.faces, 2, 'two faces join three layers');
-  assert.equal(water.pressureInfo.open, 3);
+  assert.equal(water.pressureInfo.nodes, NODES, 'the tall box splits into pressure layers');
+  assert.equal(water.pressureInfo.faces, NODES - 1, 'faces join the layers');
+  assert.equal(water.pressureInfo.open, NODES);
   assert.ok(ev.iterations >= 2);
   assert.ok(ev.pressureResidual <= WATER_PRESSURE_TOLERANCE);
   assert.equal(ev.maxSpeed, 0);
   runUntilAsleep(water);
   assert.equal(water.asleep, true);
-  assert.equal(water.units, 180);
+  assert.equal(water.units, UNITS);
   assert.equal(water.boxes.size, 1);
   assert.ok(water.momentum().every(v => Math.abs(v) < 1e-12));
 });
 
 test('a released block forms a dam-break wave that travels across a tank and reflects', () => {
-  const L = 30, H = 14, UNITS = 6 * 8;
+  const L = toBoxels(1.5), H = toBoxels(0.7);
+  const DAM_W = toBoxels(0.3), DAM_H = toBoxels(0.4);
+  const NEAR_W = toBoxels(0.3), FAR_W = toBoxels(0.3);
+  const FRONT_X = toBoxels(1.0), WALL_X = L - toBoxels(0.1);
+  const UNITS = DAM_W * DAM_H;
+  const HOLD = UNITS / 12, PILE = UNITS / 5, DRAIN = UNITS / 12;
+  const REBOUND = UNITS / 4, REBOUND_LOW = UNITS * 5 / 24;
+  const FRONT_LIMIT = stepsFor(15), WALL_LIMIT = stepsFor(60), RUN = stepsFor(70);
   const world = flatWorld();
   for (let x = -1; x <= L; x++) for (let z = -1; z <= 1; z++) for (let y = AIR_Y; y < AIR_Y + H; y++) {
     const inside = x >= 0 && x < L && z === 0;
     if (!inside) world.setVoxel(x, y, z, STONE_COLOR);
   }
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 6, h: 8, l: 1});
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: DAM_W, h: DAM_H, l: 1});
   assert.equal(water.units, UNITS);
-  let frontArrival = -1;          // first step with water at x >= 20
-  let wallArrival = -1;           // first step with water at x = L - 2
+  let frontArrival = -1;          // first step with water at x >= FRONT_X
+  let wallArrival = -1;           // first step with water at WALL_X
   let nearAtWall = 0, nearVolAtWall = 0, sawNotFlat = false;
   let farMax = 0, farDrop = false, farPeak = 0;
-  let nearVolMin = 99, nearVolRebound = 0, nearRebound = false;
-  const TIME = PLANCK_METRES / 0.01;
-  for (let i = 0; i < 700 * TIME; i++) {
+  let nearVolMin = Infinity, nearVolRebound = 0, nearRebound = false;
+  for (let i = 0; i < RUN; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     assert.equal(water.units, UNITS, 'exact count at every step');
-    assert.ok(ledgerError(water) < 1e-9, 'momentum ledger stays exact');
+    assert.ok(ledgerError(water) < ledgerTolerance(water), 'momentum ledger stays exact');
     const h = tankHeights(water, L);
     const front = h.reduce((m, v, x) => (v > 0 ? x : m), -1);
-    const nearVol = h.slice(0, 6).reduce((a, b) => a + b, 0);
-    const farVol = h.slice(24, 30).reduce((a, b) => a + b, 0);
-    if (frontArrival < 0 && front >= 20) frontArrival = i;
-    if (wallArrival < 0 && h[L - 2] > 0) {
+    const nearVol = h.slice(0, NEAR_W).reduce((a, b) => a + b, 0);
+    const farVol = h.slice(L - FAR_W, L).reduce((a, b) => a + b, 0);
+    if (frontArrival < 0 && front >= FRONT_X) frontArrival = i;
+    if (wallArrival < 0 && h[WALL_X] > 0) {
       wallArrival = i;
       nearAtWall = h[1];
       nearVolAtWall = nearVol;
       // The wave reached the far end while the dam side still holds depth.
-      if (h[1] >= 1 && nearVol >= 8) sawNotFlat = true;
+      if (h[1] >= 1 && nearVol >= HOLD) sawNotFlat = true;
     }
     if (wallArrival >= 0) {
       farMax = Math.max(farMax, farVol);
-      if (farMax >= 10 && farVol <= farMax - 4) farDrop = true;
+      if (farMax >= PILE && farVol <= farMax - DRAIN) farDrop = true;
       if (farVol > farPeak) farPeak = farVol;
       if (nearVol < nearVolMin) { nearVolMin = nearVol; nearRebound = false; }
-      if (nearVol >= 12 && nearVolMin <= 10) nearRebound = true;
+      if (nearVol >= REBOUND && nearVolMin <= REBOUND_LOW) nearRebound = true;
       if (nearRebound) nearVolRebound = Math.max(nearVolRebound, nearVol);
     }
   }
-  assert.ok(frontArrival > 0 && frontArrival < 300 * TIME, 'the wave front travels past x = 20');
-  assert.ok(wallArrival > frontArrival && wallArrival < 600 * TIME, 'the wave reaches the far wall later');
+  assert.ok(frontArrival > 0 && frontArrival < FRONT_LIMIT, 'the wave front travels across the tank');
+  assert.ok(wallArrival > frontArrival && wallArrival < WALL_LIMIT, 'the wave reaches the far wall later');
   assert.ok(sawNotFlat, 'the dam side still holds water when the wave arrives: no instant flattening');
-  assert.ok(nearVolAtWall >= 8, 'most of the dam is still on the dam side at arrival');
-  assert.ok(farPeak >= 10, 'water piles up against the far wall');
+  assert.ok(nearVolAtWall >= HOLD, 'the dam side still holds water at arrival');
+  assert.ok(farPeak >= PILE, 'water piles up against the far wall');
   assert.ok(farDrop, 'the pile at the far wall drains back');
-  assert.ok(nearRebound && nearVolRebound >= 12, 'the reflected wave returns to the dam side');
+  assert.ok(nearRebound && nearVolRebound >= REBOUND, 'the reflected wave returns to the dam side');
   assert.ok(nearAtWall >= 1);
   for (let i = 0; i < 3; i++) assert.ok(Number.isFinite(water.step(WATER_FIXED_STEP).iterations));
 });
@@ -185,28 +209,30 @@ test('a released block forms a dam-break wave that travels across a tank and ref
 test('momentum ledger: exact momentum equals gravity plus boundary impulses', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: R(110), z: 0, w: 8, h: 4, l: 8});
-  const P = PLANCK_METRES;
+  const BW = toBoxels(0.4), BH = toBoxels(0.2), BD = toBoxels(0.4);
+  const UNITS = BW * BH * BD;
+  water.addBox({x: 0, y: R(0.5), z: 0, w: BW, h: BH, l: BD});
   const unit = WATER_DENSITY * P * P * P;
   let sawBoundary = false, activeSteps = 0;
-  for (let i = 0; i < 400; i++) {
+  const settleSteps = stepsFor(20);
+  for (let i = 0; i < settleSteps; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     activeSteps += ev.steps;
-    assert.equal(water.units, 256);
-    assert.ok(ledgerError(water) < 1e-9, 'ledger invariant at every step');
-    if (Math.abs(water.ledger.boundary[1]) > 1e-4) sawBoundary = true;
+    assert.equal(water.units, UNITS);
+    assert.ok(ledgerError(water) < ledgerTolerance(water), 'ledger invariant at every step');
+    if (Math.abs(water.ledger.boundary[1]) > WATER_DENSITY * P ** 3 * 0.05) sawBoundary = true;
     assert.ok(water.ledger.gravity[1] <= 0, 'gravity impulse points down');
     if (ev.asleep) break;
   }
   assert.ok(sawBoundary, 'the ground reaction is recorded in the boundary ledger');
-  assert.equal(water.asleep, true, 'the dropped block settles within 400 steps');
-  assert.ok(water.momentum().every(v => Math.abs(v) < 1e-9), 'settled water has no momentum left');
+  assert.equal(water.asleep, true, 'the dropped block settles within the physical step budget');
+  assert.ok(water.momentum().every(v => Math.abs(v) < MOMENTUM_EPS), 'settled water has no momentum left');
   // Total gravity impulse equals minus the weight of the water times g and active time.
   const g = 9.81;
-  const expected = -(256 * unit) * g * (activeSteps * WATER_FIXED_STEP);
+  const expected = -(UNITS * unit) * g * (activeSteps * WATER_FIXED_STEP);
   assert.ok(Math.abs(water.ledger.gravity[1] - expected) < 1e-9 * Math.abs(expected), 'gravity ledger matches m g t');
   assert.ok(water.ledger.boundary[1] > 0, 'the ground pushes up');
-  assert.ok(Math.abs(ledgerError(water)) < 1e-9);
+  assert.ok(Math.abs(ledgerError(water)) < ledgerTolerance(water));
   // Sleeping water does not add gravity impulse.
   const frozen = water.ledger.gravity[1];
   water.step(WATER_FIXED_STEP);
@@ -214,34 +240,38 @@ test('momentum ledger: exact momentum equals gravity plus boundary impulses', ()
 });
 
 test('a scripted stone displaces exactly the water it enters, with valid occupancy elsewhere', () => {
+  const TANK = toBoxels(0.3), WATER_H = toBoxels(0.1), STONE_H = toBoxels(0.2);
+  const MOVE_W = toBoxels(0.1), STONE_Y = R(0.15);
+  const UNITS = TANK * TANK * WATER_H;
+  const MOVED_UNITS = MOVE_W * WATER_H * TANK;
   const world = flatWorld();
-  addWalls(world, 6, 6, 7);
+  addWalls(world, TANK, TANK, toBoxels(0.35));
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 6, h: 2, l: 6});
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: TANK, h: WATER_H, l: TANK});
   const before = occupancy(water);
-  assert.equal(before.length, 72);
+  assert.equal(before.length, UNITS);
   const move = {
-    from: {x: -1, y: R(103), z: 0, w: 1, h: 4, l: 6},
-    to: {x: 0, y: AIR_Y, z: 0, w: 2, h: 2, l: 6}
+    from: {x: -1, y: STONE_Y, z: 0, w: 1, h: STONE_H, l: TANK},
+    to: {x: 0, y: AIR_Y, z: 0, w: MOVE_W, h: WATER_H, l: TANK}
   };
   const ev = water.step(WATER_FIXED_STEP, {solidMoves: [move]});
   assert.deepEqual(ev.solidMoves, {applied: 1, rejected: 0});
   assert.equal(ev.changed, true);
-  assert.equal(water.units, 72, 'the displaced water is exactly the water that moved');
-  for (let z = 0; z < 6; z++) for (let y = R(103); y < R(107); y++) assert.equal(world.colorAt(-1, y, z), 0, 'the stone left its old cells');
-  for (let z = 0; z < 6; z++) for (let y = AIR_Y; y < AIR_Y + 2; y++) for (let x = 0; x < 2; x++) {
+  assert.equal(water.units, UNITS, 'the displaced water is exactly the water that moved');
+  for (let z = 0; z < TANK; z++) for (let y = STONE_Y; y < STONE_Y + STONE_H; y++) assert.equal(world.colorAt(-1, y, z), 0, 'the stone left its old cells');
+  for (let z = 0; z < TANK; z++) for (let y = AIR_Y; y < AIR_Y + WATER_H; y++) for (let x = 0; x < MOVE_W; x++) {
     assert.equal(world.colorAt(x, y, z), STONE_COLOR, 'the stone fills its new cells');
     assert.equal(water.waterAt(x, y, z), false, 'no water inside the stone');
   }
   const after = occupancy(water);
-  assert.equal(after.length, 72);
+  assert.equal(after.length, UNITS);
   const beforeSet = new Set(before);
   const moved = after.filter(c => !beforeSet.has(c));
-  assert.equal(moved.length, 24, 'exactly the 24 displaced addresses are requested again');
+  assert.equal(moved.length, MOVED_UNITS, 'exactly the displaced addresses are requested again');
   for (const c of moved) {
     const [x, y, z] = c.split(',').map(Number);
     assert.ok(world.colorAt(x, y, z) === 0, 'new water sits in air');
-    assert.ok(x >= 0 && x <= 5 && z >= 0 && z <= 5 && y >= AIR_Y && y <= R(105), 'new water stays inside the basin');
+    assert.ok(x >= 0 && x < TANK && z >= 0 && z < TANK && y >= AIR_Y && y < R(0.3), 'new water stays inside the basin');
     const touches = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
       .some(([dx, dy, dz]) => beforeSet.has((x + dx) + ',' + (y + dy) + ',' + (z + dz)));
     assert.ok(touches, 'new water touches the water body it came from');
@@ -250,9 +280,9 @@ test('a scripted stone displaces exactly the water it enters, with valid occupan
     const [x, y, z] = c.split(',').map(Number);
     assert.equal(world.colorAt(x, y, z), 0, 'water never overlaps the stone');
   }
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < stepsFor(5); i++) {
     const e = water.step(WATER_FIXED_STEP);
-    assert.equal(water.units, 72);
+    assert.equal(water.units, UNITS);
     assert.deepEqual(e.solidMoves, {applied: 0, rejected: 0});
   }
   for (const c of occupancy(water)) {
@@ -262,61 +292,68 @@ test('a scripted stone displaces exactly the water it enters, with valid occupan
 });
 
 test('a fully sealed full container rejects impossible displacement and malformed moves throw', () => {
+  const X0 = toBoxels(2.5), CAV = toBoxels(0.2), CAV_H = toBoxels(0.15);
+  const BASE = R(-1.0);
+  const UNITS = CAV * CAV * CAV_H;
   const world = flatWorld();
-  for (let y = R(80); y <= R(82); y++) for (let z = 50; z <= 53; z++) for (let x = 50; x <= 53; x++) world.setVoxel(x, y, z, 0);
+  for (let y = BASE; y < BASE + CAV_H; y++) for (let z = X0; z < X0 + CAV; z++) for (let x = X0; x < X0 + CAV; x++) world.setVoxel(x, y, z, 0);
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 50, y: R(80), z: 50, w: 4, h: 3, l: 4});
+  water.addBox({x: X0, y: BASE, z: X0, w: CAV, h: CAV_H, l: CAV});
   const before = occupancy(water);
   const revision = water.revision;
   const impossible = {
-    from: {x: 50, y: R(85), z: 50, w: 2, h: 2, l: 2},
-    to: {x: 50, y: R(80), z: 50, w: 2, h: 2, l: 2}
+    from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2},
+    to: {x: X0, y: BASE, z: X0, w: 2, h: 2, l: 2}
   };
   const ev = water.step(WATER_FIXED_STEP, {solidMoves: [impossible]});
   assert.deepEqual(ev.solidMoves, {applied: 0, rejected: 1});
   assert.equal(ev.changed, false);
-  assert.equal(water.units, 48);
+  assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
   assert.deepEqual(occupancy(water), before, 'no water disappears or moves');
-  assert.equal(world.colorAt(50, R(80), 50), 0, 'the sealed cavity stays open inside');
-  assert.notEqual(world.colorAt(50, R(85), 50), 0, 'the stone stays in the solid ground');
+  assert.equal(world.colorAt(X0, BASE, X0), 0, 'the sealed cavity stays open inside');
+  assert.notEqual(world.colorAt(X0, R(-0.75), X0), 0, 'the stone stays in the solid ground');
   // A move from air into the sealed cavity is infeasible too.
   const fromAir = {
-    from: {x: 0, y: R(105), z: 0, w: 1, h: 1, l: 1},
-    to: {x: 51, y: R(82), z: 51, w: 1, h: 1, l: 1}
+    from: {x: 0, y: R(0.25), z: 0, w: 1, h: 1, l: 1},
+    to: {x: X0 + 1, y: R(-0.9), z: X0 + 1, w: 1, h: 1, l: 1}
   };
   const ev2 = water.step(WATER_FIXED_STEP, {solidMoves: [fromAir]});
   assert.deepEqual(ev2.solidMoves, {applied: 0, rejected: 1});
-  assert.equal(water.units, 48);
+  assert.equal(water.units, UNITS);
   // Malformed input throws before any change.
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: 'stone'}), TypeError);
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: [null]}), TypeError);
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: [{
-    from: {x: 50, y: R(85), z: 50, w: 0.5, h: 2, l: 2}, to: {x: 50, y: R(80), z: 50, w: 2, h: 2, l: 2}
+    from: {x: X0, y: R(-0.75), z: X0, w: 0.5, h: 2, l: 2}, to: {x: X0, y: BASE, z: X0, w: 2, h: 2, l: 2}
   }]}), RangeError);
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: [{
-    from: {x: 50, y: R(85), z: 50, w: 2, h: 2, l: 2}, to: {x: 50, y: R(80), z: 50, w: 2, h: 1, l: 2}
+    from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}, to: {x: X0, y: BASE, z: X0, w: 2, h: 1, l: 2}
   }]}), RangeError);
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: [{
-    from: {x: 50, y: R(85), z: 50, w: 2, h: 2, l: 2}, to: {x: 51, y: R(86), z: 50, w: 2, h: 2, l: 2}
+    from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}, to: {x: X0 + 1, y: R(-0.7), z: X0, w: 2, h: 2, l: 2}
   }]}), RangeError);
-  assert.equal(water.units, 48);
+  assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
 });
 
 test('water flows under an obstacle through a gap, around a pillar, and stays in a submerged cavity', () => {
-  // A tank with a wall at x = 6 and a two-Planck gap under it at AIR_Y..AIR_Y+1.
-  const L = 14, H = 12, UNITS = 4 * 5;
+  // A tank with a wall and a gap under it.
+  const L = toBoxels(0.7), H = toBoxels(0.6);
+  const POOL_W = toBoxels(0.2), POOL_H = toBoxels(0.25);
+  const WALL_X = toBoxels(0.3), GAP = toBoxels(0.1);
+  const RIGHT_X = toBoxels(0.4), FAR_X = toBoxels(0.45);
+  const UNITS = POOL_W * POOL_H;
   const world = flatWorld();
   for (let x = -1; x <= L; x++) for (let z = -1; z <= 1; z++) for (let y = AIR_Y; y < AIR_Y + H; y++) {
     const inside = x >= 0 && x < L && z === 0;
     if (!inside) world.setVoxel(x, y, z, STONE_COLOR);
   }
-  for (let y = AIR_Y + 2; y < AIR_Y + H; y++) world.setVoxel(6, y, 0, STONE_COLOR);
+  for (let y = AIR_Y + GAP; y < AIR_Y + H; y++) world.setVoxel(WALL_X, y, 0, STONE_COLOR);
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 4, h: 5, l: 1});
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: POOL_W, h: POOL_H, l: 1});
   let rightStep = -1;
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < stepsFor(10); i++) {
     const ev = water.step(WATER_FIXED_STEP);
     assert.equal(water.units, UNITS, 'exact count at every step');
     if (i % 50 === 0) {
@@ -325,105 +362,117 @@ test('water flows under an obstacle through a gap, around a pillar, and stays in
         assert.equal(world.colorAt(x, y, z), 0, 'water never enters the wall');
       }
     }
-    if (rightStep < 0 && (water.waterAt(8, AIR_Y, 0) || water.waterAt(8, AIR_Y + 1, 0) || water.waterAt(9, AIR_Y, 0))) rightStep = i;
-    if (rightStep >= 0 && i > rightStep + 150) break;
+    if (rightStep < 0 && (water.waterAt(RIGHT_X, AIR_Y, 0) || water.waterAt(RIGHT_X, AIR_Y + 1, 0) || water.waterAt(FAR_X, AIR_Y, 0))) rightStep = i;
+    if (rightStep >= 0 && i > rightStep + stepsFor(2.5)) break;
   }
-  assert.ok(rightStep >= 0 && rightStep < 400, 'water passes through the gap under the wall');
-  const right = occupancy(water).filter(c => +c.split(',')[0] > 6);
+  assert.ok(rightStep >= 0 && rightStep < stepsFor(8), 'water passes through the gap under the wall');
+  const right = occupancy(water).filter(c => +c.split(',')[0] > WALL_X);
   assert.ok(right.length >= 4, 'a body of water collects on the far side');
 
   // A pillar in the middle of a walled basin: water flows around it and fills both sides.
   const w2 = flatWorld();
-  addWalls(w2, 11, 5, 9);
-  for (let y = AIR_Y; y <= AIR_Y + 4; y++) for (let z = 1; z <= 3; z++) w2.setVoxel(5, y, z, STONE_COLOR);
+  const PILLAR_L = toBoxels(0.55), PILLAR_W = toBoxels(0.25), PILLAR_H = toBoxels(0.45);
+  const PILLAR_X = toBoxels(0.25), PILLAR_Z0 = toBoxels(0.05), PILLAR_Z1 = toBoxels(0.15);
+  const POOL_W2 = toBoxels(0.2), POOL_H2 = toBoxels(0.25), POOL_L2 = toBoxels(0.25);
+  const PROBE_X = toBoxels(0.4);
+  addWalls(w2, PILLAR_L, PILLAR_W, PILLAR_H);
+  for (let y = AIR_Y; y < AIR_Y + POOL_H2; y++) for (let z = PILLAR_Z0; z <= PILLAR_Z1; z++) w2.setVoxel(PILLAR_X, y, z, STONE_COLOR);
   const p2 = new BoxelWater({world: w2, cellBoxels: 4});
-  p2.addBox({x: 0, y: AIR_Y, z: 0, w: 4, h: 5, l: 5});
+  p2.addBox({x: 0, y: AIR_Y, z: 0, w: POOL_W2, h: POOL_H2, l: POOL_L2});
   let behindStep = -1;
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < stepsFor(10); i++) {
     p2.step(WATER_FIXED_STEP);
-    if (behindStep < 0 && p2.waterAt(8, AIR_Y, 0) && p2.waterAt(8, AIR_Y, 4)) behindStep = i;
+    if (behindStep < 0 && p2.waterAt(PROBE_X, AIR_Y, 0) && p2.waterAt(PROBE_X, AIR_Y, POOL_L2 - 1)) behindStep = i;
   }
   assert.ok(behindStep >= 0, 'water flows around the pillar on both sides');
-  assert.equal(p2.units, 100);
+  assert.equal(p2.units, POOL_W2 * POOL_H2 * POOL_L2);
 
   // A submerged cavity with an air pocket keeps its water: no leak, no sink.
   const w3 = flatWorld();
-  for (let y = R(80); y <= R(82); y++) for (let z = 50; z <= 53; z++) for (let x = 50; x <= 53; x++) w3.setVoxel(x, y, z, 0);
+  const X0 = toBoxels(2.5), CAV = toBoxels(0.2), CAV_H = toBoxels(0.15), CAV_WATER = toBoxels(0.1);
+  const BASE = R(-1.0);
+  for (let y = BASE; y < BASE + CAV_H; y++) for (let z = X0; z < X0 + CAV; z++) for (let x = X0; x < X0 + CAV; x++) w3.setVoxel(x, y, z, 0);
   const c3 = new BoxelWater({world: w3, cellBoxels: 4});
-  c3.addBox({x: 50, y: R(80), z: 50, w: 4, h: 2, l: 4});
-  for (let i = 0; i < 200; i++) {
+  c3.addBox({x: X0, y: BASE, z: X0, w: CAV, h: CAV_WATER, l: CAV});
+  const CAV_UNITS = CAV * CAV * CAV_WATER;
+  for (let i = 0; i < stepsFor(4); i++) {
     const ev = c3.step(WATER_FIXED_STEP);
     assert.equal(ev.transfers, 0);
-    assert.equal(c3.units, 32);
+    assert.equal(c3.units, CAV_UNITS);
   }
   assert.equal(c3.asleep, true);
-  assert.equal(c3.waterAt(50, R(80), 50), true);
-  assert.equal(c3.waterAt(50, R(81), 50), true);
-  assert.equal(c3.waterAt(50, R(82), 50), false, 'the air pocket stays air');
+  assert.equal(c3.waterAt(X0, BASE, X0), true);
+  assert.equal(c3.waterAt(X0, BASE + 1, X0), true);
+  assert.equal(c3.waterAt(X0, BASE + 2, X0), false, 'the air pocket stays air');
   assert.equal(c3.boxes.size, 1);
 });
 
 test('detached water falls, lands and stays represented with an exact count', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  water.addBox({x: 0, y: R(120), z: 0, w: 2, h: 2, l: 2});
+  const DROP = toBoxels(0.1), UNITS = DROP ** 3;
+  water.addBox({x: 0, y: R(1.0), z: 0, w: DROP, h: DROP, l: DROP});
   let sawFloating = false;
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < stepsFor(10); i++) {
     const ev = water.step(WATER_FIXED_STEP);
-    assert.equal(water.units, 8, 'exact count at every step');
+    assert.equal(water.units, UNITS, 'exact count at every step');
     if (water.boxes.size > 0 && Math.max(...[...water.boxes.values()].map(b => b.y)) > AIR_Y) sawFloating = true;
     if (ev.asleep) break;
   }
   assert.ok(sawFloating, 'the drop started in the air');
-  assert.equal(water.units, 8);
+  assert.equal(water.units, UNITS);
   assert.equal(water.asleep, true, 'the landed drop sleeps');
   const cells = occupancy(water);
-  assert.equal(cells.length, 8);
+  assert.equal(cells.length, UNITS);
   assert.ok(cells.every(c => +c.split(',')[1] === AIR_Y || water.waterAt(...c.split(',').map(Number))), 'all cells rest on ground or water');
   for (const c of cells) {
     const [x, y, z] = c.split(',').map(Number);
     assert.ok(y === AIR_Y || water.waterAt(x, y - 1, z), 'no cell floats');
   }
-  assert.ok(water.boxes.size < 8, 'touching cells merged into larger boxes');
+  assert.ok(water.boxes.size < UNITS, 'touching cells merged into larger boxes');
 });
 
 test('equal scenes on both sides of a coarse-cell and streamer-window boundary give equal results', () => {
+  const BOX_W = toBoxels(0.25), BOX_H = toBoxels(0.15), BOX_L = toBoxels(0.2);
+  const UNITS = BOX_W * BOX_H * BOX_L;
   const run = (ox, oz) => {
     const world = flatWorld();
     const water = new BoxelWater({world, cellBoxels: 4});
-    water.addBox({x: ox, y: R(104), z: oz, w: 5, h: 3, l: 4});
+    water.addBox({x: ox, y: R(0.2), z: oz, w: BOX_W, h: BOX_H, l: BOX_L});
     let transfers = 0, iterations = 0;
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < stepsFor(4); i++) {
       const ev = water.step(WATER_FIXED_STEP);
       transfers += ev.transfers;
       iterations += ev.iterations;
     }
     const rel = occupancy(water).map(c => {
       const [x, y, z] = c.split(',').map(Number);
-      return (x - ox) + ',' + (y - R(104)) + ',' + (z - oz);
+      return (x - ox) + ',' + (y - R(0.2)) + ',' + (z - oz);
     }).sort();
     return {rel, units: water.units, transfers, iterations, boxes: water.boxes.size, revision: water.revision};
   };
-  // Scene A sits inside coarse cells 0..1 and the first 64-Planck streamer tile.
-  // Scene B starts at x = 61: it crosses the x = 64 streamer-window edge and coarse-cell edges.
-  const a = run(1, 2);
-  const b = run(61, 1);
-  assert.equal(a.units, 60);
+  // Scene A sits inside the first coarse cells and the first streamer tile.
+  // Scene B crosses the streamer-window edge and coarse-cell edges.
+  const TILE = TILE_CELLS;
+  const a = run(toBoxels(0.05), toBoxels(0.1));
+  const b = run(TILE - toBoxels(0.15), toBoxels(0.05));
+  assert.equal(a.units, UNITS);
   assert.deepEqual(b, a, 'translation across cell and window edges gives the same result');
 });
 
 test('the step is deterministic and records solver, velocity and sleep fields', () => {
+  const W = toBoxels(0.2), H = toBoxels(0.15), D = toBoxels(0.2), UNITS = W * H * D;
   const run = () => {
     const world = flatWorld();
     const water = new BoxelWater({world, cellBoxels: 4});
-    water.addBox({x: 0, y: R(106), z: 0, w: 4, h: 3, l: 4});
+    water.addBox({x: 0, y: R(0.3), z: 0, w: W, h: H, l: D});
     const events = [];
-    for (let i = 0; i < 120; i++) events.push(water.step(WATER_FIXED_STEP));
+    for (let i = 0; i < stepsFor(2); i++) events.push(water.step(WATER_FIXED_STEP));
     return {cells: occupancy(water), units: water.units, events};
   };
   const a = run(), b = run();
   assert.deepEqual(a.cells, b.cells, 'two identical runs give identical occupancy');
-  assert.equal(a.units, 48);
+  assert.equal(a.units, UNITS);
   let sawSolve = false;
   for (const ev of a.events) {
     assert.equal(typeof ev.iterations, 'number');

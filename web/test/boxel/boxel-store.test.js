@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, WATER_COLOR, WORLD_FLOOR_METRES
+  PLANCK_METRES, GRASS_COLOR, SOIL_COLOR, STONE_COLOR, WATER_COLOR, WORLD_FLOOR_METRES, SEA_CELL_BOXELS
 } from '../../src/engine/boxel/boxel-spec.js';
 import {fieldSeaLevelBoxels} from '../../src/engine/boxel/terrain-field.js';
 import {createTerrainField} from '../../src/engine/boxel/terrain-field.js';
@@ -76,7 +76,8 @@ test('BoxelWater boxes, sea, ocean patch and render snapshot all read the one st
   const world = flatWorld();
   const water = new BoxelWater({world});
   assert.equal(water.store, world.store);
-  const id = water.addBox({x: 0, y: 110, z: 0, w: 2, h: 2, l: 2});
+  const y = world.columnTop(0, 0) + Math.round(1 / PLANCK_METRES);
+  const id = water.addBox({x: 0, y, z: 0, w: 2, h: 2, l: 2});
   assert.equal(water.boxes, world.store.activeWater);
   assert.equal(world.store.boxels.get(id).kind, 'water');
   assert.equal(world.store.activeWaterUnits, 8);
@@ -93,10 +94,12 @@ test('BoxelWater boxes, sea, ocean patch and render snapshot all read the one st
   assert.equal(deep.store.waterAt(0, 0, 0), false);
   // A water box that would overlap an anchored sea box is rejected by the store.
   const seaRow = fieldSeaLevelBoxels(deep.field);
-  const deepRow = seaRow - 1000;
-  const s = [...deep.store.sea.values()].find(b => deep.columnTop(b.x + 1200, b.z + 1200) < deepRow);
+  const deepRow = seaRow - Math.round(50 / PLANCK_METRES);
+  const half = Math.floor(SEA_CELL_BOXELS / 2);
+  const s = [...deep.store.sea.values()].find(b => deep.columnTop(b.x + half, b.z + half) < deepRow);
   assert.ok(s);
-  assert.throws(() => sea.addBox({x: s.x + 1200, y: deepRow, z: s.z + 1200, w: 2, h: 2, l: 2}), /anchored sea/);
+  const side = Math.max(1, Math.round(0.1 / PLANCK_METRES));
+  assert.throws(() => sea.addBox({x: s.x + half, y: deepRow, z: s.z + half, w: side, h: side, l: side}), /anchored sea/);
 });
 
 test('store boxels never overlap and every size conversion uses world.planck', () => {

@@ -113,7 +113,7 @@ export function surfaceMaterialFor(curve, h, slope, x, z) {
 
 /**
  * Material of a boxel `depth` cells below the top of a column with surface
- * material `surface`, at detail level `level` (level 0 = 2 cm boxels).
+ * material `surface`, at detail level `level` (level 0 = fine boxels).
  * The soil and rock bands average away at coarse levels (SOIL_DEPTH >> level).
  * Pure.
  */
@@ -155,7 +155,7 @@ export function createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE
   });
 }
 
-/** Terrain field record with the default 2 cm Planck and the seeded curve. */
+/** Terrain field record with the default 5 cm Planck and the seeded curve. */
 export const DEFAULT_FIELD = createTerrainField();
 
 /** Terrain height in metres at Planck column centre (wx, wz). Pure. */

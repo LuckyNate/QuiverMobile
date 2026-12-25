@@ -15,7 +15,12 @@ const flatCurve = {
 };
 const flatWorld = () => new BoxelWorld({field: createTerrainField(PLANCK_METRES, flatCurve)});
 /** First air boxel row of the flat 1 m terrain, from the world planck. */
-const AIR_Y = Math.round(1 / PLANCK_METRES);
+const P = PLANCK_METRES;
+const AIR_Y = Math.round(1 / P);
+/** Whole boxels for a physical size in metres. */
+const toBoxels = metres => Math.max(1, Math.round(metres / P));
+/** Whole fixed steps for a physical time in seconds. */
+const stepsFor = seconds => Math.max(1, Math.ceil(seconds / WATER_FIXED_STEP));
 
 /** Run fixed steps until no transfer happens for `quiet` steps in a row. */
 function settle(water, quiet = 20, maxSteps = 5000) {
@@ -61,13 +66,13 @@ test('W2 constants and step validation: fixed step, head threshold and dt rules'
 test('sub-Planck fall residual accumulates and releases exactly one Planck', () => {
   const world = flatWorld();
   const water = new BoxelWater({world});
-  const P = world.planck;
-  const y0 = AIR_Y + 10;
+  const stepRes = 9.81 * WATER_FIXED_STEP * WATER_FIXED_STEP / P;
+  const y0 = AIR_Y + toBoxels(0.5);
   water.addBox({x: 0, y: y0, z: 0, w: 1, h: 1, l: 1});
   assert.equal(water.units, 1);
-  const stepRes = 9.81 * WATER_FIXED_STEP * WATER_FIXED_STEP / P;
   let total = 0, releaseStep = -1;
-  for (let i = 1; i <= 12; i++) {
+  const maxSteps = Math.ceil((-1 + Math.sqrt(1 + 8 / stepRes)) / 2) + 2;
+  for (let i = 1; i <= maxSteps; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     total += i * stepRes;
     const moved = Math.floor(total + 1e-9);
@@ -99,11 +104,14 @@ test('sub-Planck fall residual accumulates and releases exactly one Planck', () 
 test('a released water block falls onto terrain and spreads with an exact count', () => {
   const world = flatWorld();
   const water = new BoxelWater({world});
-  water.addBox({x: 0, y: AIR_Y + 10, z: 0, w: 8, h: 4, l: 8});
-  const START = 8 * 8 * 4;
+  const W = toBoxels(0.4), H = toBoxels(0.2), D = toBoxels(0.4);
+  const DROP_Y = AIR_Y + toBoxels(0.5);
+  water.addBox({x: 0, y: DROP_Y, z: 0, w: W, h: H, l: D});
+  const START = W * H * D;
   assert.equal(water.units, START);
-  let fell = false, sawTransfer = false, prevY = AIR_Y + 10;
-  for (let i = 0; i < 400; i++) {
+  let fell = false, sawTransfer = false, prevY = DROP_Y;
+  const settleSteps = stepsFor(12);
+  for (let i = 0; i < settleSteps; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     assert.equal(water.units, START, 'exact count at every step');
     assert.equal(ev.units, START);
@@ -128,15 +136,16 @@ test('a released water block falls onto terrain and spreads with an exact count'
   // grew, every cell rests on ground or water, and the pile is only a few
   // Plancks tall (a one-Planck head step does not flow under WATER_MIN_HEAD).
   const cells = occupancy(water);
+  const pileRows = toBoxels(0.2);
   assert.equal(cells.length, START);
   for (const c of cells) {
     const [x, y, z] = c.split(',').map(Number);
-    assert.ok(y >= AIR_Y && y <= AIR_Y + 3, 'the pile is at most four Plancks tall');
+    assert.ok(y >= AIR_Y && y < AIR_Y + pileRows, 'the pile is at most 0.2 m tall');
     assert.ok(y === AIR_Y || water.waterAt(x, y - 1, z), 'no cell floats: each rests on ground or water');
   }
   const xs = cells.map(c => +c.split(',')[0]), zs = cells.map(c => +c.split(',')[2]);
   const spanX = Math.max(...xs) - Math.min(...xs) + 1, spanZ = Math.max(...zs) - Math.min(...zs) + 1;
-  assert.ok(spanX > 8 || spanZ > 8, 'the water spread wider than the dropped block');
+  assert.ok(spanX > W || spanZ > D, 'the water spread wider than the dropped block');
   // More steps do not move it again.
   for (let i = 0; i < 30; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'settled water stays still');
   assert.equal(water.units, START);
@@ -144,65 +153,71 @@ test('a released water block falls onto terrain and spreads with an exact count'
 
 test('a pool in a walled basin settles and stays still for 10,000 steps', () => {
   const world = flatWorld();
-  // Stone walls around the interior x 0..3, z 0..3, five boxels tall.
-  for (let x = -1; x <= 4; x++) for (let z = -1; z <= 4; z++) {
-    if (x >= 0 && x <= 3 && z >= 0 && z <= 3) continue;
-    for (let y = AIR_Y; y <= AIR_Y + 4; y++) world.setVoxel(x, y, z, STONE_COLOR);
+  const BASIN = toBoxels(0.2), WALL = toBoxels(0.25);
+  const COL = toBoxels(0.1), COL_H = toBoxels(0.15);
+  // Stone walls around the basin interior, taller than the water.
+  for (let x = -1; x <= BASIN; x++) for (let z = -1; z <= BASIN; z++) {
+    if (x >= 0 && x < BASIN && z >= 0 && z < BASIN) continue;
+    for (let y = AIR_Y; y < AIR_Y + WALL; y++) world.setVoxel(x, y, z, STONE_COLOR);
   }
   const water = new BoxelWater({world, cellBoxels: 4});
-  // A tall corner column: 12 Plancks that must find their level inside the basin.
-  water.addBox({x: 0, y: AIR_Y, z: 0, w: 2, h: 3, l: 2});
-  assert.equal(water.units, 12);
-  assert.throws(() => water.addBox({x: 0, y: AIR_Y + 2, z: 0, w: 1, h: 1, l: 1}), /overlaps water/);
+  // A tall corner column that must find its level inside the basin.
+  water.addBox({x: 0, y: AIR_Y, z: 0, w: COL, h: COL_H, l: COL});
+  const UNITS = COL * COL * COL_H;
+  assert.equal(water.units, UNITS);
+  assert.throws(() => water.addBox({x: 0, y: AIR_Y + COL_H - 1, z: 0, w: 1, h: 1, l: 1}), /overlaps water/);
   settle(water);
-  assert.equal(water.units, 12);
+  assert.equal(water.units, UNITS);
   const settled = occupancy(water);
   assert.ok(settled.every(c => {
     const [x, y, z] = c.split(',').map(Number);
-    return x >= 0 && x <= 3 && z >= 0 && z <= 3 && y >= AIR_Y && y <= AIR_Y + 3;
+    return x >= 0 && x < BASIN && z >= 0 && z < BASIN && y >= AIR_Y && y < AIR_Y + BASIN;
   }), 'all water stays inside the basin');
   const revision = water.revision;
   for (let i = 0; i < 10000; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     assert.equal(ev.transfers, 0, 'settled pool: no transfer in 10,000 steps');
   }
-  assert.equal(water.units, 12);
+  assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
   assert.deepEqual(occupancy(water), settled, 'no cell loses or gains water');
 });
 
 test('a full closed container rejects more water and impossible transfers', () => {
   const world = flatWorld();
-  // A sealed 4 x 3 x 4 cavity fully inside the solid ground (flat top is AIR_Y - 1).
-  const CY = AIR_Y - 20;
-  for (let y = CY; y <= CY + 2; y++) for (let z = 50; z <= 53; z++) for (let x = 50; x <= 53; x++)
+  const CAVITY = toBoxels(0.2), CAV_H = toBoxels(0.15);
+  const X0 = toBoxels(2.5), CY = AIR_Y - toBoxels(1);
+  // A sealed cavity fully inside the solid ground (flat top is AIR_Y - 1).
+  for (let y = CY; y < CY + CAV_H; y++) for (let z = X0; z < X0 + CAVITY; z++) for (let x = X0; x < X0 + CAVITY; x++)
     world.setVoxel(x, y, z, 0);
   const water = new BoxelWater({world, cellBoxels: 4});
-  const id = water.addBox({x: 50, y: CY, z: 50, w: 4, h: 3, l: 4});
+  const id = water.addBox({x: X0, y: CY, z: X0, w: CAVITY, h: CAV_H, l: CAVITY});
+  const UNITS = CAVITY * CAV_H * CAVITY;
   assert.equal(id, 1);
-  assert.equal(water.units, 48);
+  assert.equal(water.units, UNITS);
   // The cavity is full: no more water fits anywhere inside it.
-  assert.throws(() => water.addBox({x: 50, y: CY, z: 50, w: 1, h: 1, l: 1}), /overlaps water/);
-  assert.throws(() => water.addBox({x: 50, y: CY + 1, z: 53, w: 1, h: 1, l: 1}), /overlaps water/);
+  assert.throws(() => water.addBox({x: X0, y: CY, z: X0, w: 1, h: 1, l: 1}), /overlaps water/);
+  assert.throws(() => water.addBox({x: X0, y: CY + 1, z: X0 + CAVITY - 1, w: 1, h: 1, l: 1}), /overlaps water/);
   // Solid cells outside the cavity reject water too.
-  assert.throws(() => water.addBox({x: 54, y: CY + 1, z: 50, w: 1, h: 1, l: 1}), /overlaps solid/);
+  assert.throws(() => water.addBox({x: X0 + CAVITY, y: CY + 1, z: X0, w: 1, h: 1, l: 1}), /overlaps solid/);
   // Nothing moves: the cavity is sealed on every side and has no air space.
-  for (let i = 0; i < 600; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0);
-  assert.equal(water.units, 48);
+  const sealedSteps = stepsFor(10);
+  for (let i = 0; i < sealedSteps; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0);
+  assert.equal(water.units, UNITS);
   assert.equal(water.boxes.size, 1);
-  assert.equal(water.boxes.get(1).x, 50);
+  assert.equal(water.boxes.get(1).x, X0);
   // An impossible displacement (move water into solid or into occupied water) is rejected
   // and leaves the store unchanged.
   const revision = water.revision;
-  assert.equal(water.transfer({x: 50, y: CY, z: 50, w: 1, h: 1, l: 1}, {x: 54, y: CY + 1, z: 50, w: 1, h: 1, l: 1}), false,
+  assert.equal(water.transfer({x: X0, y: CY, z: X0, w: 1, h: 1, l: 1}, {x: X0 + CAVITY, y: CY + 1, z: X0, w: 1, h: 1, l: 1}), false,
     'transfer into solid is rejected');
-  assert.equal(water.transfer({x: 50, y: CY, z: 50, w: 1, h: 1, l: 1}, {x: 51, y: CY + 1, z: 51, w: 1, h: 1, l: 1}), false,
+  assert.equal(water.transfer({x: X0, y: CY, z: X0, w: 1, h: 1, l: 1}, {x: X0 + 1, y: CY + 1, z: X0 + 1, w: 1, h: 1, l: 1}), false,
     'transfer into occupied water is rejected');
-  assert.equal(water.transfer({x: 50, y: CY, z: 50, w: 1, h: 1, l: 1}, {x: 51, y: CY, z: 50, w: 1, h: 1, l: 1}), false,
+  assert.equal(water.transfer({x: X0, y: CY, z: X0, w: 1, h: 1, l: 1}, {x: X0 + 1, y: CY, z: X0, w: 1, h: 1, l: 1}), false,
     'transfer with no air destination is rejected');
-  assert.equal(water.units, 48);
+  assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
-  assert.throws(() => water.transfer({x: 50, y: CY, z: 50, w: 1, h: 1, l: 1}, {x: 54, y: CY + 1, z: 50, w: 2, h: 1, l: 1}),
+  assert.throws(() => water.transfer({x: X0, y: CY, z: X0, w: 1, h: 1, l: 1}, {x: X0 + CAVITY, y: CY + 1, z: X0, w: 2, h: 1, l: 1}),
     RangeError, 'a transfer must move equal volumes');
 });
 
@@ -211,18 +226,20 @@ test('a one-Planck film on flat ground is stable; a two-layer column spreads to 
   const water = new BoxelWater({world});
   // One film cell on flat ground: head difference 1 Planck is below WATER_MIN_HEAD.
   water.addBox({x: 0, y: AIR_Y, z: 0, w: 1, h: 1, l: 1});
-  for (let i = 0; i < 100; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'a film cell does not spread');
+  const filmSteps = stepsFor(2);
+  for (let i = 0; i < filmSteps; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'a film cell does not spread');
   assert.equal(water.units, 1);
   // A two-layer column beside it: the head of 2 drives the top cell sideways in W3
   // (pressure flow in every direction), then it falls to the ground.
-  water.addBox({x: 0, y: AIR_Y, z: 3, w: 1, h: 2, l: 1});
+  const COLUMN_Z = toBoxels(0.15);
+  water.addBox({x: 0, y: AIR_Y, z: COLUMN_Z, w: 1, h: 2, l: 1});
   settle(water);
   assert.equal(water.units, 3);
   assert.equal(water.waterAt(0, AIR_Y, 0), true);
-  assert.equal(water.waterAt(0, AIR_Y, 3), true, 'lower layer stays');
-  const sides = [[-1, AIR_Y, 3], [1, AIR_Y, 3], [0, AIR_Y, 2], [0, AIR_Y, 4]];
+  assert.equal(water.waterAt(0, AIR_Y, COLUMN_Z), true, 'lower layer stays');
+  const sides = [[-1, AIR_Y, COLUMN_Z], [1, AIR_Y, COLUMN_Z], [0, AIR_Y, COLUMN_Z - 1], [0, AIR_Y, COLUMN_Z + 1]];
   assert.equal(sides.filter(c => water.waterAt(c[0], c[1], c[2])).length, 1, 'top layer moved one cell sideways and landed');
-  assert.equal(water.waterAt(0, AIR_Y + 1, 3), false, 'no water floats');
+  assert.equal(water.waterAt(0, AIR_Y + 1, COLUMN_Z), false, 'no water floats');
   assert.equal(water.boxes.size, 2, 'the moved cell merged with the lower layer into one box');
-  for (let i = 0; i < 50; i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'level water stays still');
+  for (let i = 0; i < stepsFor(1); i++) assert.equal(water.step(WATER_FIXED_STEP).transfers, 0, 'level water stays still');
 });

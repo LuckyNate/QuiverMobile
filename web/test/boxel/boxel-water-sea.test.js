@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PLANCK_METRES, WATER_FIXED_STEP, WATER_RENDER_BOXES,
+  PLANCK_METRES, WATER_FIXED_STEP, WATER_RENDER_BOXES, WATER_DENSITY,
   SEA_CELL_BOXELS, SEA_BUILD_METRES, SEA_REBUILD_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
 import {createTerrainField, fieldSeaLevelBoxels, fieldGlsl} from '../../src/engine/boxel/terrain-field.js';
@@ -10,6 +10,14 @@ import {BoxelWater} from '../../src/engine/boxel/boxel-water.js';
 import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 
 const P = PLANCK_METRES;
+/** Whole boxels for a physical size in metres. */
+const toBoxels = metres => Math.max(1, Math.round(metres / P));
+/** Whole fixed steps for a physical time in seconds. */
+const stepsFor = seconds => Math.max(1, Math.ceil(seconds / WATER_FIXED_STEP));
+/** Probe at the centre of a sea cell, from its boxel count. */
+const HALF_SEA_CELL = Math.floor(SEA_CELL_BOXELS / 2);
+/** Momentum tolerance from one water boxel mass. */
+const LEDGER_EPS = 1e-8 * WATER_DENSITY * P ** 3;
 /** Deep open sea spot, about 74 m deep, away from land. */
 const DEEP = {x: 179.5, y: 1.7, z: 91.9};
 /** Home is inland on the first rise, far from the sea. */
@@ -51,9 +59,9 @@ test('rebuildSea builds anchored sea boxes near deep sea and clears them inland'
   }
   const s = [...water.sea.values()][0];
   const probeY = Math.round(seaRow / 2);
-  assert.equal(water.seaAt(s.x + 1200, probeY, s.z + 1200), true, 'inside the sea volume');
-  assert.equal(water.seaAt(s.x + 1200, seaBoxels, s.z + 1200), false, 'above the sea surface is air');
-  assert.equal(water.seaAt(s.x - 1, probeY, s.z + 1200), false, 'outside the box is not sea');
+  assert.equal(water.seaAt(s.x + HALF_SEA_CELL, probeY, s.z + HALF_SEA_CELL), true, 'inside the sea volume');
+  assert.equal(water.seaAt(s.x + HALF_SEA_CELL, seaBoxels, s.z + HALF_SEA_CELL), false, 'above the sea surface is air');
+  assert.equal(water.seaAt(s.x - 1, probeY, s.z + HALF_SEA_CELL), false, 'outside the box is not sea');
   assert.equal(water.units, 0, 'anchored sea boxes are not simulated Plancks');
   assert.equal(water.count, 0, 'anchored sea boxes are not dynamic boxes');
   assert.equal(water.seaAt(1.5, 2, 3), false, 'a non-integer query is not sea');
@@ -95,17 +103,19 @@ test('renderSnapshot lists sea boxes with a sea flag and reports when the camera
   assert.ok(near.boxes.every(b => b.sea === true));
 
   // A dynamic box in the same snapshot has sea: false and makes its own volume underwater.
-  const s = [...water.sea.values()].find(b => world.columnTop(b.x + 1200, b.z + 1200) < seaRow - 100);
+  const DYN = toBoxels(0.1);
+  const s = [...water.sea.values()].find(b =>
+    world.columnTop(b.x + HALF_SEA_CELL, b.z + HALF_SEA_CELL) < seaRow - toBoxels(5));
   assert.ok(s, 'one sea cell is open water');
-  const dx = s.x + 1200, dy = seaRow + 5, dz = s.z + 1200;
-  const id = water.addBox({x: dx, y: dy, z: dz, w: 2, h: 2, l: 2});
+  const dx = s.x + HALF_SEA_CELL, dy = seaRow + toBoxels(0.25), dz = s.z + HALF_SEA_CELL;
+  const id = water.addBox({x: dx, y: dy, z: dz, w: DYN, h: DYN, l: DYN});
   assert.ok(id >= 1);
   const mixed = water.renderSnapshot(DEEP, {range: 1000, limit: 4096});
   assert.equal(mixed.count, water.seaCount + 1);
   const dynamic = mixed.boxes.filter(b => b.sea === false);
   assert.equal(dynamic.length, 1, 'one dynamic box and the rest are sea boxes');
   assert.deepEqual([dynamic[0].x, dynamic[0].y, dynamic[0].z, dynamic[0].w, dynamic[0].h, dynamic[0].l],
-    [dx, dy, dz, 2, 2, 2]);
+    [dx, dy, dz, DYN, DYN, DYN]);
   const inside = {x: (dx + 0.5) * P, y: (dy + 0.5) * P + world.floorMetres, z: (dz + 0.5) * P};
   assert.equal(water.renderSnapshot(inside).underwater, true, 'a camera inside a water box is underwater');
   assert.equal(water.seaAt(dx, dy, dz), false, 'dynamic water is not part of the anchored sea');
@@ -114,10 +124,11 @@ test('renderSnapshot lists sea boxes with a sea flag and reports when the camera
   const flat = flatWorld();
   const pond = new BoxelWater({world: flat});
   const airY = Math.round(1 / P);
-  const pondBottom = airY + 10;
-  pond.addBox({x: 0, y: pondBottom, z: 0, w: 4, h: 4, l: 4});
+  const POND = toBoxels(0.2);
+  const pondBottom = airY + toBoxels(0.5);
+  pond.addBox({x: 0, y: pondBottom, z: 0, w: POND, h: POND, l: POND});
   const insidePond = {x: 0.01, y: (pondBottom + 1) * P, z: 0.01};
-  const abovePond = {x: 0.01, y: (pondBottom + 5) * P, z: 0.01};
+  const abovePond = {x: 0.01, y: (pondBottom + POND + 1) * P, z: 0.01};
   assert.equal(pond.renderSnapshot(insidePond).underwater, true);
   assert.equal(pond.renderSnapshot(abovePond).underwater, false);
   const psnap = pond.renderSnapshot(abovePond);
@@ -130,25 +141,29 @@ test('anchored sea boxes reject overlapping water and absorb a falling drop', ()
   const water = new BoxelWater({world});
   water.rebuildSea(DEEP);
   const seaRow = fieldSeaLevelBoxels(world.field);
-  // Pick a sea cell whose column is deep (terrain top well below seaRow - 1000), so
-  // the rejected boxes sit in air inside the sea volume.
-  const s = [...water.sea.values()].find(b => world.columnTop(b.x + 1200, b.z + 1200) < seaRow - 1000);
-  assert.ok(s, 'one sea cell is deep open water');
-  assert.throws(() => water.addBox({x: s.x + 1200, y: seaRow - 1100, z: s.z + 1200, w: 2, h: 2, l: 2}),
+  // Use a column in the sea cell that covers DEEP, with enough depth that the
+  // rejected boxes sit in air inside the sea volume.
+  const wx = Math.floor(DEEP.x / P), wz = Math.floor(DEEP.z / P);
+  const s = [...water.sea.values()].find(b => wx >= b.x && wx < b.x + b.w && wz >= b.z && wz < b.z + b.l);
+  assert.ok(s, 'one sea cell covers the deep open water');
+  assert.ok(world.columnTop(wx, wz) < seaRow - toBoxels(60), 'the chosen column is deep open water');
+  assert.throws(() => water.addBox({x: wx, y: seaRow - toBoxels(55), z: wz, w: 2, h: 2, l: 2}),
     /anchored sea/, 'a dynamic box cannot overlap an anchored sea box');
-  assert.throws(() => water.addBox({x: s.x + 1200, y: seaRow - 100, z: s.z + 1200, w: 2, h: 200, l: 2}),
+  assert.throws(() => water.addBox({x: wx, y: seaRow - toBoxels(5), z: wz, w: 2, h: toBoxels(10), l: 2}),
     /anchored sea/, 'even if it only enters the top of the sea box');
   assert.equal(water.units, 0);
-  const id = water.addBox({x: s.x + 1200, y: seaRow + 20, z: s.z + 1200, w: 2, h: 2, l: 2});
+  const DROP = toBoxels(0.1);
+  const DROP_Y = seaRow + toBoxels(1);
+  const id = water.addBox({x: wx, y: DROP_Y, z: wz, w: DROP, h: DROP, l: DROP});
   assert.ok(id >= 1, 'water above the sea surface is valid');
-  assert.equal(water.units, 8);
+  assert.equal(water.units, DROP ** 3);
   const seaCount = water.seaCount;
-  let joinStep = -1, lastY = seaRow + 20;
-  for (let i = 0; i < 40; i++) {
+  let joinStep = -1, lastY = DROP_Y;
+  for (let i = 0; i < stepsFor(2); i++) {
     water.step(WATER_FIXED_STEP);
     assert.equal(water.seaCount, seaCount, 'step never changes the anchored sea');
     const m = water.momentum(), l = water.ledger;
-    assert.ok(m.every((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j] + l.external[j])) < 1e-9),
+    assert.ok(m.every((v, j) => Math.abs(v - (l.gravity[j] + l.boundary[j] + l.external[j])) < LEDGER_EPS),
       'momentum ledger stays exact against the sea');
     const b = [...water.boxes.values()][0];
     if (!b) { joinStep = i; break; }
@@ -159,7 +174,7 @@ test('anchored sea boxes reject overlapping water and absorb a falling drop', ()
   assert.ok(lastY >= seaRow, 'the drop falls to the sea top row before it joins');
   assert.equal(water.units, 0, 'the drop is part of the sea again: exact dynamic count');
   assert.equal(water.count, 0);
-  assert.ok(water.ledger.boundary[1] > 0.01, 'the sea reaction points up');
+  assert.ok(water.ledger.boundary[1] > WATER_DENSITY * P ** 3 * 0.01, 'the sea reaction points up');
   assert.ok(water.ledger.gravity[1] < 0, 'gravity impulse points down');
   assert.equal(water.seaCount, seaCount);
   water.step(WATER_FIXED_STEP);
