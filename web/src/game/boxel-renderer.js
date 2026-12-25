@@ -75,11 +75,13 @@
  * `weather` (`{rain, snow, time}`) in `render(pose, water, sky, weather)` and
  * the shader draws the streaks and flakes in the same single pass.
  *
- * Display and sampling are direct 2:1 settings (`DISPLAY_ASPECT`): the canvas
- * is the chosen `SCREEN_SIZES` width and the ray march draws into an offscreen
- * buffer of the chosen `SAMPLING_SIZES` width (heights are width / aspect),
- * then one linear blit copies it to the screen. The HUD buttons cycle both
- * settings; there is no automatic quality adaptation.
+ * Display and sampling are direct 2:1 settings (`DISPLAY_ASPECT` = long side :
+ * short side) and the frame turns with the screen orientation: 2:1 wide in
+ * landscape, 1:2 tall in portrait. The canvas is the chosen `SCREEN_SIZES`
+ * long side and the ray march draws into an offscreen buffer of the chosen
+ * `SAMPLING_SIZES` long side (short side is long / aspect), then one linear
+ * blit copies it to the screen. The HUD buttons cycle both settings; there is
+ * no automatic quality adaptation.
  */
 import {
   PLANCK_METRES, LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES,
@@ -334,6 +336,8 @@ export class BoxelRenderer {
     /** Chosen indices in SCREEN_SIZES and SAMPLING_SIZES. */
     this.screenIndex = SCREEN_SIZE_DEFAULT;
     this.samplingIndex = SAMPLING_SIZE_DEFAULT;
+    /** True when the screen is taller than it is wide (the 2:1 frame turns). */
+    this.portrait = false;
     this.sampleTex = null;
     this.sampleFbo = null;
     this.heightMap = null;
@@ -473,24 +477,32 @@ export class BoxelRenderer {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  /** Apply the chosen screen (canvas) and sampling (ray march) resolutions. */
+  /**
+   * Apply the chosen screen (canvas) and sampling (ray march) resolutions.
+   * The long side is the preset width and the short side is long /
+   * DISPLAY_ASPECT; width and height swap with the screen orientation.
+   */
   resize() {
+    const portrait = Number(globalThis.innerHeight) > Number(globalThis.innerWidth);
+    this.portrait = portrait;
     const sw = SCREEN_SIZES[this.screenIndex];
     const sh = sw / DISPLAY_ASPECT;
     const pw = SAMPLING_SIZES[this.samplingIndex];
     const ph = pw / DISPLAY_ASPECT;
+    const cw = portrait ? sh : sw, ch = portrait ? sw : sh;
+    const bw = portrait ? ph : pw, bh = portrait ? pw : ph;
     let changed = false;
-    if (this.width !== sw || this.height !== sh) {
-      this.width = sw;
-      this.height = sh;
-      this.canvas.width = sw;
-      this.canvas.height = sh;
+    if (this.width !== cw || this.height !== ch) {
+      this.width = cw;
+      this.height = ch;
+      this.canvas.width = cw;
+      this.canvas.height = ch;
       changed = true;
     }
-    if (this.sampleWidth !== pw || this.sampleHeight !== ph) {
-      this.sampleWidth = pw;
-      this.sampleHeight = ph;
-      this._sizeSampleTarget(pw, ph);
+    if (this.sampleWidth !== bw || this.sampleHeight !== bh) {
+      this.sampleWidth = bw;
+      this.sampleHeight = bh;
+      this._sizeSampleTarget(bw, bh);
       changed = true;
     }
     return changed;
@@ -524,16 +536,20 @@ export class BoxelRenderer {
     return this.setSampling((this.samplingIndex + 1) % SAMPLING_SIZES.length);
   }
 
-  /** Current screen resolution as "W×H" (the display aspect is 2:1). */
-  get screenLabel() {
-    const w = SCREEN_SIZES[this.screenIndex];
-    return `${w}×${w / DISPLAY_ASPECT}`;
+  /** Label for a long-side preset as "W×H" in the current orientation. */
+  _label(longSide) {
+    const shortSide = longSide / DISPLAY_ASPECT;
+    return this.portrait ? `${shortSide}×${longSide}` : `${longSide}×${shortSide}`;
   }
 
-  /** Current sampling resolution as "W×H". */
+  /** Current screen resolution as "W×H" in the current orientation. */
+  get screenLabel() {
+    return this._label(SCREEN_SIZES[this.screenIndex]);
+  }
+
+  /** Current sampling resolution as "W×H" in the current orientation. */
   get sampleLabel() {
-    const w = SAMPLING_SIZES[this.samplingIndex];
-    return `${w}×${w / DISPLAY_ASPECT}`;
+    return this._label(SAMPLING_SIZES[this.samplingIndex]);
   }
 
   /**
@@ -574,8 +590,13 @@ export class BoxelRenderer {
     gl.uniform3f(this.u.fwd, fx, fy, fz);
     gl.uniform3f(this.u.right, rx, 0, rz);
     gl.uniform3f(this.u.up, ux, uy, uz);
-    const tanY = Math.tan(CAMERA_FOV_DEGREES * Math.PI / 180 / 2);
-    gl.uniform2f(this.u.tan, tanY * (w / h), tanY);
+    // CAMERA_FOV_DEGREES spans the short side, so the wide side sees more in
+    // both orientations (2:1 landscape and 1:2 portrait).
+    const tanS = Math.tan(CAMERA_FOV_DEGREES * Math.PI / 180 / 2);
+    const aspect = w / h;
+    gl.uniform2f(this.u.tan,
+      aspect >= 1 ? tanS * aspect : tanS,
+      aspect >= 1 ? tanS : tanS / aspect);
     gl.uniform2f(this.u.res, w, h);
     const sun = sky && Array.isArray(sky.sun) ? sky.sun : NOON_SUN;
     const sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1;

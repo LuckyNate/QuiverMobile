@@ -82,7 +82,7 @@ test('shader look, sky, march and renderer constants come from the spec', () => 
   assert.ok(src.includes(`const float PROBE_CLEARANCE = ${f(PROBE_CLEARANCE_CELLS)};`) && src.includes(`const float PROBE_MIN_STEP = ${f(PROBE_STEP_CELLS)};`));
   assert.ok(src.includes('for (int i = 0; i < MARCH_STEPS; i++) {') && src.includes('for (int i = 0; i < PROBE_STEPS; i++) {'), 'march and probe loops use the spec step caps');
   assert.ok(CAMERA_FOV_DEGREES > 0 && HEIGHT_MAP_CHECK_TOLERANCE_METRES > 0, 'renderer tuning constants are valid');
-  assert.equal(DISPLAY_ASPECT, 2, 'the display frame is 2:1 for phone screens');
+  assert.equal(DISPLAY_ASPECT, 2, 'the display frame is 2:1 long:short and turns with the screen orientation');
   for (const list of [SCREEN_SIZES, SAMPLING_SIZES]) {
     assert.ok(list.length > 1, 'there are several direct resolution presets');
     for (const w of list) {

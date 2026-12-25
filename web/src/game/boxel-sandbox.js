@@ -59,6 +59,7 @@ const MARKUP = `<style>
  #app{font:13px system-ui;color:#f5fffe;position:fixed;inset:0}
  #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#090c14}
  canvas{display:block;width:min(100vw,200vh);height:auto;aspect-ratio:2/1}
+ @media(orientation:portrait){canvas{width:auto;height:min(100vh,200vw);aspect-ratio:1/2}}
  header,footer{position:absolute;left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
  header{top:max(12px,env(safe-area-inset-top))}footer{bottom:max(18px,env(safe-area-inset-bottom));align-items:end}
  button,.plate,#stick,#hint{border:1px solid #ffffff40;background:#10262adc;backdrop-filter:blur(7px);color:inherit;border-radius:12px}
@@ -135,7 +136,7 @@ export class BoxelSandbox {
     this.updateDisplay();
     this.screenBtn.onclick = () => { this.renderer.cycleScreen(); this.updateDisplay(); };
     this.sampleBtn.onclick = () => { this.renderer.cycleSampling(); this.updateDisplay(); };
-    this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view · ${DISPLAY_ASPECT}:1`;
+    window.addEventListener('resize', () => this.updateDisplay());
     this.last = performance.now();
     this.tick = this.last;
     this.running = true;
@@ -169,6 +170,8 @@ export class BoxelSandbox {
   /** Apply the direct display settings and label the Screen and Sample buttons. */
   updateDisplay() {
     this.renderer.resize();
+    const ratio = this.renderer.portrait ? `1:${DISPLAY_ASPECT}` : `${DISPLAY_ASPECT}:1`;
+    this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view · ${ratio}`;
     this.screenBtn.textContent = `Screen ${this.renderer.screenLabel}`;
     this.sampleBtn.textContent = `Sample ${this.renderer.sampleLabel}`;
     this.screenBtn.setAttribute('aria-label', `Screen resolution ${this.renderer.screenLabel}; tap to change`);

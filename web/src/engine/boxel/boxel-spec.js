@@ -188,15 +188,16 @@ export const MARCH_STEPS = 192;
 export const PROBE_STEPS = 2048;
 export const PROBE_CLEARANCE_CELLS = 3.0;
 export const PROBE_STEP_CELLS = 0.5;
-/** Camera vertical field of view in degrees. */
+/** Camera field of view in degrees, measured on the short side of the frame. */
 export const CAMERA_FOV_DEGREES = 68;
-/** Display aspect ratio (width / height): a 2:1 phone-style frame. The canvas
- * keeps this shape and is fitted in the window with bars if the window differs. */
+/** Display aspect ratio as long side : short side (2:1). The frame turns with
+ * the screen orientation: 2:1 wide in landscape and 1:2 tall in portrait. The
+ * canvas keeps this shape and is fitted in the window with bars if it differs. */
 export const DISPLAY_ASPECT = 2;
-/** Direct display controls: screen buffer widths in pixels (the canvas) and
- * sampling buffer widths in pixels (the ray march). Both heights are width /
- * DISPLAY_ASPECT. The HUD buttons cycle these presets; there is no automatic
- * quality adaptation. */
+/** Direct display controls: screen buffer long side in pixels (the canvas) and
+ * sampling buffer long side in pixels (the ray march). The short side is long /
+ * DISPLAY_ASPECT; width and height swap with the screen orientation. The HUD
+ * buttons cycle these presets; there is no automatic quality adaptation. */
 export const SCREEN_SIZES = Object.freeze([640, 960, 1280, 1920]);
 export const SAMPLING_SIZES = Object.freeze([320, 480, 640, 960]);
 export const SCREEN_SIZE_DEFAULT = 2;
