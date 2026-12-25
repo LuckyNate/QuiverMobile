@@ -29,12 +29,12 @@
  * Planck and has a `color` property (sRGB hex). The terrain is a landscape of
  * rolling hills, ridges and peaks around sea level 0 m: land rises to about
  * +100 m far inland and the sea floor drops to about -100 m far from shore,
- * with grass in three tones, rock on steep slopes, snow on high gentle
- * ground, gravel on moderate slopes, mud on low flats, moss on high ground
- * below snow, sand in low ground, and a swamp basin about sea level of almost
- * black brown swamp mud and dark green swamp moss about half under shallow
- * water, with soil and stone below. Particle weather follows the terrain:
- * rain in the swamp basin, snow on high snow ground. The sea fills every
+ * a patchwork of biome cells of about 1 km² each (grass in three tones with
+ * small tone patches, gravel, mud, moss, sand, snow or rock), and a swamp
+ * basin about sea level of almost black brown swamp mud and dark green swamp
+ * moss about half under shallow water, with soil and stone below. Particle
+ * weather follows the terrain: rain in the swamp basin, snow on snow biome
+ * ground. The sea fills every
  * column below sea level down to the terrain as anchored boxel-water boxes
  * around the camera, with the dynamic ocean patch under a player in the sea
  * (W1-W4 of docs/WATER.md). The app has no dig or place controls.

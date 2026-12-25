@@ -49,14 +49,13 @@
  * screen-space blur pass: the view is one draw call straight to the canvas.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
- * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
+ * color rule in the field GLSL (`biomeMaterial`, `surfaceMaterial`,
  * `layerColor`) gives the boxel color and the shader draws that color
- * directly. There is no albedo table. The terrain is a landscape of grass
- * (three tones), rock on steep slopes, snow on high gentle ground, gravel on
- * moderate slopes, mud on low flats, moss on high ground below snow, sand
- * in low valleys and a swamp basin of swamp mud and swamp moss about sea
- * level, with soil and stone layers below. Smooth hill lighting from the
- * curve gradient gives the hills form.
+ * directly. There is no albedo table. The terrain is a patchwork of biome
+ * cells about 1 km² each: grass in three tones (with small tone patches),
+ * gravel, mud, moss, sand, snow or rock, plus a swamp basin of swamp mud and
+ * swamp moss about sea level, with soil and stone layers below. Smooth hill
+ * lighting from the curve gradient gives the hills form.
  *
  * Every hit keeps its boxel look: one material base colour per boxel and one
  * random brightness per boxel, with no dark contour seams. Distance blur

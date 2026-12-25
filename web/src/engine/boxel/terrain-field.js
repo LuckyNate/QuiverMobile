@@ -14,7 +14,7 @@
  *     slopeBound,          upper bound of |grad height| in metres per metre
  *     marchSlope,          slope the ray marcher steps with
  *     hasTone              true when the curve has a grass-tone noise
- *     hasBiome             true when the curve has a biome noise
+ *     hasBiome             true when the curve has a biome cell lookup
  *   }
  *
  * Elevation is in metres with sea level at 0. Boxel row `wy` covers
@@ -56,20 +56,15 @@
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
  *
  * The material of the top boxel of a column comes from its centre height h,
- * its slope, the curve's biome noise and its grass-tone noise:
+ * the curve's biome cell and its grass-tone noise:
  *
  *   in swamp, h <= SWAMP_MUD_HEIGHT -> swamp mud (almost black brown)
  *   in swamp                     -> swamp moss (dark green)
- *   slope >= ROCK_SLOPE          -> rock (steep faces and ridges)
- *   h >= SNOW_HEIGHT             -> snow (high gentle ground)
- *   h <= SAND_HEIGHT             -> sand (low valley floors)
- *   biome >= BIOME_GRAVEL        -> gravel (large gravel barrens)
- *   biome <= BIOME_DAMP,
- *     h <= BIOME_MUD_HEIGHT      -> mud (low damp biome ground)
- *   biome <= BIOME_DAMP          -> moss (high damp biome ground)
- *   tone > TONE_DRY              -> dry grass
- *   tone < TONE_LUSH             -> lush grass
- *   else                         -> grass
+ *   biome cell picks BIOME_SLOTS[slot]:
+ *     gravel, mud, moss, sand, snow, rock -> that material for the whole cell
+ *     grass                        -> grass with small dry/lush tone patches
+ *     dry grass                    -> dry grass with small lush tone patches
+ *     lush grass                   -> lush grass with small dry tone patches
  *
  * Below the top boxel: depth 1..SOIL_DEPTH is soil, then stone; under a rock
  * top: depth 1..ROCK_DEPTH is rock, then stone. Air has color 0.
@@ -86,9 +81,8 @@ import {
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
   STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
   SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR,
-  SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
-  ROCK_EDGE_SHIFT_Z, SAND_HEIGHT, SNOW_HEIGHT, BIOME_GRAVEL, BIOME_DAMP, BIOME_MUD_HEIGHT,
-  TONE_DRY, TONE_LUSH, SWAMP_MUD_HEIGHT, materialColor
+  SLOPE_SAMPLE_METRES, BIOME_SLOTS, TONE_PATCH_DRY, TONE_PATCH_LUSH,
+  SWAMP_MUD_HEIGHT, materialColor
 } from './boxel-spec.js';
 import {
   DEFAULT_CURVE, curveHasTone, curveHasBiome, curveMarchSlope, normalizeCurve
@@ -102,28 +96,33 @@ export function heightAt(x, z) {
 /** Largest possible slope of the default curve (metres per metre). */
 export const SLOPE_BOUND = DEFAULT_CURVE.slopeBound;
 
+/** Material id of a biome slot; an unknown slot is grass. Pure. */
+export function biomeMaterialFor(slot) {
+  return Number.isInteger(slot) && slot >= 0 && slot < BIOME_SLOTS.length ? BIOME_SLOTS[slot] : GRASS;
+}
+
+/** True for the three grass materials, which share tone patches. Pure. */
+const isGrass = material => material === GRASS || material === GRASS_DRY || material === GRASS_LUSH;
+
 /**
- * Surface material of a column at world metres (x, z) from its height,
- * slope and the curve's grass-tone noise. Pure.
+ * Surface material of a column at world metres (x, z) from its height, biome
+ * cell and the curve's grass-tone noise. Pure.
  */
-export function surfaceMaterialFor(curve, h, slope, x, z) {
+export function surfaceMaterialFor(curve, h, x, z) {
   const swamp = curve?.swamp;
   if (swamp && Math.hypot(x - swamp.x, z - swamp.z) <= swamp.radius + swamp.edge)
     return h <= SWAMP_MUD_HEIGHT ? SWAMP_MUD : SWAMP_MOSS;
+  const biome = biomeMaterialFor(curveHasBiome(curve) ? curve.biome(x, z) : 0);
+  if (!isGrass(biome)) return biome;
   const hasTone = curveHasTone(curve);
-  // Rock edges are broken up with the tone noise at a higher frequency.
-  const rough = hasTone ?
-    curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z) : 0;
-  if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) return ROCK;
-  if (h >= SNOW_HEIGHT) return SNOW;
-  if (h <= SAND_HEIGHT) return SAND;
-  const biome = curveHasBiome(curve) ? curve.biome(x, z) : 0;
-  if (biome >= BIOME_GRAVEL) return GRAVEL;
-  if (biome <= BIOME_DAMP) return h <= BIOME_MUD_HEIGHT ? MUD : MOSS;
   const tone = hasTone ? curve.tone(x, z) : 0;
-  if (tone > TONE_DRY) return GRASS_DRY;
-  if (tone < TONE_LUSH) return GRASS_LUSH;
-  return GRASS;
+  if (biome === GRASS) {
+    if (tone > TONE_PATCH_DRY) return GRASS_DRY;
+    if (tone < TONE_PATCH_LUSH) return GRASS_LUSH;
+    return GRASS;
+  }
+  if (biome === GRASS_DRY) return tone < TONE_PATCH_LUSH ? GRASS_LUSH : GRASS_DRY;
+  return tone > TONE_PATCH_DRY ? GRASS_DRY : GRASS_LUSH;
 }
 
 /**
@@ -226,9 +225,7 @@ export function fieldGradient(field, x, z, h0 = field.curve.heightMetres(x, z)) 
 
 /** Surface material of the column at world metres (x, z). Pure. */
 export function fieldSurfaceMaterial(field, x, z) {
-  const h = field.curve.heightMetres(x, z);
-  const [gx, gz] = fieldGradient(field, x, z, h);
-  return surfaceMaterialFor(field.curve, h, Math.hypot(gx, gz), x, z);
+  return surfaceMaterialFor(field.curve, field.curve.heightMetres(x, z), x, z);
 }
 
 /** Surface material of Planck column (wx, wz). Pure. */
@@ -256,9 +253,9 @@ export function fieldSolidAt(field, wx, wy, wz) {
 
 /**
  * GLSL twin of a field: the curve's `float terrainHeight(vec2 p)`, the boxel
- * color constants, the slope and surface material rule, `layerColor` and
- * `int baseColor(ivec3 c)` (`0` is air). `P` must already be defined in the
- * shader. Pure.
+ * color constants, the biome table, the surface material rule, `layerColor`
+ * and `int baseColor(ivec3 c)` (`0` is air). `P` must already be defined in
+ * the shader. Pure.
  */
 export function fieldGlsl(field) {
   const tone = curveHasTone(field.curve) ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
@@ -284,30 +281,30 @@ const int SOIL_DEPTH = ${SOIL_DEPTH};
 const int ROCK_DEPTH = ${ROCK_DEPTH};
 const float FLOOR = ${glFloat(field.floorMetres ?? 0)}; // elevation of boxel row 0
 
-// Gradient of the smooth curve at p (metres per metre), forward differences.
-// h0 is terrainHeight(p) when the caller already has it.
-vec2 terrainGrad(vec2 p, float h0) {
-  float e = ${glFloat(SLOPE_SAMPLE_METRES)};
-  return vec2(terrainHeight(p + vec2(e, 0.0)) - h0, terrainHeight(p + vec2(0.0, e)) - h0) / e;
+// Material id of a biome slot; an unknown slot is grass.
+int biomeMaterial(int slot) {
+${BIOME_SLOTS.map((m, i) => `  if (slot == ${i}) return ${m};`).join('\n')}
+  return ${GRASS};
 }
 
-// Surface material id of a column centred at p from height (metres), slope
-// (metres per metre) and the grass-tone noise.
-int surfaceMaterial(vec2 p, float h, float slope) {
-${swampRule}  float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
-  if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(ROCK_SLOPE)}) return ${ROCK};
-  if (h >= ${glFloat(SNOW_HEIGHT)}) return ${SNOW};
-  if (h <= ${glFloat(SAND_HEIGHT)}) return ${SAND};
-  float biome = curveBiome(p);
-  if (biome >= ${glFloat(BIOME_GRAVEL)}) return ${GRAVEL};
-  if (biome <= ${glFloat(BIOME_DAMP)}) {
-    if (h <= ${glFloat(BIOME_MUD_HEIGHT)}) return ${MUD};
-    return ${MOSS};
+// Surface material id of a column centred at p from height (metres), biome
+// cell and the grass-tone noise.
+int surfaceMaterial(vec2 p, float h) {
+${swampRule}  int biome = biomeMaterial(int(curveBiome(p) + 0.5));
+  if (biome == ${GRASS}) {
+    if (curveTone(p) > ${glFloat(TONE_PATCH_DRY)}) return ${GRASS_DRY};
+    if (curveTone(p) < ${glFloat(TONE_PATCH_LUSH)}) return ${GRASS_LUSH};
+    return ${GRASS};
   }
-  float tone = curveTone(p);
-  if (tone > ${glFloat(TONE_DRY)}) return ${GRASS_DRY};
-  if (tone < ${glFloat(TONE_LUSH)}) return ${GRASS_LUSH};
-  return ${GRASS};
+  if (biome == ${GRASS_DRY}) {
+    if (curveTone(p) < ${glFloat(TONE_PATCH_LUSH)}) return ${GRASS_LUSH};
+    return ${GRASS_DRY};
+  }
+  if (biome == ${GRASS_LUSH}) {
+    if (curveTone(p) > ${glFloat(TONE_PATCH_DRY)}) return ${GRASS_DRY};
+    return ${GRASS_LUSH};
+  }
+  return biome;
 }
 
 // Color (0xRRGGBB) of a terrain boxel at depth cells below the column top
@@ -342,8 +339,7 @@ int baseColor(ivec3 c) {
   int h = int(floor((hm - FLOOR) / P + 0.5));
   int depth = h - 1 - c.y;
   if (depth < 0) return 0;
-  vec2 grad = terrainGrad(ctr, hm);
-  int surf = surfaceMaterial(ctr, hm, length(grad));
+  int surf = surfaceMaterial(ctr, hm);
   return layerColor(surf, depth, 0);
 }`;
 }

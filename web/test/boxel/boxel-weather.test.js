@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SNOW_HEIGHT, SNOW_CELL_METRES, SNOW_FALL_SPAN_METRES, SNOW_FALL_METRES_PER_SECOND,
+  SNOW, SNOW_CELL_METRES, SNOW_FALL_SPAN_METRES, SNOW_FALL_METRES_PER_SECOND,
   WEATHER_BLEND_SECONDS, WEATHER_RAIN_COLOR, WEATHER_SNOW_COLOR,
   SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
-import {DEFAULT_FIELD, heightAt} from '../../src/engine/boxel/terrain-field.js';
+import {DEFAULT_FIELD, fieldSurfaceMaterial} from '../../src/engine/boxel/terrain-field.js';
 import {BoxelWeather, weatherTargetFor} from '../../src/engine/boxel/boxel-weather.js';
 import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 
-/** First point on a grid where the seeded terrain stands above the snow height. */
+/** First point on a grid inside a snow biome where the weather is snow. */
 function findSnow() {
-  for (let z = -100; z <= 100; z += 0.5) for (let x = -100; x <= 100; x += 0.5)
-    if (heightAt(x, z) >= SNOW_HEIGHT && weatherTargetFor(DEFAULT_FIELD, x, z).snow === 1) return {x, z};
+  for (let z = -10000; z <= 10000; z += 200) for (let x = -10000; x <= 10000; x += 200)
+    if (weatherTargetFor(DEFAULT_FIELD, x, z).snow === 1 && fieldSurfaceMaterial(DEFAULT_FIELD, x, z) === SNOW)
+      return {x, z};
   return null;
 }
 

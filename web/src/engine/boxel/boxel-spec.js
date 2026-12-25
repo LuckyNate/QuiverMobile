@@ -27,13 +27,13 @@
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
  * boxel row 1250 at 8 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
- * from its elevation, slope and two noises: steep ground is rock, high gentle
- * ground is snow, low ground is sand, large biome regions from a low-frequency
- * biome noise are gravel barrens, damp low ground is mud and damp high ground
- * is moss, and the other ground is grass in three tones (plain, dry, lush).
- * A swamp basin at about sea level is almost black brown swamp mud and dark
- * green swamp moss, with about half of its floor shallow water and half land
- * within a few boxels of the water surface.
+ * from its biome cell: the world is cut into jittered cells of about 1 km² and
+ * each cell picks one biome slot from `BIOME_SLOTS` (grass in three tones,
+ * gravel, mud, moss, sand, snow or rock), so each biome fills its own region.
+ * Grass biomes show small dry and lush grass tone patches. A swamp basin at
+ * about sea level is almost black brown swamp mud and dark green swamp moss,
+ * with about half of its floor shallow water and half land within a few boxels
+ * of the water surface.
  * Particle weather follows the terrain: rain over swamp mud and moss, snow
  * over snow ground. Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
  * rock top come `ROCK_DEPTH` rock boxels and then stone.
@@ -234,6 +234,15 @@ export const MUD = 10;
 export const MOSS = 11;
 export const SWAMP_MUD = 12;
 export const SWAMP_MOSS = 13;
+/**
+ * Biome slots: one terrain material per slot. The world is cut into jittered
+ * cells of about 1 km² and each cell picks one slot from the seed hash, so
+ * each biome fills its own region. Grass slots repeat so the grass family is
+ * more common than each barren, wet or cold biome.
+ */
+export const BIOME_SLOTS = Object.freeze([
+  GRASS, GRASS, GRASS, GRASS_LUSH, GRASS_LUSH, GRASS_DRY, GRASS_DRY, GRAVEL, MUD, MOSS, SAND, SNOW, ROCK
+]);
 
 /** sRGB hex colors of solid terrain boxels (`0xRRGGBB`). */
 export const GRASS_COLOR = 0x307829;
@@ -272,34 +281,15 @@ export const ROCK_DEPTH_METRES = 0.20;
 export const ROCK_DEPTH = Math.max(1, Math.round(ROCK_DEPTH_METRES / PLANCK_METRES));
 
 /** Surface material thresholds of the terrain color rule. */
-/** Step in metres of the forward difference that measures the terrain slope. */
+/** Step in metres of the forward difference that measures the terrain slope (hill light and gradient queries). */
 export const SLOPE_SAMPLE_METRES = 0.35;
-/** Slope (metres per metre) at or above which the surface is rock. */
-export const ROCK_SLOPE = 0.46;
 /**
- * Rock edges are broken up with the grass-tone noise sampled at a higher
- * frequency: rock where slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE.
+ * Grass-tone patches inside grass biomes: tone above this value is a dry grass
+ * patch and tone below TONE_PATCH_LUSH is a lush grass patch, so each grass
+ * biome stays mostly its own tone with small patches of the other tones.
  */
-export const ROCK_EDGE_AMOUNT = 0.10;
-export const ROCK_EDGE_SCALE = 4.5;
-export const ROCK_EDGE_SHIFT_X = 100;
-export const ROCK_EDGE_SHIFT_Z = -60;
-/** Height in metres at or below which low ground is sand. */
-export const SAND_HEIGHT = 5.9;
-/** Height in metres at or above which gentle ground is snow. */
-export const SNOW_HEIGHT = 12.0;
-/**
- * Biome noise of large regions (about 50 m): at or above BIOME_GRAVEL is a
- * gravel barren; at or below BIOME_DAMP is a damp biome, mud where
- * h <= BIOME_MUD_HEIGHT and moss above; the band between is grass in tones.
- */
-export const BIOME_GRAVEL = 0.30;
-export const BIOME_DAMP = -0.32;
-export const BIOME_MUD_HEIGHT = 9.6;
-/** Grass-tone noise above this value is dry grass. */
-export const TONE_DRY = 0.15;
-/** Grass-tone noise below this value is lush grass. */
-export const TONE_LUSH = -0.25;
+export const TONE_PATCH_DRY = 0.45;
+export const TONE_PATCH_LUSH = -0.50;
 
 /**
  * Swamp basin: a flat floor about sea level at (SWAMP_X, SWAMP_Z), so about
@@ -505,7 +495,7 @@ export const PLAYER_PITCH_LIMIT = 1.56;
 export const PLAYER_FLY_RISE_SPEED = 10;
 export const PLAYER_GROUND_TOLERANCE_METRES = 0.00001;
 export const PLAYER_AIR_STEP_SLOP_METRES = 0.001;
-/** Home position and look: a lush grassy rise that faces a rocky, snow-capped hill. */
+/** Home position and look: a grassy rise in a lush grass biome, facing a hill. */
 export const HOME_X = 4;
 export const HOME_Z = -4;
 export const HOME_YAW = 3.67;

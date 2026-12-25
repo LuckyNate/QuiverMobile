@@ -16,7 +16,7 @@
  *
  *   heightMetres(x, z)  curve height in metres at world metres (x, z)
  *   tone(x, z)          grass-tone noise in [-1, 1] (optional)
- *   biome(x, z)         biome noise in [-1, 1] for large regions (optional)
+ *   biome(x, z)         biome slot index for the ~1 km² biome cell at (x, z) (optional)
  *   glsl()              GLSL that defines `float terrainHeight(vec2 p)` and,
  *                       when the curve has them, `float curveTone(vec2 p)`
  *                       and `float curveBiome(vec2 p)`
@@ -38,8 +38,9 @@
  * `SWAMP_RELIEF_METRES` times value noise, which leaves about half the floor
  * under shallow sea water and half above it. The swamp blends into the hills
  * over a ring from `SWAMP_RADIUS_METRES` to `SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES`.
- * A low-frequency biome noise in `curveBiome` (about 50 m regions) picks
- * large gravel, mud and moss biome regions in the surface rule.
+ * `curveBiome` cuts the world into jittered Voronoi cells about 1 km across
+ * (about 1 km² each) and picks one biome slot per cell from the seed hash, so
+ * the surface rule gives each cell one biome material.
  * `curveLattice`, `curveNoise`, `curveShelf`, `curveShelfMetres`,
  * `curveSwampMask`, `curveSwampHeight`, `curveHeightMetres`, `curveTone`,
  * `curveBiome` and `curveGlsl` are the pure functions that read a seeded
@@ -52,7 +53,8 @@
 import {
   TERRAIN_SEED, WORLD_FLOOR_METRES, HOME_X, HOME_Z,
   SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_LEVEL_METRES,
-  SWAMP_RELIEF_METRES, SWAMP_NOISE_FREQUENCY, SWAMP_NOISE_OFFSET_X, SWAMP_NOISE_OFFSET_Z
+  SWAMP_RELIEF_METRES, SWAMP_NOISE_FREQUENCY, SWAMP_NOISE_OFFSET_X, SWAMP_NOISE_OFFSET_Z,
+  BIOME_SLOTS
 } from './boxel-spec.js';
 
 /** Mean height of the seeded curve in metres. */
@@ -104,10 +106,15 @@ export const CURVE_SWAMP_BOUND_SAMPLE_METRES = 0.5;
 export const CURVE_TONE_FREQUENCY = 0.085;
 export const CURVE_TONE_OFFSET_X = 31.4;
 export const CURVE_TONE_OFFSET_Z = -17.2;
-/** Biome noise frequency (cycles per metre, about 50 m regions) and offsets. */
-export const CURVE_BIOME_FREQUENCY = 0.02;
-export const CURVE_BIOME_OFFSET_X = 7.4;
-export const CURVE_BIOME_OFFSET_Z = -5.2;
+/**
+ * Biome cells: jittered Voronoi cells `CURVE_BIOME_CELL_METRES` wide (about
+ * 1 km² each), points jittered by `CURVE_BIOME_JITTER` of a cell, grid offset
+ * in cells.
+ */
+export const CURVE_BIOME_CELL_METRES = 1000;
+export const CURVE_BIOME_JITTER = 0.7;
+export const CURVE_BIOME_OFFSET_X = 1.343;
+export const CURVE_BIOME_OFFSET_Z = 1.301;
 
 /** FNV-1a hash of a seed text as an unsigned 32-bit integer. */
 export function seedHash(text) {
@@ -203,9 +210,32 @@ export function curveTone(curve, x, z) {
   return curveNoise(curve, x * curve.toneFrequency + curve.toneOffsetX, z * curve.toneFrequency + curve.toneOffsetZ);
 }
 
-/** Seeded biome noise in [-1, 1] for large regions. Pure. */
+/**
+ * Biome slot index in [0, BIOME_SLOTS.length) of the biome cell that holds
+ * world metres (x, z). Jittered Voronoi cells of `biomeCellMetres`; the
+ * nearest cell point wins and its cell hash picks the slot. Pure.
+ */
 export function curveBiome(curve, x, z) {
-  return curveNoise(curve, x * curve.biomeFrequency + curve.biomeOffsetX, z * curve.biomeFrequency + curve.biomeOffsetZ);
+  const span = curve.biomeCellMetres;
+  const qx = x / span + curve.biomeOffsetX, qz = z / span + curve.biomeOffsetZ;
+  const bx = Math.floor(qx), bz = Math.floor(qz);
+  const jitter = curve.biomeJitter * 0.5;
+  let best = Infinity, bestX = bx, bestZ = bz;
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const cx = bx + dx, cz = bz + dz;
+    const px = cx + 0.5 + jitter * curveLattice(curve, cx, cz);
+    const pz = cz + 0.5 + jitter * curveLattice(curve, cx + 97, cz + 53);
+    const ex = px - qx, ez = pz - qz;
+    const d = ex * ex + ez * ez;
+    if (d < best) {
+      best = d;
+      bestX = cx;
+      bestZ = cz;
+    }
+  }
+  const count = BIOME_SLOTS.length;
+  const v = curveLattice(curve, bestX + 211, bestZ + 131);
+  return Math.min(count - 1, Math.floor((v * 0.5 + 0.5) * count));
 }
 
 /** GLSL twin of a seeded curve record: `terrainHeight`, `curveTone` and `curveBiome`. Pure. */
@@ -273,7 +303,26 @@ float curveTone(vec2 p) {
 }
 
 float curveBiome(vec2 p) {
-  return curveNoise(p * ${glFloat(curve.biomeFrequency)} + vec2(${glFloat(curve.biomeOffsetX)}, ${glFloat(curve.biomeOffsetZ)}));
+  vec2 q = p / ${glFloat(curve.biomeCellMetres)} + vec2(${glFloat(curve.biomeOffsetX)}, ${glFloat(curve.biomeOffsetZ)});
+  vec2 base = floor(q);
+  float best = 1e9;
+  vec2 bestCell = base;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 cell = base + vec2(float(i), float(j));
+      vec2 point = cell + vec2(
+        0.5 + ${glFloat(curve.biomeJitter * 0.5)} * curveLattice(ivec2(cell)),
+        0.5 + ${glFloat(curve.biomeJitter * 0.5)} * curveLattice(ivec2(cell) + ivec2(97, 53)));
+      vec2 d = point - q;
+      float dist = dot(d, d);
+      if (dist < best) {
+        best = dist;
+        bestCell = cell;
+      }
+    }
+  }
+  float v = curveLattice(ivec2(bestCell) + ivec2(211, 131));
+  return min(${glFloat(BIOME_SLOTS.length - 1)}, floor((v * 0.5 + 0.5) * ${glFloat(BIOME_SLOTS.length)}));
 }`;
 }
 
@@ -321,9 +370,10 @@ export function normalizeCurve(curve) {
  * @param {number} [options.toneFrequency] grass-tone noise frequency
  * @param {number} [options.toneOffsetX]
  * @param {number} [options.toneOffsetZ]
- * @param {number} [options.biomeFrequency] biome noise frequency
- * @param {number} [options.biomeOffsetX]
- * @param {number} [options.biomeOffsetZ]
+ * @param {number} [options.biomeCellMetres] biome cell width in metres
+ * @param {number} [options.biomeJitter] biome cell point jitter, 0 to 1
+ * @param {number} [options.biomeOffsetX] biome grid offset in cells
+ * @param {number} [options.biomeOffsetZ] biome grid offset in cells
  * @param {number} [options.swampX] swamp centre X in metres
  * @param {number} [options.swampZ] swamp centre Z in metres
  * @param {number} [options.swampRadius] flat swamp floor radius in metres
@@ -343,7 +393,8 @@ export function createSeededCurve({
   floorMetres = WORLD_FLOOR_METRES, anchorX = HOME_X, anchorZ = HOME_Z,
   base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
   toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z,
-  biomeFrequency = CURVE_BIOME_FREQUENCY, biomeOffsetX = CURVE_BIOME_OFFSET_X, biomeOffsetZ = CURVE_BIOME_OFFSET_Z,
+  biomeCellMetres = CURVE_BIOME_CELL_METRES, biomeJitter = CURVE_BIOME_JITTER,
+  biomeOffsetX = CURVE_BIOME_OFFSET_X, biomeOffsetZ = CURVE_BIOME_OFFSET_Z,
   swampX = SWAMP_X, swampZ = SWAMP_Z, swampRadius = SWAMP_RADIUS_METRES,
   swampEdge = SWAMP_EDGE_METRES, swampLevel = SWAMP_LEVEL_METRES,
   swampRelief = SWAMP_RELIEF_METRES, swampFrequency = SWAMP_NOISE_FREQUENCY,
@@ -363,8 +414,9 @@ export function createSeededCurve({
   }
   if (!(toneFrequency > 0))
     throw new RangeError('SeededCurve toneFrequency must be > 0');
-  if (!(biomeFrequency > 0) || !Number.isFinite(biomeOffsetX) || !Number.isFinite(biomeOffsetZ))
-    throw new RangeError('SeededCurve biome needs frequency > 0 and finite offsets');
+  if (!(biomeCellMetres > 0) || !(biomeJitter >= 0 && biomeJitter <= 1) ||
+      !Number.isFinite(biomeOffsetX) || !Number.isFinite(biomeOffsetZ))
+    throw new RangeError('SeededCurve biome needs cellMetres > 0, jitter in [0, 1] and finite offsets');
   if (!Array.isArray(shelf))
     throw new TypeError('SeededCurve shelf must be an array');
   for (const w of shelf) {
@@ -465,7 +517,8 @@ export function createSeededCurve({
     toneFrequency,
     toneOffsetX,
     toneOffsetZ,
-    biomeFrequency,
+    biomeCellMetres,
+    biomeJitter,
     biomeOffsetX,
     biomeOffsetZ,
     swamp: Object.freeze({

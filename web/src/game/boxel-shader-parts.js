@@ -50,7 +50,7 @@ float heightAt(vec2 p) {
 }
 
 // Gradient of the height field at p (metres per metre), forward differences
-// over SLOPE_SAMPLE_METRES, like terrainGrad but through heightAt.
+// over SLOPE_SAMPLE_METRES, through heightAt.
 vec2 heightGrad(vec2 p, float h0) {
   float e = ${Number(SLOPE_SAMPLE_METRES).toFixed(2)};
   return vec2(heightAt(p + vec2(e, 0.0)) - h0, heightAt(p + vec2(0.0, e)) - h0) / e;
@@ -428,9 +428,8 @@ export class BoxelMainSource {
     vec2 ctr = (vec2(hit.cell.xz) + 0.5) * cw;
     float hm = heightAt(ctr);
     vec2 grad = heightGrad(ctr, hm);
-    float slope = length(grad);
     float lit = hillLight(grad);
-    int surf = surfaceMaterial(ctr, hm, slope);
+    int surf = surfaceMaterial(ctr, hm);
     int hc = int(floor((hm - FLOOR) / cw + 0.5));
     int depth = hc - 1 - hit.cell.y;
     // One boxel, one colour: a hit draws the colour property of the boxel it

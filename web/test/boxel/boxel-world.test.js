@@ -10,8 +10,7 @@ import {
   SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS,
   MAX_COLOR, materialColor, colorRgb,
-  SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
-  SAND_HEIGHT, SNOW_HEIGHT, BIOME_GRAVEL, BIOME_DAMP, BIOME_MUD_HEIGHT, TONE_DRY, TONE_LUSH,
+  SLOPE_SAMPLE_METRES, BIOME_SLOTS, TONE_PATCH_DRY, TONE_PATCH_LUSH,
   SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_RELIEF_METRES, SWAMP_MUD_HEIGHT,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
@@ -23,7 +22,7 @@ import {
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, heightAt, fieldHeightBoxels, fieldSurfaceAt, fieldSurfaceMaterial,
-  fieldGradient, fieldColorAt, fieldSolidAt, fieldColumnTop, fieldColumnTopMetres, fieldGlsl,
+  fieldColorAt, fieldSolidAt, fieldColumnTop, fieldColumnTopMetres, fieldGlsl,
   fieldSeaLevelBoxels, fieldSeaAt, fieldSeaDepthMetres
 } from '../../src/engine/boxel/terrain-field.js';
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
@@ -165,8 +164,7 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   // The GLSL twin answers the same boxel colors from one color rule.
   const glsl = fieldGlsl(f);
   assert.match(glsl, /int baseColor\(ivec3 c\)/);
-  assert.match(glsl, /vec2 terrainGrad\(vec2 p, float h0\)/);
-  assert.match(glsl, /int surfaceMaterial\(vec2 p, float h, float slope\)/);
+  assert.match(glsl, /int surfaceMaterial\(vec2 p, float h\)/);
   assert.match(glsl, /int layerColor\(int surface, int depth, int level\)/);
   for (const [name, color] of [['GRASS_COLOR', GRASS_COLOR], ['GRASS_DRY_COLOR', GRASS_DRY_COLOR],
     ['GRASS_LUSH_COLOR', GRASS_LUSH_COLOR], ['SOIL_COLOR', SOIL_COLOR], ['STONE_COLOR', STONE_COLOR],
@@ -178,42 +176,38 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.ok(glsl.includes(`if (distance(p, vec2(${f1(SWAMP_X)}, ${f1(SWAMP_Z)})) <= ${f1(SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES)}) {`));
   assert.ok(glsl.includes(`if (h <= ${f1(SWAMP_MUD_HEIGHT)}) return ${SWAMP_MUD};`));
   assert.ok(glsl.includes(`return ${SWAMP_MOSS};`));
-  assert.ok(glsl.includes(`float rough = curveTone(p * ${f1(ROCK_EDGE_SCALE)} + vec2(${f1(ROCK_EDGE_SHIFT_X)}, ${f1(ROCK_EDGE_SHIFT_Z)}));`));
-  assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(ROCK_SLOPE)}) return ${ROCK};`));
-  assert.ok(glsl.includes(`if (h >= ${f1(SNOW_HEIGHT)}) return ${SNOW};`));
-  assert.ok(glsl.includes(`if (h <= ${f1(SAND_HEIGHT)}) return ${SAND};`));
-  assert.ok(glsl.includes('float biome = curveBiome(p);'));
-  assert.ok(glsl.includes(`if (biome >= ${f1(BIOME_GRAVEL)}) return ${GRAVEL};`));
-  assert.ok(glsl.includes(`if (biome <= ${f1(BIOME_DAMP)}) {`));
-  assert.ok(glsl.includes(`if (h <= ${f1(BIOME_MUD_HEIGHT)}) return ${MUD};`));
-  assert.ok(glsl.includes(`return ${MOSS};`));
-  assert.ok(glsl.includes(`if (tone > ${f1(TONE_DRY)}) return ${GRASS_DRY};`));
-  assert.ok(glsl.includes(`if (tone < ${f1(TONE_LUSH)}) return ${GRASS_LUSH};`));
+  assert.ok(glsl.includes('int biomeMaterial(int slot) {'));
+  for (let i = 0; i < BIOME_SLOTS.length; i++)
+    assert.ok(glsl.includes(`  if (slot == ${i}) return ${BIOME_SLOTS[i]};`), 'biome slot ' + i + ' is in the shader');
+  assert.ok(glsl.includes(`  return ${GRASS};`));
+  assert.ok(glsl.includes('int biome = biomeMaterial(int(curveBiome(p) + 0.5));'));
+  assert.ok(glsl.includes(`if (curveTone(p) > ${f1(TONE_PATCH_DRY)}) return ${GRASS_DRY};`));
+  assert.ok(glsl.includes(`if (curveTone(p) < ${f1(TONE_PATCH_LUSH)}) return ${GRASS_LUSH};`));
 });
 
-test('terrain surface materials vary with height, slope, biome and grass tone across the seeded world', () => {
+test('terrain surface materials come from the biome cell, with grass tone patches and the swamp', () => {
   const f = DEFAULT_FIELD;
   const found = new Map();
-  for (let z = -70; z <= 70; z += 1.5) for (let x = -70; x <= 70; x += 1.5) {
+  const checkRule = (x, z) => {
     const h = f.curve.heightMetres(x, z);
-    const [gx, gz] = fieldGradient(f, x, z, h);
-    const slope = Math.hypot(gx, gz);
     const tone = f.curve.tone(x, z);
-    const biome = f.curve.biome(x, z);
-    const rough = f.curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z);
+    const biome = BIOME_SLOTS[f.curve.biome(x, z)];
     const m = fieldSurfaceMaterial(f, x, z);
     if (Math.hypot(x - SWAMP_X, z - SWAMP_Z) <= SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES)
       assert.equal(m, h <= SWAMP_MUD_HEIGHT ? SWAMP_MUD : SWAMP_MOSS, 'swamp ground is swamp mud or swamp moss');
-    else if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
-    else if (h >= SNOW_HEIGHT) assert.equal(m, SNOW, 'high gentle ground is snow');
-    else if (h <= SAND_HEIGHT) assert.equal(m, SAND, 'low ground is sand');
-    else if (biome >= BIOME_GRAVEL) assert.equal(m, GRAVEL, 'high biome noise is gravel');
-    else if (biome <= BIOME_DAMP) assert.equal(m, h <= BIOME_MUD_HEIGHT ? MUD : MOSS, 'low damp biome ground is mud and high damp ground is moss');
-    else if (tone > TONE_DRY) assert.equal(m, GRASS_DRY, 'dry grass tones');
-    else if (tone < TONE_LUSH) assert.equal(m, GRASS_LUSH, 'lush grass tones');
-    else assert.equal(m, GRASS, 'plain grass');
-    if (!found.has(m)) found.set(m, {x, z, h, slope, tone, biome});
-  }
+    else if (biome === GRASS)
+      assert.equal(m, tone > TONE_PATCH_DRY ? GRASS_DRY : tone < TONE_PATCH_LUSH ? GRASS_LUSH : GRASS, 'plain grass biome with tone patches');
+    else if (biome === GRASS_DRY)
+      assert.equal(m, tone < TONE_PATCH_LUSH ? GRASS_LUSH : GRASS_DRY, 'dry grass biome with lush patches');
+    else if (biome === GRASS_LUSH)
+      assert.equal(m, tone > TONE_PATCH_DRY ? GRASS_DRY : GRASS_LUSH, 'lush grass biome with dry patches');
+    else assert.equal(m, biome, 'bare and rock biomes keep their material');
+    if (!found.has(m)) found.set(m, {x, z});
+  };
+  // Every sample over 12 km follows the rule, and all eleven surfaces appear.
+  for (let z = -6000; z <= 6000; z += 50) for (let x = -6000; x <= 6000; x += 50) checkRule(x, z);
+  for (let z = SWAMP_Z - SWAMP_RADIUS_METRES; z <= SWAMP_Z + SWAMP_RADIUS_METRES; z += 1)
+    for (let x = SWAMP_X - SWAMP_RADIUS_METRES; x <= SWAMP_X + SWAMP_RADIUS_METRES; x += 1) checkRule(x, z);
   for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS])
     assert.ok(found.has(m), 'the default world shows material ' + m);
   // A sampled column of each kind has the matching boxel colors and layers.
@@ -239,43 +233,57 @@ test('terrain surface materials vary with height, slope, biome and grass tone ac
   assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
 });
 
-test('gravel, mud and moss form large biome patches from the biome noise', () => {
+test('biomes are cells of about a square kilometre that pick one terrain material each', () => {
   const f = DEFAULT_FIELD;
-  const step = 1, lo = -70, hi = 70, side = Math.round((hi - lo) / step) + 1;
-  const grid = new Uint8Array(side * side);
+  const curve = f.curve;
+  const step = 50, lo = -6000, hi = 6000, side = Math.round((hi - lo) / step) + 1;
+  const slots = new Int8Array(side * side);
   const count = new Map();
   for (let iz = 0; iz < side; iz++) for (let ix = 0; ix < side; ix++) {
-    const m = fieldSurfaceMaterial(f, lo + ix * step, lo + iz * step);
-    grid[ix + side * iz] = m;
-    count.set(m, (count.get(m) || 0) + 1);
+    const slot = curve.biome(lo + ix * step, lo + iz * step);
+    assert.ok(Number.isInteger(slot) && slot >= 0 && slot < BIOME_SLOTS.length, 'a biome slot is an integer in range');
+    slots[ix + side * iz] = slot;
+    count.set(slot, (count.get(slot) || 0) + 1);
   }
-  for (const m of [GRAVEL, MUD, MOSS]) {
-    assert.ok((count.get(m) || 0) / grid.length >= 0.04, `biome material ${m} covers a good chunk of the world`);
-    const seen = new Uint8Array(grid.length);
-    let span = 0;
-    for (let i = 0; i < grid.length; i++) {
-      if (seen[i] || grid[i] !== m) continue;
-      seen[i] = 1;
-      const stack = [i];
-      let minX = side, maxX = 0, minZ = side, maxZ = 0;
-      while (stack.length) {
-        const k = stack.pop();
-        const x = k % side, z = (k - x) / side;
-        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-        minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx, nz = z + dz;
-          if (nx < 0 || nz < 0 || nx >= side || nz >= side) continue;
-          const nk = nx + side * nz;
-          if (seen[nk] || grid[nk] !== m) continue;
-          seen[nk] = 1;
-          stack.push(nk);
-        }
+  assert.equal(count.size, BIOME_SLOTS.length, 'every biome slot fills at least one cell over 12 km');
+  // Each slot fills a region at least half a kilometre across.
+  const seen = new Uint8Array(slots.length);
+  const spans = new Map();
+  for (let i = 0; i < slots.length; i++) {
+    if (seen[i]) continue;
+    const slot = slots[i];
+    seen[i] = 1;
+    const stack = [i];
+    let minX = side, maxX = 0, minZ = side, maxZ = 0;
+    while (stack.length) {
+      const k = stack.pop();
+      const x = k % side, z = (k - x) / side;
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, nz = z + dz;
+        if (nx < 0 || nz < 0 || nx >= side || nz >= side) continue;
+        const nk = nx + side * nz;
+        if (seen[nk] || slots[nk] !== slot) continue;
+        seen[nk] = 1;
+        stack.push(nk);
       }
-      span = Math.max(span, (maxX - minX + 1) * step, (maxZ - minZ + 1) * step);
     }
-    assert.ok(span >= 20, `biome material ${m} forms a patch at least 20 m across (${span} m)`);
+    const span = Math.max((maxX - minX + 1) * step, (maxZ - minZ + 1) * step);
+    spans.set(slot, Math.max(spans.get(slot) || 0, span));
   }
+  for (let slot = 0; slot < BIOME_SLOTS.length; slot++)
+    assert.ok((spans.get(slot) || 0) >= 500, `biome slot ${slot} forms a region at least 500 m across (${spans.get(slot)} m)`);
+  // Biome borders are far apart, so the cells stay compartmentalized.
+  let changes = 0, adj = 0;
+  for (let iz = 0; iz < side; iz++) for (let ix = 0; ix < side - 1; ix++) {
+    adj++;
+    if (slots[ix + side * iz] !== slots[ix + 1 + side * iz]) changes++;
+  }
+  assert.ok(changes / adj < 0.15, `biome borders are far apart (change fraction ${(changes / adj).toFixed(3)})`);
+  // The home cell is lush grass, and home ground is lush grass.
+  assert.equal(BIOME_SLOTS[curve.biome(HOME_X, HOME_Z)], GRASS_LUSH);
+  assert.equal(fieldSurfaceMaterial(f, HOME_X, HOME_Z), GRASS_LUSH);
 });
 
 test('the swamp basin is about half water and half land within a few boxels of the water surface', () => {
