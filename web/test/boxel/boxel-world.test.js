@@ -208,6 +208,8 @@ test('terrain spans about -100 m to +100 m around sea level 0 and the sea fills 
   assert.ok(src.includes('if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);'));
   assert.ok(!src.includes('mix(c, vec3(0.06, 0.26, 0.34), 0.55)'), 'the underwater filter keeps grain and material contrast');
   assert.ok(src.includes('return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;'));
+  assert.ok(src.includes('ivec2 fineCol = ivec2(floor(finePos / P));') && src.includes('int texCol = baseColor(texel);'), 'the procedural boxel texture paints one field-coloured square per 2 cm boxel');
+  assert.ok(src.includes('cellCol *= 1.0 + (hashCell(texel, 0) - 0.5) * 0.16 * gfade;'), 'each boxel square gets its own random brightness');
   assert.ok(src.includes('if (clear <= c * 3.0) {'), 'the probe margin covers a coarse column top on a steep slope');
   assert.ok(src.includes('float s = (clear - c * 3.0) / (SLOPE - rd.y);'), 'steps land on the probe band edge so no crest slips between samples');
 });

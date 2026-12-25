@@ -184,7 +184,9 @@ test('BoxelTile gives exact boxel columns and colored greedy Mixels for one tile
   assert.equal(tileContains(tile, tile.originX, tile.originZ), true);
   assert.equal(tileContains(tile, tile.originX + 7, tile.originZ + 7), true);
   assert.equal(tileContains(tile, tile.originX - 1, tile.originZ), false);
-  // Greedy Mixels cover every solid boxel exactly once and carry its color.
+  // Big greedy Mixels cover every solid boxel exactly once, span layers, and
+  // carry one picked top-boxel color. The procedural boxel texture paints the
+  // per-boxel colors and brightness on top.
   const boxes = tileMixels(field, tile);
   const again = tileMixels(field, buildTile(field, {level: 0, tx: -1, tz: 2, cells: 8}));
   assert.deepEqual(
@@ -192,23 +194,32 @@ test('BoxelTile gives exact boxel columns and colored greedy Mixels for one tile
     boxes.map(b => [b.x, b.y, b.z, b.w, b.h, b.l, b.color]),
     'Mixels are a pure derivation of field and tile');
   let volume = 0;
-  const covered = new Map();
+  const covered = new Set();
+  let spansLayers = 0;
   for (const b of boxes) {
     assert.ok(b.w > 0 && b.h > 0 && b.l > 0);
     assert.ok(PALETTE.has(b.color), 'every solid Mixel has a terrain boxel color');
+    assert.equal(b.color, tileColorAt(field, tile, b.x, b.y + b.h - 1, b.z), 'Mixel color is picked from its top boxel');
     volume += b.w * b.h * b.l;
+    let mixed = false;
     for (let y = 0; y < b.h; y++) for (let z = 0; z < b.l; z++) for (let x = 0; x < b.w; x++) {
-      const k = (b.x + x) + ',' + (b.y + y) + ',' + (b.z + z);
+      const wx = b.x + x, wy = b.y + y, wz = b.z + z;
+      const k = wx + ',' + wy + ',' + wz;
       assert.ok(!covered.has(k), 'no boxel is covered twice');
-      covered.set(k, b.color);
+      covered.add(k);
+      const c = tileColorAt(field, tile, wx, wy, wz);
+      assert.notEqual(c, 0, 'every Mixel boxel is solid');
+      if (y === 0) mixed = true;
+      if (c !== b.color) mixed = true;
     }
+    if (mixed) spansLayers++;
   }
   assert.equal(volume, tile.solidBoxels);
-  for (const [k, color] of covered) {
-    const [wx, wy, wz] = k.split(',').map(Number);
-    assert.equal(tileColorAt(field, tile, wx, wy, wz), color, 'Mixel color equals the boxel color');
-  }
+  assert.equal(covered.size, tile.solidBoxels, 'Mixels cover every solid boxel exactly once');
+  assert.ok(spansLayers > 0, 'big Mixels span layers and colours; the texture paints the boxels');
   assert.ok(boxes.length < tile.sizeBoxels * tile.sizeBoxels, 'greedy merge gives fewer boxes than columns');
+  assert.ok(boxes.length <= tile.cells * tile.cells, 'at most one big Mixel starts per coarse column');
+  assert.ok(boxes.some(b => b.h > ROCK_DEPTH + SOIL_DEPTH + 2), 'Mixels grow down past the top layers');
 });
 
 test('Coarse tiles average boxels into 2^k cells with averaged color', () => {

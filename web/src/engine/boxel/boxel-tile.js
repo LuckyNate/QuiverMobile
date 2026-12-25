@@ -46,17 +46,21 @@
  *   tileColumnTop / tileColumnTopMetres      column height queries
  *   tileContains / tileCellX / tileCellZ     geometry queries
  *   tileMixels(field, tile)           greedy disjoint Mixel boxes in fine
- *                                     Planck coordinates, each with its color
+ *                                     Planck coordinates, each with one color
  *
  * Every solid boxel has a `color` property (sRGB hex `0xRRGGBB`); the color
- * functions answer it and 0 means air. `tileMixels` turns the tile's boxels
- * into greedy disjoint Mixel boxes: the stone body is packed with a
- * heightfield greedy merge (X runs, then Y, then Z), the surface, soil and
- * rock layers with X then Z runs.
+ * functions answer it and 0 means air. `tileMixels` turns the whole solid
+ * heightfield of the tile into the largest greedy disjoint Mixel boxes it
+ * can: it grows X runs, then Y, then Z, down to the lowest unfilled boxel in
+ * the tile. Layer boundaries and colour changes do not stop a Mixel, so one
+ * tall Mixel can cover grass, soil and stone. Its single `color` is the
+ * top boxel colour of its first column; the procedural boxel texture paints
+ * every 2 cm square later with that boxel's own colour times a random
+ * brightness.
  */
 import {
-  SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, STONE, ROCK,
-  TILE_CELLS, STONE_COLOR, SOIL_COLOR, ROCK_COLOR, materialColor
+  SOIL_DEPTH, ROCK_DEPTH, AIR, STONE,
+  TILE_CELLS, materialColor
 } from './boxel-spec.js';
 import {isTerrainField, layerMaterial, fieldSurfaceMaterial} from './terrain-field.js';
 import {Mixel} from './boxel-edits.js';
@@ -214,28 +218,27 @@ export function tileSolidAt(field, tile, wx, wy, wz) {
 export function tileMixels(field, tile) {
   if (!isTerrainField(field))
     throw new TypeError('tileMixels needs a TerrainField');
-  const N = tile.cells, S = tile.cellBoxels, H = tile.heights, surf = tileSurface(field, tile);
+  const N = tile.cells, S = tile.cellBoxels, H = tile.heights;
   const ox = tile.originX, oz = tile.originZ;
-  const soil = tile.soilCells, rock = tile.rockCells;
   const out = [];
 
-  // Stone body: every column is stone below its soil or rock band. Grow X, then Y, then Z.
-  const tops = new Int32Array(N * N);
-  for (let i = 0; i < H.length; i++) tops[i] = Math.max(0, H[i] - 1 - (surf[i] === ROCK ? rock : soil));
+  // Big heightfield Mixels: grow X, then Y, then Z from the lowest unfilled
+  // boxel of each column. No layer or colour boundary stops growth; the
+  // procedural boxel texture carries the per-boxel colour later.
   const filled = new Int32Array(N * N);
-  const order = Array.from({length: N * N}, (_, i) => i).sort((a, b) => tops[a] - tops[b] || a - b);
+  const order = Array.from({length: N * N}, (_, i) => i).sort((a, b) => H[a] - H[b] || a - b);
   for (const i of order) {
-    const top = tops[i];
+    const top = H[i];
     const y = filled[i];
     if (y >= top) continue;
     const x = i % N, z = (i - x) / N;
     let w = 1;
-    while (x + w < N && filled[i + w] === y && tops[i + w] > y) w++;
+    while (x + w < N && filled[i + w] === y && H[i + w] > y) w++;
     let h = 1;
     growH: while (true) {
       const next = y + h;
       for (let k = 0; k < w; k++) {
-        if (tops[i + k] <= next || filled[i + k] !== y) break growH;
+        if (H[i + k] <= next || filled[i + k] !== y) break growH;
       }
       h++;
     }
@@ -243,64 +246,16 @@ export function tileMixels(field, tile) {
     growL: while (z + l < N) {
       const row = i + l * N;
       for (let k = 0; k < w; k++) {
-        if (filled[row + k] !== y || tops[row + k] < y + h) break growL;
+        if (filled[row + k] !== y || H[row + k] < y + h) break growL;
       }
       l++;
     }
     for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) filled[i + j * N + k] = y + h;
-    out.push(new Mixel(ox + x * S, y * S, oz + z * S, w * S, h * S, l * S, STONE_COLOR));
-  }
-
-  // Surface cell of every column: runs along X then Z where height and material match.
-  const covered = new Uint8Array(N * N);
-  for (let z = 0; z < N; z++) {
-    for (let x = 0; x < N; x++) {
-      const i = x + z * N;
-      if (covered[i]) continue;
-      const h = H[i];
-      if (h <= 0) continue;
-      const m = surf[i], color = materialColor(m);
-      let w = 1;
-      while (x + w < N && !covered[i + w] && H[i + w] === h && surf[i + w] === m) w++;
-      let l = 1;
-      grow: while (z + l < N) {
-        const row = i + l * N;
-        for (let k = 0; k < w; k++) {
-          if (covered[row + k] || H[row + k] !== h || surf[row + k] !== m) break grow;
-        }
-        l++;
-      }
-      for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) covered[i + j * N + k] = 1;
-      out.push(new Mixel(ox + x * S, (h - 1) * S, oz + z * S, w * S, S, l * S, color));
-    }
-  }
-
-  // Soil band under non-rock surfaces, then rock band under rock surfaces: X then Z runs.
-  for (const band of [{material: SOIL, color: SOIL_COLOR, depth: soil, rock: false},
-                      {material: ROCK, color: ROCK_COLOR, depth: rock, rock: true}]) {
-    if (band.depth <= 0) continue;
-    for (let d = 1; d <= band.depth; d++) {
-      covered.fill(0);
-      for (let z = 0; z < N; z++) {
-        for (let x = 0; x < N; x++) {
-          const i = x + z * N;
-          if (covered[i] || H[i] <= d || (surf[i] === ROCK) !== band.rock) continue;
-          const h = H[i];
-          let w = 1;
-          while (x + w < N && !covered[i + w] && H[i + w] === h && (surf[i + w] === ROCK) === band.rock) w++;
-          let l = 1;
-          grow: while (z + l < N) {
-            const row = i + l * N;
-            for (let k = 0; k < w; k++) {
-              if (covered[row + k] || H[row + k] !== h || (surf[row + k] === ROCK) !== band.rock) break grow;
-            }
-            l++;
-          }
-          for (let j = 0; j < l; j++) for (let k = 0; k < w; k++) covered[i + j * N + k] = 1;
-          out.push(new Mixel(ox + x * S, (h - 1 - d) * S, oz + z * S, w * S, S, l * S, band.color));
-        }
-      }
-    }
+    // One picked colour: the top boxel color of the Mixel's first column.
+    // The boxel texture paints every 2 cm square with its own colour*brightness.
+    const topFineY = (y + h) * S - 1;
+    const color = tileColorAt(field, tile, ox + x * S, topFineY, oz + z * S);
+    out.push(new Mixel(ox + x * S, y * S, oz + z * S, w * S, h * S, l * S, color));
   }
   return out;
 }
