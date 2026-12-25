@@ -485,8 +485,7 @@ export class BoxelMainSource {
   if (uUnderwater == 0) c = weatherOverlay(c, ro, rd);
   // Distance blur lives in this one pass: far probe cells average wider
   // columns and the grain fades out by VIEW. Aerial haze is a normalized lerp
-  // from HAZE_START to HAZE_END in the same pass. No offscreen target and no
-  // separate screen-space filter pass.
+  // from HAZE_START to HAZE_END in the same pass. No screen-space filter pass.
   outColor = vec4(c, 1.0);
 }
 `;

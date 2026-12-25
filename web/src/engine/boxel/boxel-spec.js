@@ -190,15 +190,17 @@ export const PROBE_CLEARANCE_CELLS = 3.0;
 export const PROBE_STEP_CELLS = 0.5;
 /** Camera vertical field of view in degrees. */
 export const CAMERA_FOV_DEGREES = 68;
-/** Renderer frame-time tuning: pixel cap, lowest quality, quality step factors, frame-time thresholds in ms and frame counts. */
-export const QUALITY_MAX_PIXELS = 480000;
-export const QUALITY_MIN = 0.4;
-export const QUALITY_DROP_FACTOR = 0.8;
-export const QUALITY_RISE_FACTOR = 1.05;
-export const QUALITY_SLOW_MS = 50;
-export const QUALITY_FAST_MS = 40;
-export const QUALITY_SLOW_FRAMES = 2;
-export const QUALITY_FAST_FRAMES = 20;
+/** Display aspect ratio (width / height): a 2:1 phone-style frame. The canvas
+ * keeps this shape and is fitted in the window with bars if the window differs. */
+export const DISPLAY_ASPECT = 2;
+/** Direct display controls: screen buffer widths in pixels (the canvas) and
+ * sampling buffer widths in pixels (the ray march). Both heights are width /
+ * DISPLAY_ASPECT. The HUD buttons cycle these presets; there is no automatic
+ * quality adaptation. */
+export const SCREEN_SIZES = Object.freeze([640, 960, 1280, 1920]);
+export const SAMPLING_SIZES = Object.freeze([320, 480, 640, 960]);
+export const SCREEN_SIZE_DEFAULT = 2;
+export const SAMPLING_SIZE_DEFAULT = 2;
 /** Height map bake self-check: largest allowed difference in metres between a baked texel and the CPU curve. */
 export const HEIGHT_MAP_CHECK_TOLERANCE_METRES = 0.25;
 /** Sandbox HUD and message timings in ms: HUD refresh interval, default message time and hint time. */

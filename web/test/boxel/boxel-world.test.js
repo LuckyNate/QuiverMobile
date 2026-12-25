@@ -18,7 +18,8 @@ import {
   GRAIN_BRIGHTNESS, ROCK_BLOTCH_BASE, ROCK_BLOTCH_SWING, ROCK_BLOTCH_FREQUENCY, ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z,
   SEA_SHALLOW_COLOR, SEA_DEPTH_METRES, UNDERWATER_TINT, HILL_LIGHT_DAY_SUN,
   MARCH_STEPS, PROBE_STEPS, PROBE_CLEARANCE_CELLS, PROBE_STEP_CELLS,
-  CAMERA_FOV_DEGREES, QUALITY_MAX_PIXELS, QUALITY_MIN, HEIGHT_MAP_CHECK_TOLERANCE_METRES
+  CAMERA_FOV_DEGREES, DISPLAY_ASPECT, SCREEN_SIZES, SAMPLING_SIZES, SCREEN_SIZE_DEFAULT, SAMPLING_SIZE_DEFAULT,
+  HEIGHT_MAP_CHECK_TOLERANCE_METRES
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, heightAt, fieldHeightBoxels, fieldSurfaceAt, fieldSurfaceMaterial,
@@ -80,7 +81,18 @@ test('shader look, sky, march and renderer constants come from the spec', () => 
   assert.ok(src.includes(`const int MARCH_STEPS = ${MARCH_STEPS};`) && src.includes(`const int PROBE_STEPS = ${PROBE_STEPS};`));
   assert.ok(src.includes(`const float PROBE_CLEARANCE = ${f(PROBE_CLEARANCE_CELLS)};`) && src.includes(`const float PROBE_MIN_STEP = ${f(PROBE_STEP_CELLS)};`));
   assert.ok(src.includes('for (int i = 0; i < MARCH_STEPS; i++) {') && src.includes('for (int i = 0; i < PROBE_STEPS; i++) {'), 'march and probe loops use the spec step caps');
-  assert.ok(CAMERA_FOV_DEGREES > 0 && QUALITY_MAX_PIXELS > 0 && QUALITY_MIN > 0 && QUALITY_MIN <= 1 && HEIGHT_MAP_CHECK_TOLERANCE_METRES > 0, 'renderer tuning constants are valid');
+  assert.ok(CAMERA_FOV_DEGREES > 0 && HEIGHT_MAP_CHECK_TOLERANCE_METRES > 0, 'renderer tuning constants are valid');
+  assert.equal(DISPLAY_ASPECT, 2, 'the display frame is 2:1 for phone screens');
+  for (const list of [SCREEN_SIZES, SAMPLING_SIZES]) {
+    assert.ok(list.length > 1, 'there are several direct resolution presets');
+    for (const w of list) {
+      assert.ok(Number.isInteger(w) && w > 0, 'resolution widths are whole pixels');
+      assert.ok(Number.isInteger(w / DISPLAY_ASPECT), 'every preset has a whole 2:1 height');
+    }
+  }
+  assert.ok(SCREEN_SIZE_DEFAULT >= 0 && SCREEN_SIZE_DEFAULT < SCREEN_SIZES.length, 'the default screen preset exists');
+  assert.ok(SAMPLING_SIZE_DEFAULT >= 0 && SAMPLING_SIZE_DEFAULT < SAMPLING_SIZES.length, 'the default sampling preset exists');
+  assert.ok(SAMPLING_SIZES[SAMPLING_SIZE_DEFAULT] <= SCREEN_SIZES[SCREEN_SIZE_DEFAULT], 'the default sampling buffer is no larger than the default screen');
 });
 
 test('the camera height map covers the view and the shader samples it with an analytic fallback', () => {

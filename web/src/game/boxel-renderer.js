@@ -1,6 +1,6 @@
 /**
  * BoxelRenderer — OOP consumer of the boxel data pipeline: draws the
- * cubic-pixel terrain with one ray per screen pixel.
+ * cubic-pixel terrain with one ray per sampling pixel.
  *
  * The generator is a one-way data pipeline (stage 1 curve -> stage 2 field ->
  * stage 3 tile -> stage 4 streamer). This class owns the WebGL program and
@@ -45,8 +45,8 @@
  * 64 cm). From `BLUR_METRES` a distance blur fades the per-boxel grain out in
  * the same single pass; at `VIEW_METRES` the blur is complete. Aerial haze is a
  * normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which completes
- * before the view edge. There is no per-frame offscreen colour target and no
- * screen-space blur pass: the view is one draw call straight to the canvas.
+ * before the view edge. The ray march draws into one 2:1 sampling buffer and a
+ * linear blit copies it to the 2:1 canvas; there is no screen-space blur pass.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`biomeMaterial`, `surfaceMaterial`,
@@ -75,8 +75,11 @@
  * `weather` (`{rain, snow, time}`) in `render(pose, water, sky, weather)` and
  * the shader draws the streaks and flakes in the same single pass.
  *
- * The internal resolution adapts to the frame rate (quality 0.4..1) so the
- * view stays usable on slow GPUs.
+ * Display and sampling are direct 2:1 settings (`DISPLAY_ASPECT`): the canvas
+ * is the chosen `SCREEN_SIZES` width and the ray march draws into an offscreen
+ * buffer of the chosen `SAMPLING_SIZES` width (heights are width / aspect),
+ * then one linear blit copies it to the screen. The HUD buttons cycle both
+ * settings; there is no automatic quality adaptation.
  */
 import {
   PLANCK_METRES, LOD_LEVELS, LOD_LEVEL_METRES, VIEW_METRES,
@@ -103,8 +106,8 @@ import {
   SNOW_DRIFT_SPEED, SNOW_RADIUS, SNOW_OPACITY, WEATHER_SNOW_COLOR,
   ROCK_BLOTCH_SHIFT_X, ROCK_BLOTCH_SHIFT_Z,
   MARCH_STEPS, PROBE_STEPS, PROBE_CLEARANCE_CELLS, PROBE_STEP_CELLS,
-  CAMERA_FOV_DEGREES, QUALITY_MAX_PIXELS, QUALITY_MIN, QUALITY_DROP_FACTOR, QUALITY_RISE_FACTOR,
-  QUALITY_SLOW_MS, QUALITY_FAST_MS, QUALITY_SLOW_FRAMES, QUALITY_FAST_FRAMES
+  CAMERA_FOV_DEGREES, DISPLAY_ASPECT, SCREEN_SIZES, SAMPLING_SIZES,
+  SCREEN_SIZE_DEFAULT, SAMPLING_SIZE_DEFAULT
 } from '../engine/boxel/boxel-spec.js';
 import {isTerrainField, fieldGlsl} from '../engine/boxel/terrain-field.js';
 import {BoxelDayNight} from '../engine/boxel/boxel-day-night.js';
@@ -130,6 +133,16 @@ const VERTEX = `#version 300 es
 void main(){
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+/** Linear blit from the sampling buffer to the screen buffer. */
+const BLIT_FRAGMENT = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uRes;
+out vec4 outColor;
+void main(){
+  outColor = vec4(texture(uTex, gl_FragCoord.xy / uRes).rgb, 1.0);
 }`;
 
 export const boxelFragmentSource = (field, planck = PLANCK_METRES) => {
@@ -280,6 +293,18 @@ export class BoxelRenderer {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error('Boxel shader link failed: ' + gl.getProgramInfoLog(program));
     this.program = program;
+    const bvs = compile(gl, gl.VERTEX_SHADER, VERTEX, 'blit vertex');
+    const bfs = compile(gl, gl.FRAGMENT_SHADER, BLIT_FRAGMENT, 'blit fragment');
+    const blit = gl.createProgram();
+    gl.attachShader(blit, bvs);
+    gl.attachShader(blit, bfs);
+    gl.linkProgram(blit);
+    gl.deleteShader(bvs);
+    gl.deleteShader(bfs);
+    if (!gl.getProgramParameter(blit, gl.LINK_STATUS))
+      throw new Error('Boxel blit shader link failed: ' + gl.getProgramInfoLog(blit));
+    this.blitProgram = blit;
+    this.blitU = {tex: gl.getUniformLocation(blit, 'uTex'), res: gl.getUniformLocation(blit, 'uRes')};
     const u = name => gl.getUniformLocation(program, name);
     this.u = {
       cam: u('uCam'), right: u('uRight'), up: u('uUp'), fwd: u('uFwd'),
@@ -301,13 +326,16 @@ export class BoxelRenderer {
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.DITHER);
     gl.useProgram(program);
+    /** Canvas buffer (screen) and ray-march buffer (sampling) sizes in pixels. */
     this.width = 0;
     this.height = 0;
-    /** Internal resolution scale, 0.4..1, adapted to the frame rate. */
-    this.quality = 1;
-    this.lastFrame = 0;
-    this.slowFrames = 0;
-    this.fastFrames = 0;
+    this.sampleWidth = 0;
+    this.sampleHeight = 0;
+    /** Chosen indices in SCREEN_SIZES and SAMPLING_SIZES. */
+    this.screenIndex = SCREEN_SIZE_DEFAULT;
+    this.samplingIndex = SAMPLING_SIZE_DEFAULT;
+    this.sampleTex = null;
+    this.sampleFbo = null;
     this.heightMap = null;
     this.bakeProgram = null;
     this.bakeU = null;
@@ -319,6 +347,7 @@ export class BoxelRenderer {
     this.mapBroken = false;
     this.bakeCheck = new Uint8Array(4);
     this._createHeightMap();
+    this._createSampleTarget();
   }
 
   /**
@@ -410,20 +439,101 @@ export class BoxelRenderer {
     return true;
   }
 
-  /** Size the canvas to the CSS box, capped so ray marching stays cheap. */
+  /** Create the RGBA8 sampling target for the ray march; absent if incomplete. */
+  _createSampleTarget() {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      return;
+    }
+    this.sampleFbo = fbo;
+    this.sampleTex = tex;
+  }
+
+  /** Resize the sampling texture; without a target the ray march draws direct. */
+  _sizeSampleTarget(w, h) {
+    if (!this.sampleFbo) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.sampleTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  /** Apply the chosen screen (canvas) and sampling (ray march) resolutions. */
   resize() {
-    const canvas = this.canvas;
-    const cssW = Math.max(1, canvas.clientWidth || 640);
-    const cssH = Math.max(1, canvas.clientHeight || 360);
-    const k = Math.min(1, Math.sqrt(QUALITY_MAX_PIXELS / (cssW * cssH))) * this.quality;
-    const w = Math.max(1, Math.round(cssW * k));
-    const h = Math.max(1, Math.round(cssH * k));
-    if (w === this.width && h === this.height) return false;
-    this.width = w;
-    this.height = h;
-    canvas.width = w;
-    canvas.height = h;
-    return true;
+    const sw = SCREEN_SIZES[this.screenIndex];
+    const sh = sw / DISPLAY_ASPECT;
+    const pw = SAMPLING_SIZES[this.samplingIndex];
+    const ph = pw / DISPLAY_ASPECT;
+    let changed = false;
+    if (this.width !== sw || this.height !== sh) {
+      this.width = sw;
+      this.height = sh;
+      this.canvas.width = sw;
+      this.canvas.height = sh;
+      changed = true;
+    }
+    if (this.sampleWidth !== pw || this.sampleHeight !== ph) {
+      this.sampleWidth = pw;
+      this.sampleHeight = ph;
+      this._sizeSampleTarget(pw, ph);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Pick a screen resolution preset by index; returns its label. */
+  setScreen(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= SCREEN_SIZES.length)
+      throw new RangeError('Screen resolution index is out of range');
+    this.screenIndex = index;
+    this.resize();
+    return this.screenLabel;
+  }
+
+  /** Pick a sampling resolution preset by index; returns its label. */
+  setSampling(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= SAMPLING_SIZES.length)
+      throw new RangeError('Sampling resolution index is out of range');
+    this.samplingIndex = index;
+    this.resize();
+    return this.sampleLabel;
+  }
+
+  /** Step the screen resolution to the next preset; returns its label. */
+  cycleScreen() {
+    return this.setScreen((this.screenIndex + 1) % SCREEN_SIZES.length);
+  }
+
+  /** Step the sampling resolution to the next preset; returns its label. */
+  cycleSampling() {
+    return this.setSampling((this.samplingIndex + 1) % SAMPLING_SIZES.length);
+  }
+
+  /** Current screen resolution as "W×H" (the display aspect is 2:1). */
+  get screenLabel() {
+    const w = SCREEN_SIZES[this.screenIndex];
+    return `${w}×${w / DISPLAY_ASPECT}`;
+  }
+
+  /** Current sampling resolution as "W×H". */
+  get sampleLabel() {
+    const w = SAMPLING_SIZES[this.samplingIndex];
+    return `${w}×${w / DISPLAY_ASPECT}`;
   }
 
   /**
@@ -436,41 +546,19 @@ export class BoxelRenderer {
    * particles.
    */
   render({x, y, z, yaw, pitch}, water = null, sky = null, weather = null) {
-    // Lower the internal resolution when frames are slow, raise it again
-    // when they are fast (with hysteresis so it does not oscillate).
-    const now = performance.now();
-    const gap = now - this.lastFrame;
-    this.lastFrame = now;
-    // A long gap (a slow frame or a tab resume) counts as slow, so a very
-    // slow GPU lowers its resolution instead of staying stuck at full quality.
-    if (gap > 0) {
-      if (gap > QUALITY_SLOW_MS) {
-        this.slowFrames++;
-        this.fastFrames = 0;
-      } else if (gap < QUALITY_FAST_MS) {
-        this.fastFrames++;
-        this.slowFrames = 0;
-      } else {
-        this.slowFrames = 0;
-        this.fastFrames = 0;
-      }
-      if (this.slowFrames >= QUALITY_SLOW_FRAMES && this.quality > QUALITY_MIN) {
-        this.slowFrames = 0;
-        this.quality = Math.max(QUALITY_MIN, this.quality * QUALITY_DROP_FACTOR);
-      } else if (this.fastFrames >= QUALITY_FAST_FRAMES && this.quality < 1) {
-        this.fastFrames = 0;
-        this.quality = Math.min(1, this.quality * QUALITY_RISE_FACTOR);
-      }
-    }
     const {gl} = this;
     this.resize();
-    const w = this.width, h = this.height;
+    // The ray march draws at the sampling resolution, then one linear blit
+    // copies it to the canvas at the screen resolution; without a sampling
+    // target the ray march draws straight to the canvas.
+    const w = this.sampleFbo ? this.sampleWidth : this.width;
+    const h = this.sampleFbo ? this.sampleHeight : this.height;
     if (this.heightMap && !this.mapBroken) {
       const step = HEIGHT_MAP_REBAKE_METRES;
       const cx = Math.round(x / step) * step, cz = Math.round(z / step) * step;
       if (cx !== this.mapCentreX || cz !== this.mapCentreZ) this._bakeHeightMap(cx, cz);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sampleFbo);
     gl.viewport(0, 0, w, h);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
@@ -524,6 +612,17 @@ export class BoxelRenderer {
       gl.uniform4fv(this.u.waterMax, max);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    return w * h;
+    if (this.sampleFbo) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.width, this.height);
+      gl.useProgram(this.blitProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.sampleTex);
+      gl.uniform1i(this.blitU.tex, 0);
+      gl.uniform2f(this.blitU.res, this.width, this.height);
+      gl.bindVertexArray(this.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    return this.width * this.height;
   }
 }

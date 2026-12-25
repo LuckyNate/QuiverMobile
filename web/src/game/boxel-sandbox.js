@@ -41,7 +41,7 @@
  */
 import {Controls} from '../engine/play/controls.js';
 import {
-  PLANCK_METRES, LOD_LEVELS, VIEW_METRES, FRAME_MAX_DT,
+  PLANCK_METRES, LOD_LEVELS, VIEW_METRES, DISPLAY_ASPECT, FRAME_MAX_DT,
   HUD_UPDATE_MS, MESSAGE_MS, HINT_MS, MOVE_GUARD_METRES, MOVE_GUARD_SPEED
 } from '../engine/boxel/boxel-spec.js';
 import {BoxelWorld} from '../engine/boxel/boxel-world.js';
@@ -57,7 +57,8 @@ import {BoxelWeather} from '../engine/boxel/boxel-weather.js';
 const MARKUP = `<style>
  *{box-sizing:border-box}body{touch-action:none;user-select:none;overscroll-behavior:none}
  #app{font:13px system-ui;color:#f5fffe;position:fixed;inset:0}
- canvas{display:block;width:100%;height:100%}
+ #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#090c14}
+ canvas{display:block;width:min(100vw,200vh);height:auto;aspect-ratio:2/1}
  header,footer{position:absolute;left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
  header{top:max(12px,env(safe-area-inset-top))}footer{bottom:max(18px,env(safe-area-inset-bottom));align-items:end}
  button,.plate,#stick,#hint{border:1px solid #ffffff40;background:#10262adc;backdrop-filter:blur(7px);color:inherit;border-radius:12px}
@@ -75,8 +76,8 @@ const MARKUP = `<style>
  @media(max-width:390px){button{font-size:12px;padding:8px}.plate{font-size:10px;padding:8px}#actions{gap:4px}}
  @media(max-height:450px){#hint{bottom:12px;max-width:45%}#stick{scale:.82;transform-origin:bottom left}}
  </style>
- <canvas></canvas><header> <div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stream"></div><div id="stats"></div></div>
- <div id="actions"><div id="modes"><button id="home">Home</button></div></div></header>
+ <div id="stage"><canvas></canvas></div><header> <div class="plate"><b>QUIVER <em>PIXEL</em></b><div id="pos"></div><div id="spec"></div><div id="stream"></div><div id="stats"></div></div>
+ <div id="actions"><div id="modes"><button id="screen"></button><button id="sample"></button><button id="home">Home</button></div></div></header>
  <div id="hint"></div>
  <footer><div id="stick" aria-label="Movement joystick"><i></i></div><div id="movement">
  <button id="fly">Fly</button><button id="down" hidden>↓</button><button id="up">Jump</button>
@@ -131,9 +132,10 @@ export class BoxelSandbox {
       onHome: () => this.goHome()
     });
     this.goHome();
-    this.renderer.resize();
-    window.onresize = () => this.renderer.resize();
-    this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view`;
+    this.updateDisplay();
+    this.screenBtn.onclick = () => { this.renderer.cycleScreen(); this.updateDisplay(); };
+    this.sampleBtn.onclick = () => { this.renderer.cycleSampling(); this.updateDisplay(); };
+    this.specEl.textContent = `${Math.round(this.world.planck * 100)} cm atomic volumes · ${LOD_LEVELS} LOD · ${VIEW_METRES} m view · ${DISPLAY_ASPECT}:1`;
     this.last = performance.now();
     this.tick = this.last;
     this.running = true;
@@ -157,9 +159,20 @@ export class BoxelSandbox {
     this.statsEl = q('#stats');
     this.hintEl = q('#hint');
     this.homeBtn = q('#home');
+    this.screenBtn = q('#screen');
+    this.sampleBtn = q('#sample');
     this.flyBtn = q('#fly');
     this.downBtn = q('#down');
     this.upBtn = q('#up');
+  }
+
+  /** Apply the direct display settings and label the Screen and Sample buttons. */
+  updateDisplay() {
+    this.renderer.resize();
+    this.screenBtn.textContent = `Screen ${this.renderer.screenLabel}`;
+    this.sampleBtn.textContent = `Sample ${this.renderer.sampleLabel}`;
+    this.screenBtn.setAttribute('aria-label', `Screen resolution ${this.renderer.screenLabel}; tap to change`);
+    this.sampleBtn.setAttribute('aria-label', `Sampling resolution ${this.renderer.sampleLabel}; tap to change`);
   }
 
   /** Show a short hint line for `ms` milliseconds. */
