@@ -405,7 +405,7 @@ uniform vec4 uWaterMin[WATER_BOXES];   // xyz: min corner in metres, w: 1 sea bo
 uniform vec4 uWaterMax[WATER_BOXES];   // xyz: max corner in metres, w: sand colour, 0 for water and sea
 ```
 
-Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest entry `tW < tT` wins. A dynamic water box gets a simple sun and sky shade from `WATER_COLOR`; a sea box (`uWaterMin.w > 0.5`) fills the cell from sea level down to the terrain, so its hit is tinted by `seaDepth = wTop - terrainHeight(p.xz)` from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` with the same sun factor as before. A sand box (`uWaterMax.w > 0.5`, `sea: false`) carries its colour as `-color` in `topY` and draws as an opaque face-shaded box using `colorRgb(int(-wTop + 0.5))`; it is not skipped underwater. All get the distance blur of terrain (no aerial haze). A camera inside a box gets no hit for that box (entry behind the near plane); when the snapshot says `underwater`, the shader skips sea boxes so the sea volume shows the seabed, and multiplies the final colour by `(0.30, 0.62, 0.78)`. The terrain code, LOD and blur logic do not change. The shader has no analytic sea plane or `SEA`/`SEA_BOXELS` constants.
+Each pixel does the terrain march as today. It then runs a slab test against the listed boxes between the camera and the terrain hit `tT` (or `VIEW` when the terrain misses). The nearest entry `tW < tT` wins. A dynamic water box gets a simple sun and sky shade from `WATER_COLOR`; a sea box (`uWaterMin.w > 0.5`) fills the cell from sea level down to the terrain, so its hit is tinted by `seaDepth = wTop - terrainHeight(p.xz)` from shallow teal `(0.33, 0.70, 0.70)` to deep `WATER_COLOR` with the same sun factor as before. A sand box (`uWaterMax.w > 0.5`, `sea: false`) carries its colour as `-color` in `topY` and draws as an opaque face-shaded box using `colorRgb(int(-wTop + 0.5))`; it is not skipped underwater. All get the distance blur and normalized haze of terrain. A camera inside a box gets no hit for that box (entry behind the near plane); when the snapshot says `underwater`, the shader skips sea boxes so the sea volume shows the seabed, and multiplies the final colour by `(0.30, 0.62, 0.78)`. The terrain code, LOD and blur logic do not change. The shader has no analytic sea plane or `SEA`/`SEA_BOXELS` constants.
 
 `render(pose, water = null)` stays backward compatible: with no snapshot the shader behaves exactly as before.
 
@@ -414,7 +414,7 @@ Uniform budget: two vec4 per box for 64 boxes is 128 vec4, plus the existing uni
 ### 9.3 Why this render path
 
 - The shipped renderer is one fragment shader with no depth buffer, no textures and no CPU geometry upload. A water ray test in the same shader needs no new pipeline, keeps the existing depth and blur behavior, and cannot desynchronize from the terrain view.
-- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: near the camera each box is still `PLANCK_METRES` accurate, and like terrain its grain fades from `BLUR_METRES`, with far hits averaged into wider cells, complete at `VIEW_METRES`; there is no aerial haze mix. There is no screen-space blur pass.
+- Water boxes are few after local consolidation: a pool is one box. The cap of 64 is generous for the proof of concept. When more boxes exist, water is drawn only where it matters: near the camera each box is still `PLANCK_METRES` accurate, and like terrain its grain fades from `BLUR_METRES`, with far hits averaged into wider cells, complete at `VIEW_METRES`, and its colour lerps into haze by the normalized `hazeAmount` from `HAZE_START_METRES` to `HAZE_METRES`. There is no screen-space blur pass.
 - The cost is per pixel: the slab loop is skipped when `uWaterCount == 0`, and the CPU culls far and off-screen boxes before upload. Software WebGL is the worst case; measure W1 before raising the cap.
 
 ### 9.4 Render limits and later options
@@ -432,7 +432,7 @@ The sea is a set of anchored boxel-water boxes, separate from the simulated boxe
 ```
 SEA_CELL_METRES = 48      // coarse sea cell edge in metres
 SEA_CELL_BOXELS = Math.round(SEA_CELL_METRES / PLANCK_METRES)   // 600 at 8 cm
-SEA_BUILD_METRES = 55     // build radius (view edge is 58 m; rebuild adds 12 m)
+SEA_BUILD_METRES = 55     // build radius (view edge is 60 m; rebuild adds 12 m)
 SEA_REBUILD_METRES = 12   // camera travel that triggers a rebuild
 ```
 

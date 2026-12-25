@@ -39,8 +39,9 @@
  * `BLUR_METRES` a distance blur grows with distance in the one terrain pass:
  * each far cell is one boxel-averaged column that covers up to
  * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), and the per-boxel
- * grain fades out. At `VIEW_METRES` the blur is complete. There is no aerial
- * haze mix and no separate screen-space filter pass.
+ * grain fades out. At `VIEW_METRES` the blur is complete. Aerial haze is a
+ * normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which ends before
+ * the view edge. There is no separate screen-space filter pass.
  * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`): an
  * RGBA8 texture of 16-bit packed heights that every WebGL2 device can render
  * and fetch. Ray steps, boxel columns and gradients sample it instead of
@@ -59,9 +60,13 @@ export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
-export const VIEW_METRES = 58;
+export const VIEW_METRES = 60;
 /** Distance in metres where the distance blur starts. */
 export const BLUR_METRES = 22;
+/** Distance in metres where the aerial haze starts. */
+export const HAZE_START_METRES = 40;
+/** Distance in metres where the aerial haze is complete: before the view edge. */
+export const HAZE_METRES = 58;
 /** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
 export const BLUR_CELL_SPAN = 8;
 /** Baked camera height map: a square RGBA8 texture of 16-bit packed curve heights around the camera. */
@@ -211,7 +216,7 @@ export const WATER_SPLASH_RESTITUTION = 0.5;
 export const WATER_SPLASH_CELLS = 2;
 
 /** Anchored sea boxes: coarse cell edge in metres (48 m), converted once to boxels with the
- * boxel edge; build radius (55 m, 3 m before the view edge; rebuild adds 12 m) and the
+ * boxel edge; build radius (55 m, inside the 60 m view; rebuild adds 12 m) and the
  * camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
 export const SEA_CELL_METRES = 48;
 export const SEA_CELL_BOXELS = Math.max(1, Math.round(SEA_CELL_METRES / PLANCK_METRES));

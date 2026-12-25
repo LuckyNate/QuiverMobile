@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, VIEW_METRES, BLUR_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT,
+  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_START_METRES, HAZE_METRES, BLUR_CELL_SPAN, FRAME_MAX_DT,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_PLANCKS, HEIGHT_MAP_TEXEL_METRES, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
@@ -35,15 +35,20 @@ test('one Planck is an 8 cm atomic volume', () => {
   assert.ok(FRAME_MAX_DT > 0 && FRAME_MAX_DT <= 0.1, 'one frame step is capped so a pause cannot cause a huge catch-up');
 });
 
-test('distance blur is wide averaged cells in one pass, with no aerial haze', () => {
+test('distance blur and aerial haze are normalized lerps from the distance constants', () => {
   const src = boxelFragmentSource(DEFAULT_FIELD);
   assert.ok(src.includes('float pixelBlur(float t) {') && src.includes('return smoothstep(BLUR, VIEW, t);'), 'blur grows from BLUR to VIEW');
   assert.ok(BLUR_CELL_SPAN > 1, 'blur lets far averaged cells cover more screen pixels');
   assert.ok(src.includes(`float span = SPAN * mix(1.0, ${BLUR_CELL_SPAN.toFixed(1)}, pixelBlur(t));`), 'far cells grow to BLUR_CELL_SPAN pixels wide');
   assert.ok(src.includes(`const float VIEW = ${VIEW_METRES.toFixed(1)};`));
   assert.ok(src.includes(`const float BLUR = ${BLUR_METRES.toFixed(1)};`));
-  assert.ok(!src.includes('HAZE_END'), 'no haze end constant');
-  assert.ok(!src.includes('mix(c, HAZE') && !src.includes('mix(wc, HAZE'), 'no aerial haze mix on terrain, water or sand');
+  assert.ok(src.includes(`const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};`));
+  assert.ok(src.includes(`const float HAZE_END = ${HAZE_METRES.toFixed(1)};`));
+  assert.ok(HAZE_START_METRES > 0 && HAZE_START_METRES < HAZE_METRES && HAZE_METRES <= VIEW_METRES, 'haze runs from its start to its end, no later than the view edge');
+  assert.ok(HAZE_START_METRES >= BLUR_METRES, 'haze starts no earlier than the distance blur');
+  assert.ok(src.includes('float hazeAmount(float t) {') && src.includes('return clamp((t - HAZE_START) / (HAZE_END - HAZE_START), 0.0, 1.0);'), 'haze amount is normalized to 0..1 between its two distance constants');
+  assert.ok(src.includes('c = mix(c, HAZE, hazeAmount(hit.t));'), 'terrain lerps into haze by the normalized amount');
+  assert.ok(src.includes('c = mix(wc, HAZE, hazeAmount(tBox));'), 'water and sand lerp into haze by the normalized amount');
   assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);'), 'grain fades out by full blur');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('uScene') && !src.includes('blurMask'), 'no offscreen screen-space filter pass');

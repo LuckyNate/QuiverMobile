@@ -93,6 +93,12 @@ vec3 colorRgb(int c) {
   return vec3(float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255)) / 255.0;
 }
 
+// Aerial haze in [0, 1], normalized from HAZE_START to HAZE_END: 0 before the
+// start, 1 from the end on. mix(colour, HAZE, hazeAmount(t)) lerps to haze.
+float hazeAmount(float t) {
+  return clamp((t - HAZE_START) / (HAZE_END - HAZE_START), 0.0, 1.0);
+}
+
 // Pixel blur in [0, 1]: sharp up to BLUR, fully blurred at VIEW.
 float pixelBlur(float t) {
   return smoothstep(BLUR, VIEW, t);
@@ -344,10 +350,12 @@ export class BoxelMainSource {
     if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
     // One random brightness per hit boxel; it fades with the same blur from
-    // BLUR to the view edge.
+    // BLUR to the view edge, then the colour lerps into haze by the normalized
+    // amount from HAZE_START to HAZE_END.
     float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
+    c = mix(c, HAZE, hazeAmount(hit.t));
   } else {
     c = skyColour(rd);
   }
@@ -375,15 +383,16 @@ export class BoxelMainSource {
       float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;
     }
-    c = wc;
+    c = mix(wc, HAZE, hazeAmount(tBox));
   }
   // Inside water (a water box or the sea volume below sea level): filter the
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
   // grain and the material colours keep their contrast and never smooth out.
   if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
   // Distance blur lives in this one pass: far probe cells average wider
-  // columns and the grain fades out by VIEW. There is no aerial haze mix, no
-  // offscreen target and no separate screen-space filter pass.
+  // columns and the grain fades out by VIEW. Aerial haze is a normalized lerp
+  // from HAZE_START to HAZE_END in the same pass. No offscreen target and no
+  // separate screen-space filter pass.
   outColor = vec4(c, 1.0);
 }
 `;

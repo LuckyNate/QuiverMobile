@@ -101,7 +101,7 @@ test('the shader draws sand boxes as opaque coloured boxes', () => {
   assert.ok(src.includes('if (uWaterMin[i].w > 0.5 && uUnderwater == 1) continue;'), 'underwater still skips sea only');
   assert.ok(src.includes('outColor = vec4(c, 1.0);'), 'the single pass writes opaque colour straight to the canvas');
   assert.ok(!src.includes('blurMask') && !src.includes('uScene'), 'no offscreen screen-space blur pass');
-  assert.ok(!src.includes('mix(wc, HAZE'), 'sand has no aerial haze');
+  assert.ok(src.includes('c = mix(wc, HAZE, hazeAmount(tBox));'), 'sand lerps into haze by the normalized amount');
 });
 
 test('unsupported sand falls to the ground with an exact count', () => {

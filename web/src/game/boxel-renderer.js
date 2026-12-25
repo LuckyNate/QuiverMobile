@@ -43,9 +43,11 @@
  * distance in the same single pass: one far probe cell is a boxel-averaged
  * column that covers up to `BLUR_CELL_SPAN` screen pixels (fewer probe
  * columns) and the per-boxel grain fades out. At `VIEW_METRES` the blur is
- * complete, so the view edge shows averaged coarse cells with no grain. There
- * is no aerial haze mix, no per-frame offscreen colour target and no
- * screen-space blur pass: the view is one draw call straight to the canvas.
+ * complete, so the view edge shows averaged coarse cells with no grain. Aerial
+ * haze is a normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`, which
+ * completes before the view edge. There is no per-frame offscreen colour target
+ * and no screen-space blur pass: the view is one draw call straight to the
+ * canvas.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -58,15 +60,15 @@
  * Every hit keeps its boxel look: one material base colour per boxel and one
  * random brightness per boxel, with no dark contour seams. Distance blur
  * grows from `BLUR_METRES` and is complete at `VIEW_METRES`; at the far edge
- * the view is averaged coarse cells with no grain, drawn in one pass. There is
- * no aerial haze mix.
+ * the view is averaged coarse cells with no grain, drawn in one pass. Aerial
+ * haze is a normalized lerp from `HAZE_START_METRES` to `HAZE_METRES`.
  *
  * The internal resolution adapts to the frame rate (quality 0.4..1) so the
  * view stays usable on slow GPUs.
  */
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE, LOD_LEVELS, VIEW_METRES,
-  BLUR_METRES, WATER_COLOR, WATER_RENDER_BOXES,
+  BLUR_METRES, HAZE_START_METRES, HAZE_METRES, WATER_COLOR, WATER_RENDER_BOXES,
   HEIGHT_MAP_TEXELS, HEIGHT_MAP_METRES, HEIGHT_MAP_REBAKE_METRES,
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_SPAN_METRES
 } from '../engine/boxel/boxel-spec.js';
@@ -108,6 +110,8 @@ const float SPAN = ${SCREEN_PIXEL_SIZE.toFixed(4)};
 const int LEVELS = ${LOD_LEVELS};
 const float VIEW = ${VIEW_METRES.toFixed(1)};
 const float BLUR = ${BLUR_METRES.toFixed(1)};
+const float HAZE_START = ${HAZE_START_METRES.toFixed(1)};
+const float HAZE_END = ${HAZE_METRES.toFixed(1)};
 const float SLOPE = ${Number(slope).toFixed(4)};
 const vec3 HAZE = vec3(0.77, 0.89, 0.93);
 const vec3 SUN = normalize(vec3(-0.45, 0.82, -0.36));
