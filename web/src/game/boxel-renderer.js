@@ -26,12 +26,13 @@
  * the hit to the exact boxel of its level of detail:
  *
  *   level k cell edge = PLANCK_METRES * 2^k
- *   level k is used while one cell covers at least SCREEN_PIXEL_SIZE pixels
+ *   near the camera one cell covers at least SCREEN_PIXEL_SIZE pixels
  *
  * A Planck is the atomic volumetric spatial unit: one 2 cm cube. Level 0 hits
- * are true 1x1x1 Plancks; higher levels are boxel-averaged cells: one cell
- * holds the averaged color of the boxels it covers and one grain per cell, so
- * one lumped cell stays about SCREEN_PIXEL_SIZE screen pixels wide.
+ * are true 1x1x1 Plancks. From `BLUR_METRES` a pixel blur grows with distance:
+ * it lets far probe cells cover more pixels (fewer probe columns) and blends
+ * the hit colour into haze. At `VIEW_METRES` the blur is complete, so the view
+ * edge is fully blurred instead of showing averaged cells.
  *
  * Solid boxels carry a `color` property (sRGB hex `0xRRGGBB`); the terrain
  * color rule in the field GLSL (`terrainGrad`, `surfaceMaterial`,
@@ -41,11 +42,10 @@
  * low valleys, with soil and stone layers below. Smooth hill lighting from the
  * curve gradient gives the hills form.
  *
- * Every hit keeps its boxel look to the view edge: a gentle grain per cell
- * (one Planck near, one level cell farther out), the layer color on side
- * faces and no dark contour seams, so the terrain stays a mosaic of cubes at
- * every level of detail. Haze fades the view from `BLUR_METRES` to
- * `HAZE_METRES`.
+ * Near the camera every hit keeps its boxel look: a gentle grain per cell,
+ * the layer color on side faces and no dark contour seams. Pixel blur grows
+ * from `BLUR_METRES` and is complete at `VIEW_METRES`; at the far edge the
+ * view is soft and fully blended into haze.
  *
  * The internal resolution adapts to the frame rate (quality 0.5..1) so the
  * view stays usable on slow GPUs.
@@ -169,7 +169,7 @@ export class BoxelRenderer {
     gl.useProgram(program);
     this.width = 0;
     this.height = 0;
-    /** Internal resolution scale, 0.5..1, adapted to the frame rate. */
+    /** Internal resolution scale, 0.4..1, adapted to the frame rate. */
     this.quality = 1;
     this.lastFrame = 0;
     this.slowFrames = 0;

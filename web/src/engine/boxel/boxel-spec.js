@@ -34,25 +34,27 @@
  * rock boxels and then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (2 cm,
- * 4 cm, 8 cm ...). A cell holds the boxel-averaged color of the boxels it
- * covers; the renderer uses the finest level where one cell still covers at
- * least `SCREEN_PIXEL_SIZE` screen pixels. Every cell keeps a gentle grain
- * and side faces keep their layer color, so the boxel mosaic stays visible
- * to the view edge; haze fades the view from `BLUR_METRES` to `HAZE_METRES`.
+ * 4 cm, 8 cm ...). Near the camera the renderer uses the finest level where
+ * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
+ * `BLUR_METRES` a pixel blur grows with distance: it lets far probe cells
+ * cover more pixels (fewer columns to walk) and blends the hit colour into
+ * the haze. At `VIEW_METRES` the blur is complete (`HAZE_METRES` equals
+ * `VIEW_METRES`), so the view edge is fully blurred instead of averaged into
+ * visible cells.
  */
 
 /** Edge of one Planck (one atomic volume) in metres: 2 cm. */
 export const PLANCK_METRES = 0.02;
-/** Screen pixels one cell must cover before the next coarser level is used. */
+/** Minimum screen pixels one cell covers before the next coarser level is used. */
 export const SCREEN_PIXEL_SIZE = 1;
 /** Number of levels of detail: level 0 is 1x1x1 Plancks, level k is 2^k wide. */
 export const LOD_LEVELS = 6;
 /** Far distance of the raymarch in metres. */
 export const VIEW_METRES = 58;
-/** Distance in metres where the view starts to fade into haze. */
+/** Distance in metres where the pixel blur starts. */
 export const BLUR_METRES = 22;
-/** Distance in metres where haze swallows the far hills. */
-export const HAZE_METRES = 55;
+/** Distance in metres where the blur is complete: the view edge. */
+export const HAZE_METRES = VIEW_METRES;
 
 /** Terrain materials: the rule that picks the material of a solid boxel. */
 export const AIR = 0;
@@ -164,7 +166,7 @@ export const WATER_SPLASH_RESTITUTION = 0.5;
 /** W4: most surface cells one strong impact throws as detached splash boxes. */
 export const WATER_SPLASH_CELLS = 2;
 
-/** Anchored sea boxes: coarse cell edge in boxels (24 m), build radius (haze end, 55 m)
+/** Anchored sea boxes: coarse cell edge in boxels (24 m), build radius (55 m, 3 m before the view edge; rebuild adds 12 m)
  * and the camera travel that triggers a rebuild; boxes cover cells within build + rebuild. */
 export const SEA_CELL_BOXELS = 2400;
 export const SEA_BUILD_METRES = 55;

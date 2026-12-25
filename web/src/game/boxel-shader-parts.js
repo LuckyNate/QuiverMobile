@@ -39,10 +39,17 @@ vec3 colorRgb(int c) {
   return vec3(float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255)) / 255.0;
 }
 
-// Level of detail for a distance in metres: the finest cell that still
-// covers at least SPAN screen pixels at that distance.
+// Pixel blur in [0, 1]: sharp up to BLUR, fully blurred at VIEW.
+float pixelBlur(float t) {
+  return smoothstep(BLUR, VIEW, t);
+}
+
+// Level of detail for a distance in metres: near the camera the finest cell
+// that still covers at least SPAN screen pixels. As pixel blur grows, a cell
+// may cover more pixels, so blurred far terrain walks fewer probe columns.
 int lodLevel(float t) {
-  float d0 = P * uRes.y / (2.0 * uTan.y * SPAN);
+  float span = SPAN * (1.0 + 3.0 * pixelBlur(t));
+  float d0 = P * uRes.y / (2.0 * uTan.y * span);
   float r = t / d0;
   if (r <= 1.0) return 0;
   return min(int(ceil(log2(r))), LEVELS - 1);
@@ -52,9 +59,9 @@ float cellSize(int k) {
   return P * exp2(float(k));
 }
 
-// Top surface elevation in metres of a coarse column (one boxel-averaged cell
-// per coarse column) at detail level k with cell edge c. FLOOR is the
-// elevation of boxel row 0, so boxel columns reach this far up.
+// Top surface elevation in metres of a coarse column (one coarse cell per
+// column) at detail level k with cell edge c. FLOOR is the elevation of boxel
+// row 0, so boxel columns reach this far up.
 float coarseTop(ivec2 col, float c) {
   vec2 ctr = (vec2(col) + 0.5) * c;
   return floor((terrainHeight(ctr) - FLOOR) / c + 0.5) * c + FLOOR;
@@ -292,8 +299,8 @@ export class BoxelMainSource {
     // is not one flat grey sheet.
     if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
-    // The per-cell grain fades out from BLUR to the far haze, so distant
-    // boxel averaging reads as a soft blur instead of a flat noise field.
+    // The per-cell grain fades out from BLUR to the view edge, where the
+    // pixel blur is complete and the hit colour is fully blended into haze.
     float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;

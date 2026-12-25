@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SCREEN_PIXEL_SIZE,
-  LOD_LEVELS, BLUR_METRES, SOIL_DEPTH, ROCK_DEPTH,
+  LOD_LEVELS, VIEW_METRES, BLUR_METRES, HAZE_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
   SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
@@ -24,8 +24,22 @@ import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
 test('one Planck is a 2 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.02, 'the Planck cube is 2 cm on each edge');
   assert.ok(LOD_LEVELS >= 4, 'several boxel-averaged levels of detail');
-  assert.ok(BLUR_METRES > 0, 'haze starts at a positive distance');
+  assert.ok(BLUR_METRES > 0, 'blur starts at a positive distance');
+  assert.ok(BLUR_METRES < VIEW_METRES, 'blur starts before the view edge');
+  assert.equal(HAZE_METRES, VIEW_METRES, 'pixel blur is complete at VIEW');
   assert.equal(SCREEN_PIXEL_SIZE, 1, 'one cell covers about one screen pixel before it coarsens');
+});
+
+test('pixel blur replaces distance cell averaging and is complete at VIEW', () => {
+  const src = boxelFragmentSource(DEFAULT_FIELD);
+  assert.ok(src.includes('float pixelBlur(float t) {') && src.includes('return smoothstep(BLUR, VIEW, t);'), 'blur grows from BLUR to VIEW');
+  assert.ok(src.includes('float span = SPAN * (1.0 + 3.0 * pixelBlur(t));'), 'blur lets far probe cells cover more pixels');
+  assert.ok(src.includes(`const float VIEW = ${VIEW_METRES.toFixed(1)};`));
+  assert.ok(src.includes(`const float BLUR = ${BLUR_METRES.toFixed(1)};`));
+  assert.ok(src.includes(`const float HAZE_END = ${HAZE_METRES.toFixed(1)};`));
+  assert.equal(HAZE_METRES, VIEW_METRES, 'haze end is the view edge');
+  assert.ok(src.includes('c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));'), 'terrain blurs fully to haze at the view edge');
+  assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);'), 'grain fades out by full blur');
 });
 
 test('terrain layers give solid boxels a color property: material top, soil, stone, air is 0', () => {
