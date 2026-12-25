@@ -38,10 +38,9 @@
  * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
  * `BLUR_METRES` a distance blur grows with distance in the one terrain pass:
  * each far cell is one boxel-averaged column that covers up to
- * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), the per-boxel grain
- * fades out, and the hit colour blends into the haze. At `VIEW_METRES` the
- * blur is complete (`HAZE_METRES` equals `VIEW_METRES`), so the view edge is
- * fully blurred into haze. There is no separate screen-space filter pass.
+ * `BLUR_CELL_SPAN` screen pixels (fewer columns to walk), and the per-boxel
+ * grain fades out. At `VIEW_METRES` the blur is complete. There is no aerial
+ * haze mix and no separate screen-space filter pass.
  * The renderer bakes the curve into a camera height map (`HEIGHT_MAP_*`) and
  * samples it on every ray step instead of evaluating the noise per step; the
  * analytic curve GLSL stays as the outside-map and no-float-target fallback.
@@ -61,8 +60,6 @@ export const LOD_LEVELS = 6;
 export const VIEW_METRES = 58;
 /** Distance in metres where the distance blur starts. */
 export const BLUR_METRES = 22;
-/** Distance in metres where the blur is complete: the view edge. */
-export const HAZE_METRES = VIEW_METRES;
 /** Screen pixels one averaged cell covers at full distance blur: far cells grow to this width and average the boxels inside. */
 export const BLUR_CELL_SPAN = 8;
 /** Baked camera height map: a square texture of curve height around the camera. */

@@ -317,11 +317,10 @@ export class BoxelMainSource {
     if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
     // One random brightness per hit boxel; it fades with the same blur from
-    // BLUR to the view edge, where the hit colour is fully haze.
-    float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
+    // BLUR to the view edge.
+    float gfade = 1.0 - smoothstep(BLUR, VIEW, hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
-    c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {
     c = skyColour(rd);
   }
@@ -349,14 +348,14 @@ export class BoxelMainSource {
       float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;
     }
-    c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));
+    c = wc;
   }
   // Inside water (a water box or the sea volume below sea level): filter the
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
   // grain and the material colours keep their contrast and never smooth out.
   if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
   // Distance blur lives in this one pass: far probe cells average wider
-  // columns, the grain fades out and the haze mix completes at VIEW. No
+  // columns and the grain fades out by VIEW. There is no aerial haze mix, no
   // offscreen target and no separate screen-space filter pass.
   outColor = vec4(c, 1.0);
 }
