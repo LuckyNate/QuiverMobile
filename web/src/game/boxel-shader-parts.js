@@ -270,6 +270,7 @@ export class BoxelMainSource {
   vec3 ro = uCam;
   Hit hit = marchBase(ro, rd, 0.0);
   vec3 c;
+  float blurMask = 0.0;
   if (hit.got) {
     float cw = cellSize(hit.level);
     vec2 ctr = (vec2(hit.cell.xz) + 0.5) * cw;
@@ -293,6 +294,7 @@ export class BoxelMainSource {
     float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
     cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
+    blurMask = pixelBlur(hit.t);
     c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {
     c = skyColour(rd);
@@ -321,13 +323,52 @@ export class BoxelMainSource {
       float litW = 0.66 + 0.42 * max(dot(nW, SUN), 0.0);
       wc = colorRgb(WATER_COLOR) * litW;
     }
+    blurMask = pixelBlur(tBox);
     c = mix(wc, HAZE, smoothstep(BLUR, HAZE_END, tBox));
   }
   // Inside water (a water box or the sea volume below sea level): filter the
   // view blue-green. Multiply instead of mixing to a flat colour, so the boxel
   // grain and the material colours keep their contrast and never smooth out.
-  if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
-  outColor = vec4(c, 1.0);
-}`;
+    if (uUnderwater == 1) c *= vec3(0.30, 0.62, 0.78);
+  outColor = vec4(c, blurMask);
+}
+`;
+  }
+}
+
+/** Variable-radius blur pass: softens far pixels using the hit-distance mask in alpha. */
+export class BoxelBlurSource {
+  /**
+   * @param {number} maxBlurFraction largest blur radius as a fraction of screen height
+   * @returns {string} GLSL for one separable blur pass
+   */
+  glsl(maxBlurFraction) {
+    return `
+uniform sampler2D uScene;
+uniform vec2 uTexSize;
+uniform vec2 uDir;
+uniform int uFinal;
+out vec4 outColor;
+
+const float MAX_BLUR = ${Number(maxBlurFraction).toFixed(4)};
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uTexSize;
+  vec4 center = texture(uScene, uv);
+  float mask = center.a;
+  float extent = mask * uTexSize.y * MAX_BLUR;
+  vec4 result = vec4(center.rgb, uFinal == 1 ? 1.0 : mask);
+  if (extent >= 0.05) {
+    vec2 stepUv = uDir * extent / (2.0 * uTexSize);
+    vec3 col = center.rgb * 0.38774;
+    col += texture(uScene, uv + stepUv).rgb * 0.24477;
+    col += texture(uScene, uv - stepUv).rgb * 0.24477;
+    col += texture(uScene, uv + stepUv * 2.0).rgb * 0.06136;
+    col += texture(uScene, uv - stepUv * 2.0).rgb * 0.06136;
+    result.rgb = col;
+  }
+  outColor = result;
+}
+`;
   }
 }

@@ -37,8 +37,9 @@
  * 10 cm, 20 cm ...). Near the camera the renderer uses the finest level where
  * one cell covers at least `SCREEN_PIXEL_SIZE` screen pixels. From
  * `BLUR_METRES` a pixel blur grows with distance: it lets far probe cells
- * cover more pixels (fewer columns to walk) and blends the hit colour into
- * the haze. At `VIEW_METRES` the blur is complete (`HAZE_METRES` equals
+ * cover more pixels (fewer columns to walk), a screen-space blur pass softens
+ * far pixels, and the hit colour blends into the haze. At `VIEW_METRES` the
+ * blur is complete (`HAZE_METRES` equals
  * `VIEW_METRES`), so the view edge is fully blurred instead of averaged into
  * visible cells.
  */

@@ -19,7 +19,7 @@ import {
 import {BoxelEdits, Mixel} from '../../src/engine/boxel/boxel-edits.js';
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 import {BoxelPlayer} from '../../src/engine/boxel/boxel-player.js';
-import {boxelFragmentSource} from '../../src/game/boxel-renderer.js';
+import {boxelFragmentSource, boxelBlurFragmentSource} from '../../src/game/boxel-renderer.js';
 
 test('one Planck is a 5 cm atomic volume', () => {
   assert.equal(PLANCK_METRES, 0.05, 'the Planck cube is 5 cm on each edge, 20 to a metre');
@@ -40,6 +40,10 @@ test('pixel blur replaces distance cell averaging and is complete at VIEW', () =
   assert.equal(HAZE_METRES, VIEW_METRES, 'haze end is the view edge');
   assert.ok(src.includes('c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));'), 'terrain blurs fully to haze at the view edge');
   assert.ok(src.includes('float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);'), 'grain fades out by full blur');
+  assert.ok(src.includes('outColor = vec4(c, blurMask);'), 'the main pass writes the distance blur mask');
+  const blur = boxelBlurFragmentSource();
+  assert.ok(blur.includes('uniform sampler2D uScene;') && blur.includes('texture(uScene, uv'), 'the blur pass samples the scene');
+  assert.ok(blur.includes('float extent = mask * uTexSize.y * MAX_BLUR;'), 'the blur radius grows with the hit-distance mask');
 });
 
 test('terrain layers give solid boxels a color property: material top, soil, stone, air is 0', () => {
