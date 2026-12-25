@@ -59,7 +59,10 @@
  *
  *   slope >= ROCK_SLOPE          -> rock (steep faces and ridges)
  *   h >= SNOW_HEIGHT             -> snow (high gentle ground)
+ *   slope >= GRAVEL_SLOPE        -> gravel (moderate slopes below rock)
  *   h <= SAND_HEIGHT             -> sand (low valley floors)
+ *   h <= MUD_HEIGHT              -> mud (low flats just above sand)
+ *   h >= MOSS_HEIGHT             -> moss (high gentle ground below snow)
  *   tone > TONE_DRY              -> dry grass
  *   tone < TONE_LUSH             -> lush grass
  *   else                         -> grass
@@ -75,10 +78,11 @@
 
 import {
   PLANCK_METRES, SEA_LEVEL_METRES, SOIL_DEPTH, ROCK_DEPTH, AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW,
-  GRASS_DRY, GRASS_LUSH, GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
-  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR,
+  GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS,
+  GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
+  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
-  ROCK_EDGE_SHIFT_Z, SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
+  ROCK_EDGE_SHIFT_Z, GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   materialColor
 } from './boxel-spec.js';
 import {
@@ -104,7 +108,10 @@ export function surfaceMaterialFor(curve, h, slope, x, z) {
     curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z) : 0;
   if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) return ROCK;
   if (h >= SNOW_HEIGHT) return SNOW;
+  if (slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE) return GRAVEL;
   if (h <= SAND_HEIGHT) return SAND;
+  if (h <= MUD_HEIGHT) return MUD;
+  if (h >= MOSS_HEIGHT) return MOSS;
   const tone = hasTone ? curve.tone(x, z) : 0;
   if (tone > TONE_DRY) return GRASS_DRY;
   if (tone < TONE_LUSH) return GRASS_LUSH;
@@ -256,6 +263,9 @@ const int STONE_COLOR = ${STONE_COLOR};
 const int ROCK_COLOR = ${ROCK_COLOR};
 const int SAND_COLOR = ${SAND_COLOR};
 const int SNOW_COLOR = ${SNOW_COLOR};
+const int GRAVEL_COLOR = ${GRAVEL_COLOR};
+const int MUD_COLOR = ${MUD_COLOR};
+const int MOSS_COLOR = ${MOSS_COLOR};
 const int SOIL_DEPTH = ${SOIL_DEPTH};
 const int ROCK_DEPTH = ${ROCK_DEPTH};
 const float FLOOR = ${glFloat(field.floorMetres ?? 0)}; // elevation of boxel row 0
@@ -273,7 +283,10 @@ int surfaceMaterial(vec2 p, float h, float slope) {
   float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
   if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(ROCK_SLOPE)}) return ${ROCK};
   if (h >= ${glFloat(SNOW_HEIGHT)}) return ${SNOW};
+  if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(GRAVEL_SLOPE)}) return ${GRAVEL};
   if (h <= ${glFloat(SAND_HEIGHT)}) return ${SAND};
+  if (h <= ${glFloat(MUD_HEIGHT)}) return ${MUD};
+  if (h >= ${glFloat(MOSS_HEIGHT)}) return ${MOSS};
   float tone = curveTone(p);
   if (tone > ${glFloat(TONE_DRY)}) return ${GRASS_DRY};
   if (tone < ${glFloat(TONE_LUSH)}) return ${GRASS_LUSH};
@@ -292,7 +305,11 @@ int layerColor(int surface, int depth, int level) {
     if (surface == ${STONE}) return STONE_COLOR;
     if (surface == ${ROCK}) return ROCK_COLOR;
     if (surface == ${SAND}) return SAND_COLOR;
-    return SNOW_COLOR;
+    if (surface == ${SNOW}) return SNOW_COLOR;
+    if (surface == ${GRAVEL}) return GRAVEL_COLOR;
+    if (surface == ${MUD}) return MUD_COLOR;
+    if (surface == ${MOSS}) return MOSS_COLOR;
+    return GRASS_COLOR;
   }
   if (surface == ${ROCK}) return depth <= (ROCK_DEPTH >> level) ? ROCK_COLOR : STONE_COLOR;
   return depth <= (SOIL_DEPTH >> level) ? SOIL_COLOR : STONE_COLOR;

@@ -28,10 +28,11 @@
  * boxel row 1250 at 8 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its elevation, slope and a grass-tone noise: steep ground is rock,
- * high gentle ground is snow, low ground is sand, and the other ground is
- * grass in three tones (plain, dry, lush). Under the top boxel come
- * `SOIL_DEPTH` soil boxels and then stone; under a rock top come `ROCK_DEPTH`
- * rock boxels and then stone.
+ * high gentle ground is snow, moderate slopes are gravel, low ground is sand
+ * and mud, high ground below snow is moss, and the other ground is grass in
+ * three tones (plain, dry, lush). Under the top boxel come `SOIL_DEPTH` soil
+ * boxels and then stone; under a rock top come `ROCK_DEPTH` rock boxels and
+ * then stone.
  *
  * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
  * 16 cm, 32 cm ...). Each level covers one fixed band of `LOD_LEVEL_METRES`
@@ -198,6 +199,9 @@ export const SAND = 5;
 export const SNOW = 6;
 export const GRASS_DRY = 7;
 export const GRASS_LUSH = 8;
+export const GRAVEL = 9;
+export const MUD = 10;
+export const MOSS = 11;
 
 /** sRGB hex colors of solid terrain boxels (`0xRRGGBB`). */
 export const GRASS_COLOR = 0x307829;
@@ -208,6 +212,9 @@ export const STONE_COLOR = 0x707378;
 export const ROCK_COLOR = 0x716b61;
 export const SAND_COLOR = 0xd8c48f;
 export const SNOW_COLOR = 0xe8eef4;
+export const GRAVEL_COLOR = 0x8a8375;
+export const MUD_COLOR = 0x5a4733;
+export const MOSS_COLOR = 0x4f6b3a;
 /** Sand boxels: a loose granular third kind in the one store. */
 export const SAND_FIXED_STEP = SIM_FIXED_STEP;
 export const SAND_MAX_SUBSTEPS = 4;
@@ -242,8 +249,14 @@ export const ROCK_EDGE_AMOUNT = 0.10;
 export const ROCK_EDGE_SCALE = 4.5;
 export const ROCK_EDGE_SHIFT_X = 100;
 export const ROCK_EDGE_SHIFT_Z = -60;
+/** Slope at or above which moderate ground is gravel (below ROCK_SLOPE). */
+export const GRAVEL_SLOPE = 0.30;
 /** Height in metres at or below which low ground is sand. */
 export const SAND_HEIGHT = 5.9;
+/** Height in metres at or below which low ground just above sand is mud. */
+export const MUD_HEIGHT = 7.2;
+/** Height in metres at or above which high gentle ground below snow is moss. */
+export const MOSS_HEIGHT = 9.6;
 /** Height in metres at or above which gentle ground is snow. */
 export const SNOW_HEIGHT = 12.0;
 /** Grass-tone noise above this value is dry grass. */
@@ -463,6 +476,9 @@ export function materialColor(material) {
   if (material === ROCK) return ROCK_COLOR;
   if (material === SAND) return SAND_COLOR;
   if (material === SNOW) return SNOW_COLOR;
+  if (material === GRAVEL) return GRAVEL_COLOR;
+  if (material === MUD) return MUD_COLOR;
+  if (material === MOSS) return MOSS_COLOR;
   return 0;
 }
 

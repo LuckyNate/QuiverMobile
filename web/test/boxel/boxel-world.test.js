@@ -7,10 +7,10 @@ import {
   HEIGHT_MAP_LOW_METRES, HEIGHT_MAP_HIGH_METRES, HEIGHT_MAP_SPAN_METRES, HEIGHT_MAP_LEVELS,
   SOIL_DEPTH_METRES, ROCK_DEPTH_METRES, SOIL_DEPTH, ROCK_DEPTH,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
-  SAND_COLOR, SNOW_COLOR, PLACE_COLOR,
-  AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, MAX_COLOR, materialColor, colorRgb,
+  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, PLACE_COLOR,
+  AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, MAX_COLOR, materialColor, colorRgb,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
-  SAND_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
+  GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
   HAZE_COLOR, HAZE_NIGHT_COLOR, SKY_HORIZON_DAY, SKY_ZENITH_DAY, SUNSET_GLOW_COLOR, SUN_COLOR, MOON_COLOR,
@@ -123,11 +123,14 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.equal(materialColor(ROCK), ROCK_COLOR);
   assert.equal(materialColor(SAND), SAND_COLOR);
   assert.equal(materialColor(SNOW), SNOW_COLOR);
+  assert.equal(materialColor(GRAVEL), GRAVEL_COLOR);
+  assert.equal(materialColor(MUD), MUD_COLOR);
+  assert.equal(materialColor(MOSS), MOSS_COLOR);
   assert.equal(materialColor(AIR), 0, 'air has no boxel color');
   assert.equal(SOIL_DEPTH, Math.max(1, Math.round(SOIL_DEPTH_METRES / PLANCK_METRES)));
   assert.equal(ROCK_DEPTH, Math.max(1, Math.round(ROCK_DEPTH_METRES / PLANCK_METRES)));
   for (const c of [GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR,
-    ROCK_COLOR, SAND_COLOR, SNOW_COLOR]) {
+    ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR]) {
     assert.ok(Number.isInteger(c) && c > 0 && c <= MAX_COLOR, 'colors are 0xRRGGBB integers');
     assert.equal(colorRgb(c).length, 3);
     for (const v of colorRgb(c)) assert.ok(v >= 0 && v <= 1);
@@ -162,13 +165,17 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.match(glsl, /int layerColor\(int surface, int depth, int level\)/);
   for (const [name, color] of [['GRASS_COLOR', GRASS_COLOR], ['GRASS_DRY_COLOR', GRASS_DRY_COLOR],
     ['GRASS_LUSH_COLOR', GRASS_LUSH_COLOR], ['SOIL_COLOR', SOIL_COLOR], ['STONE_COLOR', STONE_COLOR],
-    ['ROCK_COLOR', ROCK_COLOR], ['SAND_COLOR', SAND_COLOR], ['SNOW_COLOR', SNOW_COLOR]])
+    ['ROCK_COLOR', ROCK_COLOR], ['SAND_COLOR', SAND_COLOR], ['SNOW_COLOR', SNOW_COLOR],
+    ['GRAVEL_COLOR', GRAVEL_COLOR], ['MUD_COLOR', MUD_COLOR], ['MOSS_COLOR', MOSS_COLOR]])
     assert.ok(glsl.includes(`const int ${name} = ${color};`), name + ' is in the shader');
   const f1 = v => /[.eE]/.test(String(v)) ? String(v) : v + '.0';
   assert.ok(glsl.includes(`float rough = curveTone(p * ${f1(ROCK_EDGE_SCALE)} + vec2(${f1(ROCK_EDGE_SHIFT_X)}, ${f1(ROCK_EDGE_SHIFT_Z)}));`));
   assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(ROCK_SLOPE)}) return ${ROCK};`));
   assert.ok(glsl.includes(`if (h >= ${f1(SNOW_HEIGHT)}) return ${SNOW};`));
+  assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(GRAVEL_SLOPE)}) return ${GRAVEL};`));
   assert.ok(glsl.includes(`if (h <= ${f1(SAND_HEIGHT)}) return ${SAND};`));
+  assert.ok(glsl.includes(`if (h <= ${f1(MUD_HEIGHT)}) return ${MUD};`));
+  assert.ok(glsl.includes(`if (h >= ${f1(MOSS_HEIGHT)}) return ${MOSS};`));
   assert.ok(glsl.includes(`if (tone > ${f1(TONE_DRY)}) return ${GRASS_DRY};`));
   assert.ok(glsl.includes(`if (tone < ${f1(TONE_LUSH)}) return ${GRASS_LUSH};`));
 });
@@ -185,13 +192,16 @@ test('terrain surface materials vary with height, slope and grass tone across th
     const m = fieldSurfaceMaterial(f, x, z);
     if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
     else if (h >= SNOW_HEIGHT) assert.equal(m, SNOW, 'high gentle ground is snow');
+    else if (slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE) assert.equal(m, GRAVEL, 'moderate slopes are gravel');
     else if (h <= SAND_HEIGHT) assert.equal(m, SAND, 'low ground is sand');
+    else if (h <= MUD_HEIGHT) assert.equal(m, MUD, 'low flats above sand are mud');
+    else if (h >= MOSS_HEIGHT) assert.equal(m, MOSS, 'high gentle ground below snow is moss');
     else if (tone > TONE_DRY) assert.equal(m, GRASS_DRY, 'dry grass tones');
     else if (tone < TONE_LUSH) assert.equal(m, GRASS_LUSH, 'lush grass tones');
     else assert.equal(m, GRASS, 'plain grass');
     if (!found.has(m)) found.set(m, {x, z, h, slope, tone});
   }
-  for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW])
+  for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW, GRAVEL, MUD, MOSS])
     assert.ok(found.has(m), 'the default world shows material ' + m);
   // A sampled column of each kind has the matching boxel colors and layers.
   for (const [m, p] of found) {

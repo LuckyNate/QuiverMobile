@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLANCK_METRES, SOIL_DEPTH, ROCK_DEPTH, WORLD_FLOOR_METRES, HOME_X, HOME_Z,
   GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR, STONE_COLOR, ROCK_COLOR,
-  SAND_COLOR, SNOW_COLOR, ROCK, TERRAIN_SEED, materialColor
+  SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR, ROCK, TERRAIN_SEED, materialColor
 } from '../../src/engine/boxel/boxel-spec.js';
 import {
   DEFAULT_FIELD, createTerrainField, heightAt, SLOPE_BOUND, isTerrainField,
@@ -24,7 +24,7 @@ import {
 import {BoxelWorld} from '../../src/engine/boxel/boxel-world.js';
 
 const PALETTE = new Set([GRASS_COLOR, GRASS_DRY_COLOR, GRASS_LUSH_COLOR, SOIL_COLOR,
-  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR]);
+  STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR]);
 
 test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin and slope bound', () => {
   const a = createSeededCurve({seed: TERRAIN_SEED});
@@ -108,8 +108,8 @@ test('TerrainField takes any curve as solidity: whatever is below the curve is s
   // A custom curve is any plain record with heightMetres, glsl and slopeBound.
   const curve = {
     slopeBound: 0.1,
-    heightMetres(x, z) { return 8.0 + 0.1 * x + 0.02 * z; },
-    glsl() { return 'float terrainHeight(vec2 p){return 8.0 + 0.1 * p.x + 0.02 * p.y;}'; }
+    heightMetres(x, z) { return 8.4 + 0.01 * x + 0.01 * z; },
+    glsl() { return 'float terrainHeight(vec2 p){return 8.4 + 0.01 * p.x + 0.01 * p.y;}'; }
   };
   const f = createTerrainField(PLANCK_METRES, curve);
   assert.ok(Object.isFrozen(f), 'a field is a frozen data record');

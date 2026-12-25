@@ -20,7 +20,7 @@ The rest of the engine (the older atom ring, the passive Mixel path and the lega
   ```
 
   No 3D array of boxels is ever filled. The CPU and the GPU evaluate the same height and material rules on demand.
-- **Terrain is a landscape around sea level.** Far from the home rise the seeded curve lifts regions up to about +100 m and pulls sea regions down to about -100 m; near home the hills keep the earlier shape. The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground or sand in low ground. Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
+- **Terrain is a landscape around sea level.** Far from the home rise the seeded curve lifts regions up to about +100 m and pulls sea regions down to about -100 m; near home the hills keep the earlier shape. The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground, gravel on moderate slopes, mud on low flats just above sand, moss on high gentle ground below snow or sand in low ground. Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
 - **Water fills every column below sea level down to the terrain.** A boxel is sea water when `0 <= wy < seaLevelBoxels` and `wy >= heightBoxels` (`fieldSeaAt`); land above sea level holds no sea water, and the water depth is `max(0, SEA_LEVEL_METRES - columnTopMetres)`. The sea is boxel water: the renderer draws it from anchored coarse sea boxes in `BoxelWater.sea` (`rebuildSea`, docs/WATER.md section 9.5) with the same snapshot as dynamic water (section 4.2).
 
 All numbers live in one module, `web/src/engine/boxel/boxel-spec.js` (stage 0). No other boxel module holds a magic number for the terrain, the view or the streamer.
@@ -114,10 +114,10 @@ Pure constants and two pure helpers. Groups:
 | Ray march | `MARCH_STEPS` 192, `PROBE_STEPS` 2048, `PROBE_CLEARANCE_CELLS` 3, `PROBE_STEP_CELLS` 0.5 | march step cap, column probe step cap, probe band in level cells, smallest step in level cells |
 | Renderer | `CAMERA_FOV_DEGREES` 68, `QUALITY_MAX_PIXELS` 480000, `QUALITY_MIN` 0.4, `QUALITY_DROP_FACTOR` 0.8, `QUALITY_RISE_FACTOR` 1.05, `QUALITY_SLOW_MS` 50, `QUALITY_FAST_MS` 40, `QUALITY_SLOW_FRAMES` 2, `QUALITY_FAST_FRAMES` 20, `HEIGHT_MAP_CHECK_TOLERANCE_METRES` 0.25, `HUD_UPDATE_MS` 400, `MESSAGE_MS` 2400, `HINT_MS` 5200, `MOVE_GUARD_METRES` 2, `MOVE_GUARD_SPEED` 20 | camera field of view, resolution cap and quality adaptation, height map self-check tolerance, HUD and message timings, player move guard |
 | Timing | `SIM_FIXED_STEP` 1/60, `FRAME_MAX_DT` 0.1 | fixed simulation step, largest step one frame may advance |
-| Materials | `AIR` 0, `SOIL` 1, `GRASS` 2, `STONE` 3, `ROCK` 4, `SAND` 5, `SNOW` 6, `GRASS_DRY` 7, `GRASS_LUSH` 8 | material ids |
-| Colors | `GRASS_COLOR` `0x307829`, `GRASS_DRY_COLOR` `0x5f8a36`, `GRASS_LUSH_COLOR` `0x1f5a23`, `SOIL_COLOR` `0x634024`, `STONE_COLOR` `0x707378`, `ROCK_COLOR` `0x716b61`, `SAND_COLOR` `0xd8c48f`, `SNOW_COLOR` `0xe8eef4`, `PLACE_COLOR` `0xc98a4b` | sRGB boxel colors |
+| Materials | `AIR` 0, `SOIL` 1, `GRASS` 2, `STONE` 3, `ROCK` 4, `SAND` 5, `SNOW` 6, `GRASS_DRY` 7, `GRASS_LUSH` 8, `GRAVEL` 9, `MUD` 10, `MOSS` 11 | material ids |
+| Colors | `GRASS_COLOR` `0x307829`, `GRASS_DRY_COLOR` `0x5f8a36`, `GRASS_LUSH_COLOR` `0x1f5a23`, `SOIL_COLOR` `0x634024`, `STONE_COLOR` `0x707378`, `ROCK_COLOR` `0x716b61`, `SAND_COLOR` `0xd8c48f`, `SNOW_COLOR` `0xe8eef4`, `GRAVEL_COLOR` `0x8a8375`, `MUD_COLOR` `0x5a4733`, `MOSS_COLOR` `0x4f6b3a`, `PLACE_COLOR` `0xc98a4b` | sRGB boxel colors |
 | Layers | `SOIL_DEPTH_METRES` 0.10 -> `SOIL_DEPTH` 1, `ROCK_DEPTH_METRES` 0.20 -> `ROCK_DEPTH` 3 | metre depths converted once with `PLANCK_METRES` to boxels under a soft top / under a rock top before stone |
-| Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `SAND_HEIGHT` 5.9, `SNOW_HEIGHT` 12.0, `TONE_DRY` 0.15, `TONE_LUSH` -0.25 | thresholds of the surface material rule |
+| Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `GRAVEL_SLOPE` 0.30, `SAND_HEIGHT` 5.9, `MUD_HEIGHT` 7.2, `MOSS_HEIGHT` 9.6, `SNOW_HEIGHT` 12.0, `TONE_DRY` 0.15, `TONE_LUSH` -0.25 | thresholds of the surface material rule |
 | Terrain | `TERRAIN_SEED` `'QuiverGL-64'` | default seed text |
 | Datum | `SEA_LEVEL_METRES` 0, `WORLD_FLOOR_METRES` -100, `WORLD_TOP_METRES` 100 | sea surface elevation, elevation of boxel row 0 for the seeded world, highest elevation for edits and flight |
 | Streamer | `TILE_CELL_METRES` 3.2 -> `TILE_CELLS` 40, `STREAM_WINDOW` 8, `STREAM_BUDGET` 8, `STREAM_CACHE` 512, `STREAM_PREFETCH` 4 | tile edge in metres converted once to cells, window edge, builds per step, cache size, prefetch ring depth |
@@ -193,10 +193,13 @@ A curve without `tone` gets a flat tone in the surface rule and in GLSL.
 | --- | --- | --- |
 | 1 | `slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE` (0.10 * rough >= 0.46 slack; `rough = tone(x * 4.5 + 100, z * 4.5 - 60)`) | `ROCK` (steep faces and ridged crests, broken edges) |
 | 2 | `h >= SNOW_HEIGHT` (12.0 m) | `SNOW` (high gentle ground) |
-| 3 | `h <= SAND_HEIGHT` (5.9 m) | `SAND` (low valley floors) |
-| 4 | `tone(x, z) > TONE_DRY` (0.15) | `GRASS_DRY` |
-| 5 | `tone(x, z) < TONE_LUSH` (-0.25) | `GRASS_LUSH` |
-| 6 | otherwise | `GRASS` |
+| 3 | `slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE` (0.30) | `GRAVEL` (moderate slopes below rock) |
+| 4 | `h <= SAND_HEIGHT` (5.9 m) | `SAND` (low valley floors) |
+| 5 | `h <= MUD_HEIGHT` (7.2 m) | `MUD` (low flats just above sand) |
+| 6 | `h >= MOSS_HEIGHT` (9.6 m) | `MOSS` (high gentle ground below snow) |
+| 7 | `tone(x, z) > TONE_DRY` (0.15) | `GRASS_DRY` |
+| 8 | `tone(x, z) < TONE_LUSH` (-0.25) | `GRASS_LUSH` |
+| 9 | otherwise | `GRASS` |
 
 `slope` is `|fieldGradient(field, x, z, h)|`; the gradient uses forward differences over `SLOPE_SAMPLE_METRES` (0.35 m). A curve without a tone uses `rough = 0` and `tone = 0`.
 
@@ -384,7 +387,7 @@ Focus at the home spot `(x, z) = (4, -4)` m with the default spec:
 | LOD levels cover fixed 15 m bands driven by `LOD_LEVELS` and `LOD_LEVEL_METRES`; grain fades BLUR to VIEW | world test | "distance blur and aerial haze are normalized lerps from the distance constants" |
 | Camera height map coverage and sampled height with analytic fallback | world test | "the camera height map covers the view and the shader samples it with an analytic fallback" |
 | Material -> color table, layers, air 0, CPU/GLSL twin | world test | "terrain layers give solid boxels a color property..." |
-| Surface rule matches slope, height and tone over the seeded world; all six surfaces appear | world test | "terrain surface materials vary with height, slope and grass tone..." |
+| Surface rule matches slope, height and tone over the seeded world; all nine surfaces appear | world test | "terrain surface materials vary with height, slope and grass tone..." |
 | +/-100 m relief around sea level 0, sea water in every row below sea level down to the terrain, floor datum, sea shader | world test | "terrain spans about -100 m to +100 m around sea level 0..." |
 | World edits, base restore, `setBlock`, `Mixel` merge and GPU pack, DDA raycast, player on column tops | world test | the five `BoxelWorld` / `BoxelEdits` / `BoxelPlayer` tests |
 | Real-clock day/night: one real hour is one game day, midnight on the hour, noon at half past; moon opposite the sun; shader light flips from sun to moon and haze darkens | `web/test/boxel/boxel-day-night.test.js` | "one real clock hour is one game day: midnight on the hour, noon at half past"; "the sun is high at noon and the moon is its opposite point"; "the shader draws the sun and moon opposite, flips the light at night and darkens the haze" |
