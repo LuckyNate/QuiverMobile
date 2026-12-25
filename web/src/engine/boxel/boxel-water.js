@@ -310,7 +310,8 @@ export class BoxelWater {
       if (s > max) max = s;
       sum += s; n++;
     }
-    return {mean: n ? sum / n : 0, max};
+    // Rounding can put the mean a hair above the max; keep mean <= max.
+    return {mean: n ? Math.min(sum / n, max) : 0, max};
   }
 
   /** First solid terrain or edit boxel in a box, or null. The store owns the rule. */
@@ -700,15 +701,18 @@ export class BoxelWater {
       for (const id of drop.ids) {
         if (!this.boxes.has(id)) continue;
         const out = this.mergeNeighbors(id, own);
-        if (!alive.includes(out)) alive.push(out);
+        if (this.boxes.has(out) && !alive.includes(out)) alive.push(out);
       }
-      alive.sort((a, b) => a - b);
-      if (alive.length === 1 && residuals.length) {
+      // A later merge can take an id collected above; keep only live boxes.
+      const live = alive.filter(id => this.boxes.has(id)).sort((a, b) => a - b);
+      if (live.length === 1 && residuals.length) {
         for (const id of drop.ids) this.dropRes.delete(id);
-        this.dropRes.set(alive[0], residuals[0]);
+        this.dropRes.set(live[0], residuals[0]);
+      } else {
+        for (const id of drop.ids) if (!live.includes(id)) this.dropRes.delete(id);
       }
-      drop.ids = alive;
-      drop.boxes = alive.map(id => this.boxes.get(id));
+      drop.ids = live;
+      drop.boxes = live.map(id => this.boxes.get(id));
     }
     boxes = [...this.boxes.values()].sort((a, b) => a.id - b.id);
     const dropCols = new Set();

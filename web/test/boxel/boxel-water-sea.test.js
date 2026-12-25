@@ -155,7 +155,8 @@ test('anchored sea boxes reject overlapping water and absorb a falling drop', ()
   assert.throws(() => water.addBox({x: wx, y: seaRow - toBoxels(5), z: wz, w: 2, h: toBoxels(10), l: 2}),
     /anchored sea/, 'even if it only enters the top of the sea box');
   assert.equal(water.units, 0);
-  const DROP = toBoxels(0.1);
+  // A 4 cm cube (64 boxels) so the falling block counts as a detached drop.
+  const DROP = toBoxels(0.04);
   const DROP_Y = seaRow + toBoxels(1);
   const id = water.addBox({x: wx, y: DROP_Y, z: wz, w: DROP, h: DROP, l: DROP});
   assert.ok(id >= 1, 'water above the sea surface is valid');

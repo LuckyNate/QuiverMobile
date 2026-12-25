@@ -11,7 +11,7 @@ import {
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS,
   MAX_COLOR, materialColor, colorRgb,
   SLOPE_SAMPLE_METRES, BIOME_SLOTS, TONE_PATCH_DRY, TONE_PATCH_LUSH,
-  SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_RELIEF_METRES, SWAMP_MUD_HEIGHT,
+  SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_LEVEL_METRES, SWAMP_RELIEF_METRES, SWAMP_MUD_HEIGHT,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
   HAZE_COLOR, HAZE_NIGHT_COLOR, SKY_HORIZON_DAY, SKY_ZENITH_DAY, SUNSET_GLOW_COLOR, SUN_COLOR, MOON_COLOR,
@@ -32,8 +32,8 @@ import * as boxelRendererModule from '../../src/game/boxel-renderer.js';
 
 const {boxelFragmentSource} = boxelRendererModule;
 
-test('one Planck is an 8 cm atomic volume', () => {
-  assert.equal(PLANCK_METRES, 0.08, 'the Planck cube is 8 cm on each edge, 12.5 to a metre');
+test('one Planck is a 1 cm atomic volume', () => {
+  assert.equal(PLANCK_METRES, 0.01, 'the Planck cube is 1 cm on each edge, 100 to a metre');
   assert.ok(Number.isInteger(LOD_LEVELS) && LOD_LEVELS > 0, 'the number of LOD levels is a positive whole number');
   assert.ok(LOD_LEVEL_METRES > 0, 'each level of detail covers a positive distance band');
   assert.equal(VIEW_METRES, LOD_LEVELS * LOD_LEVEL_METRES, 'the view is the LOD bands end to end');
@@ -307,7 +307,8 @@ test('the swamp basin is about half water and half land within a few boxels of t
   const total = land + water;
   assert.ok(land / total > 0.42 && land / total < 0.58, `about half the swamp floor is land (${(land / total * 100).toFixed(1)}%)`);
   assert.ok(water / total > 0.42, 'about half the swamp floor is shallow water');
-  assert.ok(deepest > 0 && deepest <= 6 * PLANCK_METRES, `swamp water is only a few boxels deep (${deepest.toFixed(2)} m)`);
+  assert.ok(deepest > 0 && deepest <= SWAMP_RELIEF_METRES + Math.abs(SWAMP_LEVEL_METRES) + PLANCK_METRES,
+    `swamp water stays shallow (${deepest.toFixed(2)} m)`);
   assert.ok(mud > total * 0.2 && moss > total * 0.2, 'the swamp has both mud and moss ground');
 });
 

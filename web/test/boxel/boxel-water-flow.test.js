@@ -104,13 +104,13 @@ test('sub-Planck fall residual accumulates and releases exactly one Planck', () 
 test('a released water block falls onto terrain and spreads with an exact count', () => {
   const world = flatWorld();
   const water = new BoxelWater({world});
-  const W = toBoxels(0.4), H = toBoxels(0.2), D = toBoxels(0.4);
-  const DROP_Y = AIR_Y + toBoxels(0.5);
+  const W = toBoxels(0.08), H = toBoxels(0.04), D = toBoxels(0.08);
+  const DROP_Y = AIR_Y + toBoxels(0.1);
   water.addBox({x: 0, y: DROP_Y, z: 0, w: W, h: H, l: D});
   const START = W * H * D;
   assert.equal(water.units, START);
   let fell = false, sawTransfer = false, prevY = DROP_Y;
-  const settleSteps = stepsFor(12);
+  const settleSteps = stepsFor(8);
   for (let i = 0; i < settleSteps; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     assert.equal(water.units, START, 'exact count at every step');
@@ -136,11 +136,11 @@ test('a released water block falls onto terrain and spreads with an exact count'
   // grew, every cell rests on ground or water, and the pile is only a few
   // Plancks tall (a one-Planck head step does not flow under WATER_MIN_HEAD).
   const cells = occupancy(water);
-  const pileRows = toBoxels(0.2);
+  const pileRows = H;
   assert.equal(cells.length, START);
   for (const c of cells) {
     const [x, y, z] = c.split(',').map(Number);
-    assert.ok(y >= AIR_Y && y < AIR_Y + pileRows, 'the pile is at most 0.2 m tall');
+    assert.ok(y >= AIR_Y && y < AIR_Y + pileRows, 'the pile is no taller than the dropped block');
     assert.ok(y === AIR_Y || water.waterAt(x, y - 1, z), 'no cell floats: each rests on ground or water');
   }
   const xs = cells.map(c => +c.split(',')[0]), zs = cells.map(c => +c.split(',')[2]);
@@ -153,8 +153,8 @@ test('a released water block falls onto terrain and spreads with an exact count'
 
 test('a pool in a walled basin settles and stays still for 10,000 steps', () => {
   const world = flatWorld();
-  const BASIN = toBoxels(0.2), WALL = toBoxels(0.25);
-  const COL = toBoxels(0.1), COL_H = toBoxels(0.15);
+  const BASIN = toBoxels(0.04), WALL = toBoxels(0.05);
+  const COL = toBoxels(0.02), COL_H = toBoxels(0.03);
   // Stone walls around the basin interior, taller than the water.
   for (let x = -1; x <= BASIN; x++) for (let z = -1; z <= BASIN; z++) {
     if (x >= 0 && x < BASIN && z >= 0 && z < BASIN) continue;

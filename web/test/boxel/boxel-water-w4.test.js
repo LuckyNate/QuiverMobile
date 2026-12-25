@@ -297,23 +297,23 @@ test('a slow detached drop in zero gravity relaxes toward a cube in every axis o
 });
 
 test('a disturbance makes a wave that travels to the far wall and reflects', () => {
-  const L = toBoxels(1.2), H = toBoxels(0.6), W = toBoxels(0.05);
-  const POOL_H = toBoxels(0.15);
+  const L = toBoxels(0.24), H = toBoxels(0.12), W = toBoxels(PLANCK_METRES);
+  const POOL_H = toBoxels(0.03);
   const DROP_W = toBoxels(2 * PLANCK_METRES), DROP_H = DROP_W, DROP_L = toBoxels(PLANCK_METRES);
-  const DROP_X = toBoxels(PLANCK_METRES), DROP_Y = R(0.7);
+  const DROP_X = toBoxels(2 * PLANCK_METRES), DROP_Y = R(0.14);
   const DROP_UNITS = DROP_W * DROP_H * DROP_L;
-  const UNITS = L * POOL_H + DROP_UNITS;
+  const UNITS = L * POOL_H * W + DROP_UNITS;
   const world = flatWorld();
   addWalls(world, L, W, H);
   const water = new BoxelWater({world, cellBoxels: 4});
   water.addBox({x: 0, y: AIR_Y, z: 0, w: L, h: POOL_H, l: W});
-  assert.equal(water.units, L * POOL_H);
+  assert.equal(water.units, L * POOL_H * W);
   for (let i = 0; i < stepsFor(1); i++) water.step(DT);
   assert.equal(water.asleep, true, 'the level pool settles first');
   water.addBox({x: DROP_X, y: DROP_Y, z: 0, w: DROP_W, h: DROP_H, l: DROP_L});
   assert.equal(water.units, UNITS);
 
-  const RUN = stepsFor(12);
+  const RUN = stepsFor(3);
   const EARLY_STEP = Math.round(0.33 / DT);
   const PEAK_MIN_STEP = Math.round(0.67 / DT);
   const RETURN_DELAY = Math.ceil(0.08 / DT);
@@ -341,8 +341,9 @@ test('a disturbance makes a wave that travels to the far wall and reflects', () 
 });
 
 test('surface cohesion smooths a spike on a still pool and leaves a flat pool alone', () => {
-  const TANK = toBoxels(0.3), WALL_H = toBoxels(0.35), POOL_H = toBoxels(0.15);
-  const SPIKE_X = toBoxels(0.1), SPIKE_Z = toBoxels(0.1);
+  const TANK = toBoxels(0.06), WALL_H = toBoxels(0.07), POOL_H = toBoxels(0.03);
+  const SPIKE_X = toBoxels(0.02), SPIKE_Z = toBoxels(0.02);
+  const SPIKE_Y = AIR_Y + POOL_H;
   const POOL_UNITS = TANK * TANK * POOL_H;
   // Flat pool: no surface exchange, it just sleeps.
   const flat = flatWorld();
@@ -362,7 +363,7 @@ test('surface cohesion smooths a spike on a still pool and leaves a flat pool al
   addWalls(world, TANK, TANK, WALL_H);
   const water = new BoxelWater({world, cellBoxels: 4});
   water.addBox({x: 0, y: AIR_Y, z: 0, w: TANK, h: POOL_H, l: TANK});
-  water.addBox({x: SPIKE_X, y: R(0.15), z: SPIKE_Z, w: 1, h: 1, l: 1});
+  water.addBox({x: SPIKE_X, y: SPIKE_Y, z: SPIKE_Z, w: 1, h: 1, l: 1});
   assert.equal(water.units, POOL_UNITS + 1);
   const e0 = surfaceEnergy(water, world);
   assert.ok(e0 > flatEnergy, 'a sharp protrusion has more surface energy than level water');
@@ -373,7 +374,7 @@ test('surface cohesion smooths a spike on a still pool and leaves a flat pool al
   const e1 = surfaceEnergy(water, world);
   assert.ok(e1 <= e0 - WATER_COHESION_GAIN, 'the exchange lowers the 13-direction surface energy');
   assert.equal(water.units, POOL_UNITS + 1, 'exact matter');
-  assert.equal(water.waterAt(SPIKE_X, R(0.15), SPIKE_Z), false, 'the spike cell is gone');
+  assert.equal(water.waterAt(SPIKE_X, SPIKE_Y, SPIKE_Z), false, 'the spike cell is gone');
   const h = new Array(TANK * TANK).fill(0);
   for (const b of water.boxes.values()) for (let z = b.z; z < b.z + b.l; z++) for (let x = b.x; x < b.x + b.w; x++)
     h[z * TANK + x] = Math.max(h[z * TANK + x], b.y + b.h - AIR_Y);

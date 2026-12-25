@@ -149,14 +149,14 @@ test('layered pressure splits a tall box into pressure layers and holds it at re
 });
 
 test('a released block forms a dam-break wave that travels across a tank and reflects', () => {
-  const L = toBoxels(1.5), H = toBoxels(0.7);
-  const DAM_W = toBoxels(0.3), DAM_H = toBoxels(0.4);
-  const NEAR_W = toBoxels(0.3), FAR_W = toBoxels(0.3);
-  const FRONT_X = toBoxels(1.0), WALL_X = L - toBoxels(0.1);
+  const L = toBoxels(0.3), H = toBoxels(0.14);
+  const DAM_W = toBoxels(0.06), DAM_H = toBoxels(0.08);
+  const NEAR_W = toBoxels(0.06), FAR_W = toBoxels(0.06);
+  const FRONT_X = toBoxels(0.2), WALL_X = L - toBoxels(0.02);
   const UNITS = DAM_W * DAM_H;
   const HOLD = UNITS / 12, PILE = UNITS / 5, DRAIN = UNITS / 12;
   const REBOUND = UNITS / 4, REBOUND_LOW = UNITS * 5 / 24;
-  const FRONT_LIMIT = stepsFor(20), WALL_LIMIT = stepsFor(60), RUN = stepsFor(70);
+  const FRONT_LIMIT = stepsFor(5), WALL_LIMIT = stepsFor(10), RUN = stepsFor(12);
   const world = flatWorld();
   for (let x = -1; x <= L; x++) for (let z = -1; z <= 1; z++) for (let y = AIR_Y; y < AIR_Y + H; y++) {
     const inside = x >= 0 && x < L && z === 0;
@@ -209,12 +209,12 @@ test('a released block forms a dam-break wave that travels across a tank and ref
 test('momentum ledger: exact momentum equals gravity plus boundary impulses', () => {
   const world = flatWorld();
   const water = new BoxelWater({world, cellBoxels: 4});
-  const BW = toBoxels(0.4), BH = toBoxels(0.2), BD = toBoxels(0.4);
+  const BW = toBoxels(0.08), BH = toBoxels(0.04), BD = toBoxels(0.08);
   const UNITS = BW * BH * BD;
-  water.addBox({x: 0, y: R(0.5), z: 0, w: BW, h: BH, l: BD});
+  water.addBox({x: 0, y: R(0.1), z: 0, w: BW, h: BH, l: BD});
   const unit = WATER_DENSITY * P * P * P;
   let sawBoundary = false, activeSteps = 0;
-  const settleSteps = stepsFor(20);
+  const settleSteps = stepsFor(10);
   for (let i = 0; i < settleSteps; i++) {
     const ev = water.step(WATER_FIXED_STEP);
     activeSteps += ev.steps;
@@ -240,13 +240,13 @@ test('momentum ledger: exact momentum equals gravity plus boundary impulses', ()
 });
 
 test('a scripted stone displaces exactly the water it enters, with valid occupancy elsewhere', () => {
-  const TANK = toBoxels(0.3), WATER_H = toBoxels(0.1);
-  const MOVE_W = 2 * WATER_H, STONE_W = 1, STONE_H = (MOVE_W * WATER_H) / STONE_W;
-  const STONE_Y = R(0.15);
+  const TANK = toBoxels(0.06), WATER_H = toBoxels(0.02);
+  const MOVE_W = WATER_H, STONE_W = 1, STONE_H = (MOVE_W * WATER_H) / STONE_W;
+  const STONE_Y = AIR_Y + 3;
   const UNITS = TANK * TANK * WATER_H;
   const MOVED_UNITS = MOVE_W * WATER_H * TANK;
   const world = flatWorld();
-  addWalls(world, TANK, TANK, toBoxels(0.35));
+  addWalls(world, TANK, TANK, STONE_H + 3);
   const water = new BoxelWater({world, cellBoxels: 4});
   water.addBox({x: 0, y: AIR_Y, z: 0, w: TANK, h: WATER_H, l: TANK});
   const before = occupancy(water);
@@ -272,7 +272,7 @@ test('a scripted stone displaces exactly the water it enters, with valid occupan
   for (const c of moved) {
     const [x, y, z] = c.split(',').map(Number);
     assert.ok(world.colorAt(x, y, z) === 0, 'new water sits in air');
-    assert.ok(x >= 0 && x < TANK && z >= 0 && z < TANK && y >= AIR_Y && y < R(0.3), 'new water stays inside the basin');
+    assert.ok(x >= 0 && x < TANK && z >= 0 && z < TANK && y >= AIR_Y && y < R(0.07), 'new water stays inside the basin');
     const touches = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
       .some(([dx, dy, dz]) => beforeSet.has((x + dx) + ',' + (y + dy) + ',' + (z + dz)));
     assert.ok(touches, 'new water touches the water body it came from');
@@ -332,7 +332,7 @@ test('a fully sealed full container rejects impossible displacement and malforme
     from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}, to: {x: X0, y: BASE, z: X0, w: 2, h: 1, l: 2}
   }]}), RangeError);
   assert.throws(() => water.step(WATER_FIXED_STEP, {solidMoves: [{
-    from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}, to: {x: X0 + 1, y: R(-0.7), z: X0, w: 2, h: 2, l: 2}
+    from: {x: X0, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}, to: {x: X0 + 1, y: R(-0.75), z: X0, w: 2, h: 2, l: 2}
   }]}), RangeError);
   assert.equal(water.units, UNITS);
   assert.equal(water.revision, revision);
@@ -463,11 +463,11 @@ test('equal scenes on both sides of a coarse-cell and streamer-window boundary g
 });
 
 test('the step is deterministic and records solver, velocity and sleep fields', () => {
-  const W = toBoxels(0.2), H = toBoxels(0.15), D = toBoxels(0.2), UNITS = W * H * D;
+  const W = toBoxels(0.04), H = toBoxels(0.03), D = toBoxels(0.04), UNITS = W * H * D;
   const run = () => {
     const world = flatWorld();
     const water = new BoxelWater({world, cellBoxels: 4});
-    water.addBox({x: 0, y: R(0.3), z: 0, w: W, h: H, l: D});
+    water.addBox({x: 0, y: R(0.06), z: 0, w: W, h: H, l: D});
     const events = [];
     for (let i = 0; i < stepsFor(2); i++) events.push(water.step(WATER_FIXED_STEP));
     return {cells: occupancy(water), units: water.units, events};

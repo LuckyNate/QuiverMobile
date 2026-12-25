@@ -16,7 +16,7 @@
  * docs/BOXEL.md is the full architecture spec.
  *
  * A Planck is the atomic volumetric spatial unit: the smallest cell of the
- * world, one 8 cm cube. A solid boxel fills a Planck and has a `color`
+ * world, one 1 cm cube. A solid boxel fills a Planck and has a `color`
  * property: an sRGB hex colour `0xRRGGBB`. A Mixel is a greedy box of solid
  * boxels that share one color. Empty space has no boxel and no color: color 0
  * means air.
@@ -25,7 +25,7 @@
  * level: the sea surface is elevation 0 m, the land rises to about +100 m far
  * inland and the sea floor drops to about -100 m far from shore. Boxel row 0
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
- * boxel row 1250 at 8 cm. Water fills every column below sea level down to the
+ * boxel row 10000 at 1 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
  * from its biome cell: the world is cut into jittered cells of about 1 km² and
  * each cell picks one biome slot from `BIOME_SLOTS` (grass in three tones,
@@ -38,8 +38,8 @@
  * over snow ground. Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
  * rock top come `ROCK_DEPTH` rock boxels and then stone.
  *
- * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (8 cm,
- * 16 cm, 32 cm ...). Each level covers one fixed band of `LOD_LEVEL_METRES`
+ * Level k of detail has a cell edge of `PLANCK_METRES * 2^k` metres (1 cm,
+ * 2 cm, 4 cm, 8 cm). Each level covers one fixed band of `LOD_LEVEL_METRES`
  * metres: with `LOD_LEVELS` 4 and `LOD_LEVEL_METRES` 15, level 0 is 0..15 m,
  * level 1 is 15..30 m, level 2 is 30..45 m and level 3 is 45..60 m. The view is
  * `LOD_LEVELS * LOD_LEVEL_METRES` metres. From `BLUR_METRES` a distance blur
@@ -56,8 +56,8 @@
  * outside-map and failed-bake fallback.
  */
 
-/** Edge of one Planck (one atomic volume) in metres: 8 cm (12.5 to a metre). */
-export const PLANCK_METRES = 0.08;
+/** Edge of one Planck (one atomic volume) in metres: 1 cm (100 to a metre). */
+export const PLANCK_METRES = 0.01;
 /** Fixed simulation step in seconds shared by sand, water and player advance. */
 export const SIM_FIXED_STEP = 1 / 60;
 /** Largest step in seconds one frame may advance, so a pause or slow frame cannot cause a huge simulation catch-up. */
@@ -301,7 +301,7 @@ export const SWAMP_Z = 30;
 export const SWAMP_RADIUS_METRES = 20;
 /** Width in metres of the blend ring from the flat swamp floor up to the hills. */
 export const SWAMP_EDGE_METRES = 10;
-/** Swamp floor height bias in metres around sea level (tuned so half the floor is land at 8 cm boxels). */
+/** Swamp floor height bias in metres around sea level (tuned so half the floor is land at boxel resolution). */
 export const SWAMP_LEVEL_METRES = -0.03;
 /** Swamp floor relief in metres above and below the bias (about four boxels each way). */
 export const SWAMP_RELIEF_METRES = 0.34;
@@ -397,14 +397,14 @@ export const SEA_BUILD_INSET_METRES = 5;
 export const SEA_BUILD_METRES = VIEW_METRES - SEA_BUILD_INSET_METRES;
 export const SEA_REBUILD_METRES = 12;
 
-/** Dynamic ocean surface patch: coarse grid cell edge in metres (0.48 m) and the
- * top sea depth in metres (0.08 m), converted once to boxels with the boxel edge,
- * that are simulated while the player is in the water.
+/** Dynamic ocean surface patch: coarse grid cell edge in metres (0.24 m; 24 boxels
+ * at 1 cm) and the top sea depth in metres (0.04 m; 4 layers), converted once to
+ * boxels with the boxel edge, that are simulated while the player is in the water.
  * The patch stays active while the feet are below sea level or at most
  * `SEA_PATCH_ABOVE_METRES` above it and the body reaches into the patch. */
-export const SEA_PATCH_METRES = 0.48;
+export const SEA_PATCH_METRES = 0.24;
 export const SEA_PATCH_BOXELS = Math.max(1, Math.round(SEA_PATCH_METRES / PLANCK_METRES));
-export const SEA_PATCH_DEPTH_METRES = 0.08;
+export const SEA_PATCH_DEPTH_METRES = 0.04;
 export const SEA_PATCH_LAYERS = Math.max(1, Math.round(SEA_PATCH_DEPTH_METRES / PLANCK_METRES));
 export const SEA_PATCH_ABOVE_METRES = 0.5;
 /** Player wake on the ocean patch: smallest body speed (m/s) that pushes water,
@@ -430,12 +430,12 @@ export const WAKE_DROP_UP_PER_SPEED = 0.2;
 export const WAKE_CREST_UP = 0.15;
 export const WAKE_PUSH_ATTEMPTS = 64;
 export const WAKE_DIRECTION_EPS = 1e-6;
-/** Dynamic water within this horizontal distance (1.92 m) and height above sea level
- * (2.56 m), converted once to boxels with the boxel edge, belongs to the ocean patch
- * and is released when the patch is removed. */
-export const SEA_PATCH_CLEAR_METRES = 1.92;
+/** Dynamic water within this horizontal distance (0.96 m; 96 boxels at 1 cm) and height
+ * above sea level (1.28 m; 128 boxels), converted once to boxels with the boxel edge,
+ * belongs to the ocean patch and is released when the patch is removed. */
+export const SEA_PATCH_CLEAR_METRES = 0.96;
 export const SEA_PATCH_CLEAR_BOXELS = Math.max(1, Math.round(SEA_PATCH_CLEAR_METRES / PLANCK_METRES));
-export const SEA_PATCH_CLEAR_UP_METRES = 2.56;
+export const SEA_PATCH_CLEAR_UP_METRES = 1.28;
 export const SEA_PATCH_CLEAR_UP = Math.max(1, Math.round(SEA_PATCH_CLEAR_UP_METRES / PLANCK_METRES));
 /** Quiet time in seconds after the last wake before the ocean patch is flattened. */
 export const SEA_PATCH_REST_SECONDS = 0.4;
@@ -463,8 +463,10 @@ export const HEIGHT_MAP_LEVELS = 65536;
 
 /** Seed for the default seeded terrain curve. */
 export const TERRAIN_SEED = 'QuiverGL-64';
-/** Streamed boxel tile edge in metres, converted once to cells with PLANCK_METRES. */
-export const TILE_CELL_METRES = 3.2;
+/** Streamed boxel tile edge in metres (0.64 m; 64 boxels at 1 cm), converted once to
+ * cells with PLANCK_METRES. Keeps one tile near 4096 columns, so the 8 x 8 window and
+ * the 512-tile cache stay small at the 1 cm boxel edge. */
+export const TILE_CELL_METRES = 0.64;
 export const TILE_CELLS = Math.max(1, Math.round(TILE_CELL_METRES / PLANCK_METRES));
 /** Streamed tile window edge in tiles (tile edge is TILE_CELL_METRES, so the window edge is STREAM_WINDOW * TILE_CELL_METRES metres). */
 export const STREAM_WINDOW = 8;
