@@ -288,12 +288,10 @@ export class BoxelMainSource {
     // is not one flat grey sheet.
     if (col == ROCK_COLOR || col == STONE_COLOR)
       cellCol *= 0.86 + 0.24 * curveTone(ctr * 5.0 + vec2(12.0, -7.0));
-    // One random brightness per 2 cm boxel square; it fades with the same
-    // blur from BLUR to the view edge, where the hit colour is fully haze.
-    vec3 hp = ro + rd * hit.t - hit.n * (P * 0.25);
-    ivec3 texel = ivec3(floor(vec3(hp.x, hp.y - FLOOR, hp.z) / P));
+    // One random brightness per hit boxel; it fades with the same blur from
+    // BLUR to the view edge, where the hit colour is fully haze.
     float gfade = 1.0 - smoothstep(BLUR, HAZE_END, hit.t);
-    cellCol *= 1.0 + (hashCell(texel, 0) - 0.5) * 0.16 * gfade;
+    cellCol *= 1.0 + (hashCell(hit.cell, hit.level) - 0.5) * 0.16 * gfade;
     c = cellCol;
     c = mix(c, HAZE, smoothstep(BLUR, HAZE_END, hit.t));
   } else {
