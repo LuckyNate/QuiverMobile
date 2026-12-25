@@ -79,6 +79,17 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
   assert.equal(a.hasTone, true);
   assert.ok(Math.abs(a.tone(2.5, -1.5)) <= 1);
   assert.ok(Math.abs(b.tone(2.5, -1.5) - a.tone(2.5, -1.5)) < 1e-12);
+  // The biome noise is a second seeded noise in [-1, 1] for large regions.
+  assert.equal(a.hasBiome, true);
+  assert.match(glsl, /float curveBiome\(vec2 p\)/);
+  assert.ok(Math.abs(a.biome(2.5, -1.5)) <= 1);
+  assert.ok(Math.abs(b.biome(2.5, -1.5) - a.biome(2.5, -1.5)) < 1e-12);
+  let bmin = Infinity, bmax = -Infinity;
+  for (let i = 0; i < 200; i++) {
+    const v = a.biome(i * 0.37 - 30, i * 0.21 - 15);
+    bmin = Math.min(bmin, v); bmax = Math.max(bmax, v);
+  }
+  assert.ok(bmin < 0 && bmax > 0 && bmax - bmin > 0.3, 'biome noise has low and high regions');
   // Custom octaves and ridges work, and bad ones throw.
   // The seeded curve carries the large +/-100 m shelf and the -100 m floor datum;
   // near home the shelf weight is 0, so the hills stay as they were.
@@ -103,6 +114,7 @@ test('SeededCurve gives seeded random hills and ridges with a matching GLSL twin
     'the swamp centre sits a few boxels from sea level');
   assert.throws(() => createSeededCurve({swampEdge: 0}), RangeError);
   assert.throws(() => createSeededCurve({swampFrequency: 0}), RangeError);
+  assert.throws(() => createSeededCurve({biomeFrequency: 0}), RangeError);
   assert.throws(() => createSeededCurve({shelf: [{wavelength: 0, angle: 0, weight: 1}]}), RangeError);
   assert.throws(() => createSeededCurve({shelf: [], shelfFarMetres: 10, shelfNearMetres: 20}), RangeError);
   // Custom octaves and ridges work, and bad ones throw. No shelf means no shift.
@@ -127,10 +139,12 @@ test('TerrainField takes any curve as solidity: whatever is below the curve is s
   assert.equal(f.slopeBound, 0.1);
   assert.equal(f.marchSlope, 0.1, 'a custom curve steps with its slope bound');
   assert.equal(f.hasTone, false);
+  assert.equal(f.hasBiome, false);
   assert.equal(curveMarchSlope(curve), 0.1);
   assert.equal(curve.hasTone, undefined, 'the curve record is not changed');
   assert.ok(fieldGlsl(f).startsWith(curve.glsl()), 'field GLSL starts with the curve GLSL');
   assert.ok(fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'), 'custom curves get a flat tone');
+  assert.ok(fieldGlsl(f).includes('float curveBiome(vec2 p) { return 0.0; }'), 'custom curves get a flat biome noise');
   assert.match(fieldGlsl(f), /int baseColor\(ivec3 c\)/);
   for (const [wx, wz] of [[-20, 5], [0, 0], [37, -11]]) {
     const cx = (wx + 0.5) * PLANCK_METRES, cz = (wz + 0.5) * PLANCK_METRES;

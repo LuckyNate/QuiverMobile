@@ -16,8 +16,10 @@
  *
  *   heightMetres(x, z)  curve height in metres at world metres (x, z)
  *   tone(x, z)          grass-tone noise in [-1, 1] (optional)
+ *   biome(x, z)         biome noise in [-1, 1] for large regions (optional)
  *   glsl()              GLSL that defines `float terrainHeight(vec2 p)` and,
- *                       when the curve has a tone, `float curveTone(vec2 p)`
+ *                       when the curve has them, `float curveTone(vec2 p)`
+ *                       and `float curveBiome(vec2 p)`
  *   slopeBound          upper bound of |grad height| in metres per metre
  *   marchSlope          slope estimate the ray marcher steps with (optional;
  *                       defaults to slopeBound)
@@ -36,9 +38,12 @@
  * `SWAMP_RELIEF_METRES` times value noise, which leaves about half the floor
  * under shallow sea water and half above it. The swamp blends into the hills
  * over a ring from `SWAMP_RADIUS_METRES` to `SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES`.
+ * A low-frequency biome noise in `curveBiome` (about 50 m regions) picks
+ * large gravel, mud and moss biome regions in the surface rule.
  * `curveLattice`, `curveNoise`, `curveShelf`, `curveShelfMetres`,
- * `curveSwampMask`, `curveSwampHeight`, `curveHeightMetres`, `curveTone` and
- * `curveGlsl` are the pure functions that read a seeded curve record;
+ * `curveSwampMask`, `curveSwampHeight`, `curveHeightMetres`, `curveTone`,
+ * `curveBiome` and `curveGlsl` are the pure functions that read a seeded
+ * curve record;
  * `createSeededCurve` returns the frozen record with those functions bound as
  * its interface methods. A custom curve can be any plain record with
  * `heightMetres`, `glsl` and `slopeBound`; it has no shelf or swamp and its
@@ -99,6 +104,10 @@ export const CURVE_SWAMP_BOUND_SAMPLE_METRES = 0.5;
 export const CURVE_TONE_FREQUENCY = 0.085;
 export const CURVE_TONE_OFFSET_X = 31.4;
 export const CURVE_TONE_OFFSET_Z = -17.2;
+/** Biome noise frequency (cycles per metre, about 50 m regions) and offsets. */
+export const CURVE_BIOME_FREQUENCY = 0.02;
+export const CURVE_BIOME_OFFSET_X = 7.4;
+export const CURVE_BIOME_OFFSET_Z = -5.2;
 
 /** FNV-1a hash of a seed text as an unsigned 32-bit integer. */
 export function seedHash(text) {
@@ -194,7 +203,12 @@ export function curveTone(curve, x, z) {
   return curveNoise(curve, x * curve.toneFrequency + curve.toneOffsetX, z * curve.toneFrequency + curve.toneOffsetZ);
 }
 
-/** GLSL twin of a seeded curve record: `terrainHeight` and `curveTone`. Pure. */
+/** Seeded biome noise in [-1, 1] for large regions. Pure. */
+export function curveBiome(curve, x, z) {
+  return curveNoise(curve, x * curve.biomeFrequency + curve.biomeOffsetX, z * curve.biomeFrequency + curve.biomeOffsetZ);
+}
+
+/** GLSL twin of a seeded curve record: `terrainHeight`, `curveTone` and `curveBiome`. Pure. */
 export function curveGlsl(curve) {
   const terms = curve.octaves
     .map(o => `  h += ${glFloat(o.amplitude)} * curveNoise(p * ${glFloat(o.frequency)});`)
@@ -256,12 +270,21 @@ ${terms}${shelfTerm}${swampTerm}
 
 float curveTone(vec2 p) {
   return curveNoise(p * ${glFloat(curve.toneFrequency)} + vec2(${glFloat(curve.toneOffsetX)}, ${glFloat(curve.toneOffsetZ)}));
+}
+
+float curveBiome(vec2 p) {
+  return curveNoise(p * ${glFloat(curve.biomeFrequency)} + vec2(${glFloat(curve.biomeOffsetX)}, ${glFloat(curve.biomeOffsetZ)}));
 }`;
 }
 
 /** True when a curve record defines a grass-tone function. */
 export function curveHasTone(curve) {
   return typeof curve?.tone === 'function';
+}
+
+/** True when a curve record defines a biome-noise function. */
+export function curveHasBiome(curve) {
+  return typeof curve?.biome === 'function';
 }
 
 /** Slope estimate the ray marcher steps with: `marchSlope`, or `slopeBound`. */
@@ -298,6 +321,9 @@ export function normalizeCurve(curve) {
  * @param {number} [options.toneFrequency] grass-tone noise frequency
  * @param {number} [options.toneOffsetX]
  * @param {number} [options.toneOffsetZ]
+ * @param {number} [options.biomeFrequency] biome noise frequency
+ * @param {number} [options.biomeOffsetX]
+ * @param {number} [options.biomeOffsetZ]
  * @param {number} [options.swampX] swamp centre X in metres
  * @param {number} [options.swampZ] swamp centre Z in metres
  * @param {number} [options.swampRadius] flat swamp floor radius in metres
@@ -317,6 +343,7 @@ export function createSeededCurve({
   floorMetres = WORLD_FLOOR_METRES, anchorX = HOME_X, anchorZ = HOME_Z,
   base = CURVE_BASE_METRES, toneFrequency = CURVE_TONE_FREQUENCY,
   toneOffsetX = CURVE_TONE_OFFSET_X, toneOffsetZ = CURVE_TONE_OFFSET_Z,
+  biomeFrequency = CURVE_BIOME_FREQUENCY, biomeOffsetX = CURVE_BIOME_OFFSET_X, biomeOffsetZ = CURVE_BIOME_OFFSET_Z,
   swampX = SWAMP_X, swampZ = SWAMP_Z, swampRadius = SWAMP_RADIUS_METRES,
   swampEdge = SWAMP_EDGE_METRES, swampLevel = SWAMP_LEVEL_METRES,
   swampRelief = SWAMP_RELIEF_METRES, swampFrequency = SWAMP_NOISE_FREQUENCY,
@@ -336,6 +363,8 @@ export function createSeededCurve({
   }
   if (!(toneFrequency > 0))
     throw new RangeError('SeededCurve toneFrequency must be > 0');
+  if (!(biomeFrequency > 0) || !Number.isFinite(biomeOffsetX) || !Number.isFinite(biomeOffsetZ))
+    throw new RangeError('SeededCurve biome needs frequency > 0 and finite offsets');
   if (!Array.isArray(shelf))
     throw new TypeError('SeededCurve shelf must be an array');
   for (const w of shelf) {
@@ -436,6 +465,9 @@ export function createSeededCurve({
     toneFrequency,
     toneOffsetX,
     toneOffsetZ,
+    biomeFrequency,
+    biomeOffsetX,
+    biomeOffsetZ,
     swamp: Object.freeze({
       x: swampX, z: swampZ, radius: swampRadius, edge: swampEdge, level: swampLevel,
       relief: swampRelief, frequency: swampFrequency, offsetX: swampOffsetX, offsetZ: swampOffsetZ
@@ -447,13 +479,15 @@ export function createSeededCurve({
      * 2.68 over a 400 m square), so half the bound leaves a wide margin.
      */
     marchSlope: slopeBound * 0.5,
-    hasTone: true
+    hasTone: true,
+    hasBiome: true
   });
 
   return Object.freeze({
     ...data,
     heightMetres: (x, z) => curveHeightMetres(data, x, z),
     tone: (x, z) => curveTone(data, x, z),
+    biome: (x, z) => curveBiome(data, x, z),
     lattice: (ix, iz) => curveLattice(data, ix, iz),
     noise: (x, z) => curveNoise(data, x, z),
     glsl: () => curveGlsl(data)

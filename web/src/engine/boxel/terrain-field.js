@@ -14,6 +14,7 @@
  *     slopeBound,          upper bound of |grad height| in metres per metre
  *     marchSlope,          slope the ray marcher steps with
  *     hasTone              true when the curve has a grass-tone noise
+ *     hasBiome             true when the curve has a biome noise
  *   }
  *
  * Elevation is in metres with sea level at 0. Boxel row `wy` covers
@@ -55,16 +56,17 @@
  *   boxel (wx, wy, wz) is solid  <=>  wy < heightBoxels(wx, wz)
  *
  * The material of the top boxel of a column comes from its centre height h,
- * its slope and the curve's grass-tone noise:
+ * its slope, the curve's biome noise and its grass-tone noise:
  *
  *   in swamp, h <= SWAMP_MUD_HEIGHT -> swamp mud (almost black brown)
  *   in swamp                     -> swamp moss (dark green)
  *   slope >= ROCK_SLOPE          -> rock (steep faces and ridges)
  *   h >= SNOW_HEIGHT             -> snow (high gentle ground)
- *   slope >= GRAVEL_SLOPE        -> gravel (moderate slopes below rock)
  *   h <= SAND_HEIGHT             -> sand (low valley floors)
- *   h <= MUD_HEIGHT              -> mud (low flats just above sand)
- *   h >= MOSS_HEIGHT             -> moss (high gentle ground below snow)
+ *   biome >= BIOME_GRAVEL        -> gravel (large gravel barrens)
+ *   biome <= BIOME_DAMP,
+ *     h <= BIOME_MUD_HEIGHT      -> mud (low damp biome ground)
+ *   biome <= BIOME_DAMP          -> moss (high damp biome ground)
  *   tone > TONE_DRY              -> dry grass
  *   tone < TONE_LUSH             -> lush grass
  *   else                         -> grass
@@ -85,11 +87,11 @@ import {
   STONE_COLOR, ROCK_COLOR, SAND_COLOR, SNOW_COLOR, GRAVEL_COLOR, MUD_COLOR, MOSS_COLOR,
   SWAMP_MUD_COLOR, SWAMP_MOSS_COLOR,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X,
-  ROCK_EDGE_SHIFT_Z, GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
-  SWAMP_MUD_HEIGHT, materialColor
+  ROCK_EDGE_SHIFT_Z, SAND_HEIGHT, SNOW_HEIGHT, BIOME_GRAVEL, BIOME_DAMP, BIOME_MUD_HEIGHT,
+  TONE_DRY, TONE_LUSH, SWAMP_MUD_HEIGHT, materialColor
 } from './boxel-spec.js';
 import {
-  DEFAULT_CURVE, curveHasTone, curveMarchSlope, normalizeCurve
+  DEFAULT_CURVE, curveHasTone, curveHasBiome, curveMarchSlope, normalizeCurve
 } from './terrain-curve.js';
 
 /** Terrain height in metres at world metres (x, z) for the default curve. */
@@ -114,10 +116,10 @@ export function surfaceMaterialFor(curve, h, slope, x, z) {
     curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z) : 0;
   if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) return ROCK;
   if (h >= SNOW_HEIGHT) return SNOW;
-  if (slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE) return GRAVEL;
   if (h <= SAND_HEIGHT) return SAND;
-  if (h <= MUD_HEIGHT) return MUD;
-  if (h >= MOSS_HEIGHT) return MOSS;
+  const biome = curveHasBiome(curve) ? curve.biome(x, z) : 0;
+  if (biome >= BIOME_GRAVEL) return GRAVEL;
+  if (biome <= BIOME_DAMP) return h <= BIOME_MUD_HEIGHT ? MUD : MOSS;
   const tone = hasTone ? curve.tone(x, z) : 0;
   if (tone > TONE_DRY) return GRASS_DRY;
   if (tone < TONE_LUSH) return GRASS_LUSH;
@@ -164,7 +166,8 @@ export function createTerrainField(planck = PLANCK_METRES, curve = DEFAULT_CURVE
     floorMetres: Number.isFinite(chosen.floorMetres) ? chosen.floorMetres : 0,
     slopeBound: chosen.slopeBound,
     marchSlope: curveMarchSlope(chosen),
-    hasTone: curveHasTone(chosen)
+    hasTone: curveHasTone(chosen),
+    hasBiome: curveHasBiome(chosen)
   });
 }
 
@@ -259,10 +262,11 @@ export function fieldSolidAt(field, wx, wy, wz) {
  */
 export function fieldGlsl(field) {
   const tone = curveHasTone(field.curve) ? '' : '\nfloat curveTone(vec2 p) { return 0.0; }\n';
+  const biome = curveHasBiome(field.curve) ? '' : '\nfloat curveBiome(vec2 p) { return 0.0; }\n';
   const swamp = field.curve.swamp;
   const swampRule = swamp ? `  if (distance(p, vec2(${glFloat(swamp.x)}, ${glFloat(swamp.z)})) <= ${glFloat(swamp.radius + swamp.edge)}) {\n    if (h <= ${glFloat(SWAMP_MUD_HEIGHT)}) return ${SWAMP_MUD};\n    return ${SWAMP_MOSS};\n  }\n` : '';
   return `${field.curve.glsl()}
-${tone}
+${tone}${biome}
 const int GRASS_COLOR = ${GRASS_COLOR};
 const int GRASS_DRY_COLOR = ${GRASS_DRY_COLOR};
 const int GRASS_LUSH_COLOR = ${GRASS_LUSH_COLOR};
@@ -293,10 +297,13 @@ int surfaceMaterial(vec2 p, float h, float slope) {
 ${swampRule}  float rough = curveTone(p * ${glFloat(ROCK_EDGE_SCALE)} + vec2(${glFloat(ROCK_EDGE_SHIFT_X)}, ${glFloat(ROCK_EDGE_SHIFT_Z)}));
   if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(ROCK_SLOPE)}) return ${ROCK};
   if (h >= ${glFloat(SNOW_HEIGHT)}) return ${SNOW};
-  if (slope + ${glFloat(ROCK_EDGE_AMOUNT)} * rough >= ${glFloat(GRAVEL_SLOPE)}) return ${GRAVEL};
   if (h <= ${glFloat(SAND_HEIGHT)}) return ${SAND};
-  if (h <= ${glFloat(MUD_HEIGHT)}) return ${MUD};
-  if (h >= ${glFloat(MOSS_HEIGHT)}) return ${MOSS};
+  float biome = curveBiome(p);
+  if (biome >= ${glFloat(BIOME_GRAVEL)}) return ${GRAVEL};
+  if (biome <= ${glFloat(BIOME_DAMP)}) {
+    if (h <= ${glFloat(BIOME_MUD_HEIGHT)}) return ${MUD};
+    return ${MOSS};
+  }
   float tone = curveTone(p);
   if (tone > ${glFloat(TONE_DRY)}) return ${GRASS_DRY};
   if (tone < ${glFloat(TONE_LUSH)}) return ${GRASS_LUSH};

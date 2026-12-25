@@ -20,7 +20,7 @@ The rest of the engine (the older atom ring, the passive Mixel path and the lega
   ```
 
   No 3D array of boxels is ever filled. The CPU and the GPU evaluate the same height and material rules on demand.
-- **Terrain is a landscape around sea level.** Far from the home rise the seeded curve lifts regions up to about +100 m and pulls sea regions down to about -100 m; near home the hills keep the earlier shape. A swamp basin at (`SWAMP_X` -60, `SWAMP_Z` 30) is a flat bumpy floor about sea level: about half of it is shallow water a few boxels deep and half is land. The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground, gravel on moderate slopes, mud on low flats just above sand, moss on high gentle ground below snow, sand in low ground, swamp mud or swamp moss in the swamp basin. Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
+- **Terrain is a landscape around sea level.** Far from the home rise the seeded curve lifts regions up to about +100 m and pulls sea regions down to about -100 m; near home the hills keep the earlier shape. A swamp basin at (`SWAMP_X` -60, `SWAMP_Z` 30) is a flat bumpy floor about sea level: about half of it is shallow water a few boxels deep and half is land. The top boxel of a column is grass in three tones, rock on steep or rough ground, snow on high gentle ground, sand in low ground, gravel in large gravel barrens, mud on low ground and moss on high ground of a large damp biome, swamp mud or swamp moss in the swamp basin. A low-frequency biome noise picks the large biome regions (about 50 m). Soil or rock and then stone lie below. Section 3.3 gives the exact rule.
 - **Water fills every column below sea level down to the terrain.** A boxel is sea water when `0 <= wy < seaLevelBoxels` and `wy >= heightBoxels` (`fieldSeaAt`); land above sea level holds no sea water, and the water depth is `max(0, SEA_LEVEL_METRES - columnTopMetres)`. The sea is boxel water: the renderer draws it from anchored coarse sea boxes in `BoxelWater.sea` (`rebuildSea`, docs/WATER.md section 9.5) with the same snapshot as dynamic water (section 4.2).
 
 All numbers live in one module, `web/src/engine/boxel/boxel-spec.js` (stage 0). No other boxel module holds a magic number for the terrain, the view or the streamer.
@@ -76,7 +76,7 @@ spec constants
 | R4 No back-references | A field does not know its streamer. A tile does not hold the field it came from. The streamer holds its field record but the field holds no streamer. | "Generator records are frozen data with no back-references to later stages" |
 | R5 No hidden caches | Records hold data only. Derived data (surface grid, Mixels, colors) is computed by pure functions of the records when a caller asks for it. | `boxel-tile.js` functions take `(field, tile)` |
 | R6 Determinism | The same inputs always give the same outputs. The seed and the stage-0 spec are the only sources of variation. | Seed determinism, tile equality, streamer repeat tests |
-| R7 GPU twin | Every generator stage that the shader needs exports a GLSL twin built from the same data: `curveGlsl` -> `terrainHeight`, `curveTone`; `fieldGlsl` -> `terrainGrad`, `surfaceMaterial`, `layerColor`, `baseColor`. | GLSL assertions in both boxel tests |
+| R7 GPU twin | Every generator stage that the shader needs exports a GLSL twin built from the same data: `curveGlsl` -> `terrainHeight`, `curveTone`, `curveBiome`; `fieldGlsl` -> `terrainGrad`, `surfaceMaterial`, `layerColor`, `baseColor`. | GLSL assertions in both boxel tests |
 | R8 Consumers own behavior | State, hardware and time live in classes: `BoxelWorld`, `BoxelEdits`, `BoxelWater`, `BoxelSand`, `BoxelPlayer`, `Controls`, `BoxelRenderer`, `BoxelSandbox`. Consumers read records; they never write them. | Code review; class table in section 4 |
 
 If a change breaks R1 to R8, it is in the wrong layer. Put the data and the rule in the stage module, and the state or the device work in the consumer class.
@@ -118,7 +118,7 @@ Pure constants and two pure helpers. Groups:
 | Materials | `AIR` 0, `SOIL` 1, `GRASS` 2, `STONE` 3, `ROCK` 4, `SAND` 5, `SNOW` 6, `GRASS_DRY` 7, `GRASS_LUSH` 8, `GRAVEL` 9, `MUD` 10, `MOSS` 11, `SWAMP_MUD` 12, `SWAMP_MOSS` 13 | material ids |
 | Colors | `GRASS_COLOR` `0x307829`, `GRASS_DRY_COLOR` `0x5f8a36`, `GRASS_LUSH_COLOR` `0x1f5a23`, `SOIL_COLOR` `0x634024`, `STONE_COLOR` `0x707378`, `ROCK_COLOR` `0x716b61`, `SAND_COLOR` `0xd8c48f`, `SNOW_COLOR` `0xe8eef4`, `GRAVEL_COLOR` `0x8a8375`, `MUD_COLOR` `0x5a4733`, `MOSS_COLOR` `0x4f6b3a`, `SWAMP_MUD_COLOR` `0x261d16`, `SWAMP_MOSS_COLOR` `0x1b3a1e`, `PLACE_COLOR` `0xc98a4b` | sRGB boxel colors |
 | Layers | `SOIL_DEPTH_METRES` 0.10 -> `SOIL_DEPTH` 1, `ROCK_DEPTH_METRES` 0.20 -> `ROCK_DEPTH` 3 | metre depths converted once with `PLANCK_METRES` to boxels under a soft top / under a rock top before stone |
-| Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `GRAVEL_SLOPE` 0.30, `SAND_HEIGHT` 5.9, `MUD_HEIGHT` 7.2, `MOSS_HEIGHT` 9.6, `SNOW_HEIGHT` 12.0, `TONE_DRY` 0.15, `TONE_LUSH` -0.25, `SWAMP_MUD_HEIGHT` 0.10 | thresholds of the surface material rule |
+| Surface rule | `SLOPE_SAMPLE_METRES` 0.35, `ROCK_SLOPE` 0.46, `ROCK_EDGE_AMOUNT` 0.10, `ROCK_EDGE_SCALE` 4.5, `ROCK_EDGE_SHIFT_X` 100, `ROCK_EDGE_SHIFT_Z` -60, `SAND_HEIGHT` 5.9, `SNOW_HEIGHT` 12.0, `BIOME_GRAVEL` 0.30, `BIOME_DAMP` -0.32, `BIOME_MUD_HEIGHT` 9.6, `TONE_DRY` 0.15, `TONE_LUSH` -0.25, `SWAMP_MUD_HEIGHT` 0.10 | thresholds of the surface material rule |
 | Terrain | `TERRAIN_SEED` `'QuiverGL-64'` | default seed text |
 | Swamp | `SWAMP_X` -60, `SWAMP_Z` 30, `SWAMP_RADIUS_METRES` 20, `SWAMP_EDGE_METRES` 10, `SWAMP_LEVEL_METRES` -0.03, `SWAMP_RELIEF_METRES` 0.34, `SWAMP_NOISE_FREQUENCY` 0.22, `SWAMP_NOISE_OFFSET_X` 7.3, `SWAMP_NOISE_OFFSET_Z` -3.9 | swamp basin centre, flat floor radius, blend ring width, floor height bias, floor relief, floor bump noise frequency and offsets |
 | Datum | `SEA_LEVEL_METRES` 0, `WORLD_FLOOR_METRES` -100, `WORLD_TOP_METRES` 100 | sea surface elevation, elevation of boxel row 0 for the seeded world, highest elevation for edits and flight |
@@ -141,15 +141,16 @@ Helpers: `materialColor(material)` maps a material id to its boxel color (0 for 
 | --- | --- | --- |
 | `heightMetres(x, z)` | function -> number | curve height in metres at world metres `(x, z)` |
 | `tone(x, z)` | optional function -> number | grass-tone noise in `[-1, 1]`; positive is drier, negative is lusher |
-| `glsl()` | function -> string | GLSL defining `float terrainHeight(vec2 p)` and, when `tone` exists, `float curveTone(vec2 p)` |
+| `biome(x, z)` | optional function -> number | biome noise in `[-1, 1]` for large regions |
+| `glsl()` | function -> string | GLSL defining `float terrainHeight(vec2 p)` and, when they exist, `float curveTone(vec2 p)` and `float curveBiome(vec2 p)` |
 | `slopeBound` | number >= 0 | proven upper bound of `|grad height|` in metres per metre |
 | `marchSlope` | optional number | slope the ray marcher steps with; defaults to `slopeBound` |
 | `floorMetres` | optional number | elevation in metres of boxel row 0; defaults to 0 |
 | `hasTone` | optional boolean | true when `tone` exists (helpers read `typeof tone === 'function'`) |
 
-`normalizeCurve(curve)` validates the three required members and returns the record unchanged. `curveMarchSlope(curve)` returns `marchSlope` when finite, else `slopeBound`. `curveHasTone(curve)` tests for a tone function.
+`normalizeCurve(curve)` validates the three required members and returns the record unchanged. `curveMarchSlope(curve)` returns `marchSlope` when finite, else `slopeBound`. `curveHasTone(curve)` tests for a tone function; `curveHasBiome(curve)` tests for a biome function.
 
-**Seeded curve.** `createSeededCurve(options)` validates its numbers and returns a frozen record with these data fields: `kind: 'seeded-curve'`, `seed`, `hash` (FNV-1a of the seed text), `octaves`, `ridges`, `shelf` (wave data `{weight, phase, kx, kz}`), `shelfMetres`, `shelfBias`, `shelfNear`, `shelfFar`, `shelfAnchorX`, `shelfAnchorZ`, `swamp` (data `{x, z, radius, edge, level, relief, frequency, offsetX, offsetZ}`), `floorMetres`, `base`, `toneFrequency`, `toneOffsetX`, `toneOffsetZ`, `slopeBound`, `marchSlope`, `hasTone: true`. Its methods delegate to the pure functions `curveHeightMetres`, `curveShelf`, `curveShelfMetres`, `curveSwampMask`, `curveSwampHeight`, `curveTone`, `curveLattice`, `curveNoise` and `curveGlsl`, which read only that data:
+**Seeded curve.** `createSeededCurve(options)` validates its numbers and returns a frozen record with these data fields: `kind: 'seeded-curve'`, `seed`, `hash` (FNV-1a of the seed text), `octaves`, `ridges`, `shelf` (wave data `{weight, phase, kx, kz}`), `shelfMetres`, `shelfBias`, `shelfNear`, `shelfFar`, `shelfAnchorX`, `shelfAnchorZ`, `swamp` (data `{x, z, radius, edge, level, relief, frequency, offsetX, offsetZ}`), `floorMetres`, `base`, `toneFrequency`, `toneOffsetX`, `toneOffsetZ`, `biomeFrequency`, `biomeOffsetX`, `biomeOffsetZ`, `slopeBound`, `marchSlope`, `hasTone: true`, `hasBiome: true`. Its methods delegate to the pure functions `curveHeightMetres`, `curveShelf`, `curveShelfMetres`, `curveSwampMask`, `curveSwampHeight`, `curveTone`, `curveBiome`, `curveLattice`, `curveNoise` and `curveGlsl`, which read only that data:
 
 ```
 terrain(x, z) = base + sum over octaves  amplitude * noise(x * frequency, z * frequency)
@@ -161,15 +162,16 @@ swampMask(x, z)   = 1 - smoothstep(radius, radius + edge, dist((x, z), (swampX, 
 swampHeight(x, z) = level + relief * noise(x * frequency + offsetX, z * frequency + offsetZ)
 shelf(x, z)  = sum over shelf waves  weight * cos(x * kx + z * kz + phase)
 tone(x, z)   = noise(x * toneFrequency + toneOffsetX, z * toneFrequency + toneOffsetZ)
+biome(x, z)  = noise(x * biomeFrequency + biomeOffsetX, z * biomeFrequency + biomeOffsetZ)
 noise(x, z)  = smoothstep-interpolated value noise on the integer lattice from the seed hash
 lattice(ix, iz) in [-1, 1)
 ```
 
-Defaults (`DEFAULT_CURVE`): base 7.22 m; octaves `(0.014, 5.6) (0.036, 3.2) (0.095, 1.6) (0.26, 0.5)` (frequency cycles/m, amplitude m) for 70 m landforms, 28 m hills, 10 m hills and 4 m bumps; one ridge `(0.04, 3.6)` at offset `(13.7, 5.1)` for 25 m sharp crests; tone frequency 0.085 with offset `(31.4, -17.2)`; floor -100 m. The **shelf** adds three smooth cosine swells (`CURVE_SHELF`: wavelength 420/250/140 m, angle 0.42/1.95/2.85 rad, weight 0.55/0.30/0.15, phase 0/1.7/4.1) with `CURVE_SHELF_METRES` 90 m and `CURVE_SHELF_BIAS` 0.1 (the shift is `shelfMetres * w * (shelf - shelfBias)`), anchored at home (`HOME_X`, `HOME_Z`) and faded in from `CURVE_SHELF_NEAR_METRES` (60 m) to `CURVE_SHELF_FAR_METRES` (200 m). Because the shelf is 0 within 60 m of home, the hills near home keep the earlier height and shape (home rise 8.05 m). Far from home the terrain spans about -100 m to +100 m: about half the world is sea below 0 m and half is land above 0 m. The **swamp** (`SWAMP_X` -60, `SWAMP_Z` 30) pulls a disk of `SWAMP_RADIUS_METRES` 20 m to a bumpy floor of `SWAMP_LEVEL_METRES` -0.03 m plus `SWAMP_RELIEF_METRES` 0.34 m times value noise (frequency 0.22, offsets 7.3 and -3.9, about 4.5 m bumps), and blends it into the hills over a ring of `SWAMP_EDGE_METRES` 10 m. On the flat floor about half the columns are land and half are shallow sea water up to 5 boxels deep.
+Defaults (`DEFAULT_CURVE`): base 7.22 m; octaves `(0.014, 5.6) (0.036, 3.2) (0.095, 1.6) (0.26, 0.5)` (frequency cycles/m, amplitude m) for 70 m landforms, 28 m hills, 10 m hills and 4 m bumps; one ridge `(0.04, 3.6)` at offset `(13.7, 5.1)` for 25 m sharp crests; tone frequency 0.085 with offset `(31.4, -17.2)`; biome frequency 0.02 with offset `(7.4, -5.2)` for large biome regions of about 50 m; floor -100 m. The **shelf** adds three smooth cosine swells (`CURVE_SHELF`: wavelength 420/250/140 m, angle 0.42/1.95/2.85 rad, weight 0.55/0.30/0.15, phase 0/1.7/4.1) with `CURVE_SHELF_METRES` 90 m and `CURVE_SHELF_BIAS` 0.1 (the shift is `shelfMetres * w * (shelf - shelfBias)`), anchored at home (`HOME_X`, `HOME_Z`) and faded in from `CURVE_SHELF_NEAR_METRES` (60 m) to `CURVE_SHELF_FAR_METRES` (200 m). Because the shelf is 0 within 60 m of home, the hills near home keep the earlier height and shape (home rise 8.05 m). Far from home the terrain spans about -100 m to +100 m: about half the world is sea below 0 m and half is land above 0 m. The **swamp** (`SWAMP_X` -60, `SWAMP_Z` 30) pulls a disk of `SWAMP_RADIUS_METRES` 20 m to a bumpy floor of `SWAMP_LEVEL_METRES` -0.03 m plus `SWAMP_RELIEF_METRES` 0.34 m times value noise (frequency 0.22, offsets 7.3 and -3.9, about 4.5 m bumps), and blends it into the hills over a ring of `SWAMP_EDGE_METRES` 10 m. On the flat floor about half the columns are land and half are shallow sea water up to 5 boxels deep.
 
 **Slope bounds.** Value noise changes by at most 2 per cell and smoothstep has slope at most 1.5 per axis, so `|d noise / dx| <= 3` per octave and a ridge `1 - |noise|` has the same bound. The shelf adds its swell slopes `shelfMetres * sum(weight * |k|)` and the fade-in window (`|shelf - shelfBias| <= 2` for a bias in [-1, 1], smoothstep slope at most `1.5 / (far - near)`). The swamp adds `swampBound = diffBound * 1.5 / edge + 3 * frequency * relief`: the blend mask has gradient at most `1.5 / edge`, the bump noise has gradient at most `3 * frequency * relief`, and `diffBound` is the largest `|terrain - swampHeight|` sampled over the blend zone on a `CURVE_SWAMP_BOUND_SAMPLE_METRES` (0.5 m) grid plus the Lipschitz distance to the nearest sample. `slopeBound = (3 * sqrt(2) * sum(amplitude * frequency) + shelfMetres * (sum(weight * |k|) + 3 / (far - near))) * 1.02 + 0.002 + swampBound * 1.02` (about 8.87 m/m for the default). `marchSlope = slopeBound * 0.5` (about 4.44 m/m) is the tighter step slope for the ray marcher; measured slopes over the seeded world stay below 2.5, so the bound is proven and the step slope has a margin.
 
-**GLSL twin.** `curveGlsl(curve)` emits the integer lattice hash with the same 32-bit seed hash, `curveNoise`, `terrainHeight` and `curveTone` as GLSL source, so the GPU evaluates the same numbers as the CPU. For a curve with a swamp it also emits `terrainSwampMask` and `terrainSwampHeight` and blends the floor into `terrainHeight` with `mix`.
+**GLSL twin.** `curveGlsl(curve)` emits the integer lattice hash with the same 32-bit seed hash, `curveNoise`, `terrainHeight`, `curveTone` and `curveBiome` as GLSL source, so the GPU evaluates the same numbers as the CPU. For a curve with a swamp it also emits `terrainSwampMask` and `terrainSwampHeight` and blends the floor into `terrainHeight` with `mix`.
 
 **Custom curve.** Pass any plain record, for example:
 
@@ -182,7 +184,7 @@ const ramp = {
 const field = createTerrainField(PLANCK_METRES, ramp);
 ```
 
-A curve without `tone` gets a flat tone in the surface rule and in GLSL.
+A curve without `tone` gets a flat tone in the surface rule and in GLSL; a curve without `biome` gets a flat biome noise of 0, so its gentle ground is grass.
 
 ### 3.3 Stage 2 — Field (`terrain-field.js`)
 
@@ -200,15 +202,15 @@ A curve without `tone` gets a flat tone in the surface rule and in GLSL.
 | 2 | inside the swamp | `SWAMP_MOSS` (dark green moss) |
 | 3 | `slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE` (0.10 * rough >= 0.46 slack; `rough = tone(x * 4.5 + 100, z * 4.5 - 60)`) | `ROCK` (steep faces and ridged crests, broken edges) |
 | 4 | `h >= SNOW_HEIGHT` (12.0 m) | `SNOW` (high gentle ground) |
-| 5 | `slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE` (0.30) | `GRAVEL` (moderate slopes below rock) |
-| 6 | `h <= SAND_HEIGHT` (5.9 m) | `SAND` (low valley floors) |
-| 7 | `h <= MUD_HEIGHT` (7.2 m) | `MUD` (low flats just above sand) |
-| 8 | `h >= MOSS_HEIGHT` (9.6 m) | `MOSS` (high gentle ground below snow) |
+| 5 | `h <= SAND_HEIGHT` (5.9 m) | `SAND` (low valley floors) |
+| 6 | `biome(x, z) >= BIOME_GRAVEL` (0.30) | `GRAVEL` (large gravel barrens) |
+| 7 | `biome(x, z) <= BIOME_DAMP` (-0.32) and `h <= BIOME_MUD_HEIGHT` (9.6 m) | `MUD` (low ground of a damp biome) |
+| 8 | `biome(x, z) <= BIOME_DAMP` | `MOSS` (high ground of a damp biome) |
 | 9 | `tone(x, z) > TONE_DRY` (0.15) | `GRASS_DRY` |
 | 10 | `tone(x, z) < TONE_LUSH` (-0.25) | `GRASS_LUSH` |
 | 11 | otherwise | `GRASS` |
 
-`slope` is `|fieldGradient(field, x, z, h)|`; the gradient uses forward differences over `SLOPE_SAMPLE_METRES` (0.35 m). A curve without a tone uses `rough = 0` and `tone = 0`. The swamp test uses the curve's `swamp` data, so a custom curve without a swamp skips it; the swamp materials use the normal soil and stone layers below the top.
+`slope` is `|fieldGradient(field, x, z, h)|`; the gradient uses forward differences over `SLOPE_SAMPLE_METRES` (0.35 m). A curve without a tone uses `rough = 0` and `tone = 0`; a curve without a biome noise uses `biome = 0`. The swamp test uses the curve's `swamp` data, so a custom curve without a swamp skips it; the swamp materials use the normal soil and stone layers below the top.
 
 **Layer rule.** `layerMaterial(surface, depth, level)`:
 
@@ -223,7 +225,7 @@ At coarse levels the thin bands average away by the integer shift `>> level`: at
 
 **Color rule.** `fieldMaterialAt(field, wx, wy, wz)` computes `depth = fieldColumnTop - wy`; negative depth is air, depth 0 is the surface material, deeper is the layer rule. `fieldColorAt` maps that to the boxel color (`0` for air) through `materialColor`. `fieldSolidAt` is `color !== 0`. `fieldSurfaceAt(field, wx, wz)` is the surface rule at a fine column centre. `fieldGradient(field, x, z, h0)` returns `[d h / dx, d h / dz]`.
 
-**GLSL twin.** `fieldGlsl(field)` returns the curve GLSL (plus a flat `curveTone` for a curve without a tone), the color and depth constants, `terrainGrad`, `surfaceMaterial`, `layerColor(surface, depth, level)` and `baseColor(ivec3 c)`. The shader must define `P` (the Planck edge) and include the field GLSL after its uniforms. `baseColor` returns the color of a fine boxel at elevation `FLOOR + c.y * P` (0 for air, stone below boxel row 0). The constant `FLOOR` carries the floor datum to the shader; the sea is drawn from the water snapshot, so the field GLSL has no sea plane or sea volume constants.
+**GLSL twin.** `fieldGlsl(field)` returns the curve GLSL (plus a flat `curveTone` and `curveBiome` for a curve without them), the color and depth constants, `terrainGrad`, `surfaceMaterial`, `layerColor(surface, depth, level)` and `baseColor(ivec3 c)`. The shader must define `P` (the Planck edge) and include the field GLSL after its uniforms. `baseColor` returns the color of a fine boxel at elevation `FLOOR + c.y * P` (0 for air, stone below boxel row 0). The constant `FLOOR` carries the floor datum to the shader; the sea is drawn from the water snapshot, so the field GLSL has no sea plane or sea volume constants.
 
 ### 3.4 Stage 3 — Tile (`boxel-tile.js`)
 
@@ -397,7 +399,8 @@ Focus at the home spot `(x, z) = (4, -4)` m with the default spec:
 | LOD levels cover fixed 15 m bands driven by `LOD_LEVELS` and `LOD_LEVEL_METRES`; grain fades BLUR to VIEW | world test | "distance blur and aerial haze are normalized lerps from the distance constants" |
 | Camera height map coverage and sampled height with analytic fallback | world test | "the camera height map covers the view and the shader samples it with an analytic fallback" |
 | Material -> color table, layers, air 0, CPU/GLSL twin | world test | "terrain layers give solid boxels a color property..." |
-| Surface rule matches slope, height and tone over the seeded world; all eleven surfaces appear | world test | "terrain surface materials vary with height, slope and grass tone..." |
+| Surface rule matches slope, height, biome noise and tone over the seeded world; all eleven surfaces appear | world test | "terrain surface materials vary with height, slope, biome and grass tone..." |
+| Gravel, mud and moss form large biome patches from the biome noise | world test | "gravel, mud and moss form large biome patches from the biome noise" |
 | Swamp basin: flat floor about sea level, about half water and half land, water at most a few boxels deep, swamp mud and swamp moss ground | world test | "the swamp basin is about half water and half land within a few boxels of the water surface" |
 | +/-100 m relief around sea level 0, sea water in every row below sea level down to the terrain, floor datum, sea shader | world test | "terrain spans about -100 m to +100 m around sea level 0..." |
 | World edits, base restore, `setBlock`, `Mixel` merge and GPU pack, DDA raycast, player on column tops | world test | the five `BoxelWorld` / `BoxelEdits` / `BoxelPlayer` tests |
@@ -424,7 +427,7 @@ node --test test/boxel/boxel-world.test.js test/boxel/boxel-streamer.test.js
 
 | Change | Where | Do not |
 | --- | --- | --- |
-| Retune terrain height, ridges, shelf, seed, tone | `terrain-curve.js` constants or `createSeededCurve` options | hard-code a height in the field, tile or shader |
+| Retune terrain height, ridges, shelf, seed, tone, biome noise | `terrain-curve.js` constants or `createSeededCurve` options | hard-code a height in the field, tile or shader |
 | Retune sea level, floor or top datum | `SEA_LEVEL_METRES`, `WORLD_FLOOR_METRES`, `WORLD_TOP_METRES` in `boxel-spec.js` | assume boxel row 0 is elevation 0 in new code |
 | Add or retune a surface material | `boxel-spec.js` (id, color, thresholds), `surfaceMaterialFor` and `fieldGlsl` in `terrain-field.js`, the tests | add a second copy of the rule in the renderer |
 | Change the layer bands | `boxel-spec.js` (`SOIL_DEPTH_METRES`, `ROCK_DEPTH_METRES` and derived `SOIL_DEPTH`, `ROCK_DEPTH`), `layerMaterial`, `layerColor` in `fieldGlsl` | update the layer tests and the boxel texture; big Mixel packing no longer stops at layer bands |

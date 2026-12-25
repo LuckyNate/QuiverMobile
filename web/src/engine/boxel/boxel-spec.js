@@ -27,12 +27,13 @@
  * is the world floor at `WORLD_FLOOR_METRES` (-100 m), so elevation 0 m is
  * boxel row 1250 at 8 cm. Water fills every column below sea level down to the
  * terrain. One color rule picks the material of the top boxel of a column
- * from its elevation, slope and a grass-tone noise: steep ground is rock,
- * high gentle ground is snow, moderate slopes are gravel, low ground is sand
- * and mud, high ground below snow is moss, and the other ground is grass in
- * three tones (plain, dry, lush). A swamp basin at about sea level is almost
- * black brown swamp mud and dark green swamp moss, with about half of its
- * floor shallow water and half land within a few boxels of the water surface.
+ * from its elevation, slope and two noises: steep ground is rock, high gentle
+ * ground is snow, low ground is sand, large biome regions from a low-frequency
+ * biome noise are gravel barrens, damp low ground is mud and damp high ground
+ * is moss, and the other ground is grass in three tones (plain, dry, lush).
+ * A swamp basin at about sea level is almost black brown swamp mud and dark
+ * green swamp moss, with about half of its floor shallow water and half land
+ * within a few boxels of the water surface.
  * Particle weather follows the terrain: rain over swamp mud and moss, snow
  * over snow ground. Under the top boxel come `SOIL_DEPTH` soil boxels and then stone; under a
  * rock top come `ROCK_DEPTH` rock boxels and then stone.
@@ -282,16 +283,18 @@ export const ROCK_EDGE_AMOUNT = 0.10;
 export const ROCK_EDGE_SCALE = 4.5;
 export const ROCK_EDGE_SHIFT_X = 100;
 export const ROCK_EDGE_SHIFT_Z = -60;
-/** Slope at or above which moderate ground is gravel (below ROCK_SLOPE). */
-export const GRAVEL_SLOPE = 0.30;
 /** Height in metres at or below which low ground is sand. */
 export const SAND_HEIGHT = 5.9;
-/** Height in metres at or below which low ground just above sand is mud. */
-export const MUD_HEIGHT = 7.2;
-/** Height in metres at or above which high gentle ground below snow is moss. */
-export const MOSS_HEIGHT = 9.6;
 /** Height in metres at or above which gentle ground is snow. */
 export const SNOW_HEIGHT = 12.0;
+/**
+ * Biome noise of large regions (about 50 m): at or above BIOME_GRAVEL is a
+ * gravel barren; at or below BIOME_DAMP is a damp biome, mud where
+ * h <= BIOME_MUD_HEIGHT and moss above; the band between is grass in tones.
+ */
+export const BIOME_GRAVEL = 0.30;
+export const BIOME_DAMP = -0.32;
+export const BIOME_MUD_HEIGHT = 9.6;
 /** Grass-tone noise above this value is dry grass. */
 export const TONE_DRY = 0.15;
 /** Grass-tone noise below this value is lush grass. */

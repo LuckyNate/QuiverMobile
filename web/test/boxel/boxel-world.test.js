@@ -11,7 +11,7 @@ import {
   AIR, SOIL, GRASS, STONE, ROCK, SAND, SNOW, GRASS_DRY, GRASS_LUSH, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS,
   MAX_COLOR, materialColor, colorRgb,
   SLOPE_SAMPLE_METRES, ROCK_SLOPE, ROCK_EDGE_AMOUNT, ROCK_EDGE_SCALE, ROCK_EDGE_SHIFT_X, ROCK_EDGE_SHIFT_Z,
-  GRAVEL_SLOPE, SAND_HEIGHT, MUD_HEIGHT, MOSS_HEIGHT, SNOW_HEIGHT, TONE_DRY, TONE_LUSH,
+  SAND_HEIGHT, SNOW_HEIGHT, BIOME_GRAVEL, BIOME_DAMP, BIOME_MUD_HEIGHT, TONE_DRY, TONE_LUSH,
   SWAMP_X, SWAMP_Z, SWAMP_RADIUS_METRES, SWAMP_EDGE_METRES, SWAMP_RELIEF_METRES, SWAMP_MUD_HEIGHT,
   BRUSH_MAX, EDIT_BOX_CAPACITY, HOME_YAW, HOME_PITCH, HOME_X, HOME_Z,
   SEA_LEVEL_METRES, WORLD_FLOOR_METRES, WORLD_TOP_METRES, WATER_COLOR,
@@ -181,15 +181,17 @@ test('terrain layers give solid boxels a color property: material top, soil, sto
   assert.ok(glsl.includes(`float rough = curveTone(p * ${f1(ROCK_EDGE_SCALE)} + vec2(${f1(ROCK_EDGE_SHIFT_X)}, ${f1(ROCK_EDGE_SHIFT_Z)}));`));
   assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(ROCK_SLOPE)}) return ${ROCK};`));
   assert.ok(glsl.includes(`if (h >= ${f1(SNOW_HEIGHT)}) return ${SNOW};`));
-  assert.ok(glsl.includes(`if (slope + ${f1(ROCK_EDGE_AMOUNT)} * rough >= ${f1(GRAVEL_SLOPE)}) return ${GRAVEL};`));
   assert.ok(glsl.includes(`if (h <= ${f1(SAND_HEIGHT)}) return ${SAND};`));
-  assert.ok(glsl.includes(`if (h <= ${f1(MUD_HEIGHT)}) return ${MUD};`));
-  assert.ok(glsl.includes(`if (h >= ${f1(MOSS_HEIGHT)}) return ${MOSS};`));
+  assert.ok(glsl.includes('float biome = curveBiome(p);'));
+  assert.ok(glsl.includes(`if (biome >= ${f1(BIOME_GRAVEL)}) return ${GRAVEL};`));
+  assert.ok(glsl.includes(`if (biome <= ${f1(BIOME_DAMP)}) {`));
+  assert.ok(glsl.includes(`if (h <= ${f1(BIOME_MUD_HEIGHT)}) return ${MUD};`));
+  assert.ok(glsl.includes(`return ${MOSS};`));
   assert.ok(glsl.includes(`if (tone > ${f1(TONE_DRY)}) return ${GRASS_DRY};`));
   assert.ok(glsl.includes(`if (tone < ${f1(TONE_LUSH)}) return ${GRASS_LUSH};`));
 });
 
-test('terrain surface materials vary with height, slope and grass tone across the seeded world', () => {
+test('terrain surface materials vary with height, slope, biome and grass tone across the seeded world', () => {
   const f = DEFAULT_FIELD;
   const found = new Map();
   for (let z = -70; z <= 70; z += 1.5) for (let x = -70; x <= 70; x += 1.5) {
@@ -197,20 +199,20 @@ test('terrain surface materials vary with height, slope and grass tone across th
     const [gx, gz] = fieldGradient(f, x, z, h);
     const slope = Math.hypot(gx, gz);
     const tone = f.curve.tone(x, z);
+    const biome = f.curve.biome(x, z);
     const rough = f.curve.tone(x * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_X, z * ROCK_EDGE_SCALE + ROCK_EDGE_SHIFT_Z);
     const m = fieldSurfaceMaterial(f, x, z);
     if (Math.hypot(x - SWAMP_X, z - SWAMP_Z) <= SWAMP_RADIUS_METRES + SWAMP_EDGE_METRES)
       assert.equal(m, h <= SWAMP_MUD_HEIGHT ? SWAMP_MUD : SWAMP_MOSS, 'swamp ground is swamp mud or swamp moss');
     else if (slope + ROCK_EDGE_AMOUNT * rough >= ROCK_SLOPE) assert.equal(m, ROCK, 'steep ground is rock');
     else if (h >= SNOW_HEIGHT) assert.equal(m, SNOW, 'high gentle ground is snow');
-    else if (slope + ROCK_EDGE_AMOUNT * rough >= GRAVEL_SLOPE) assert.equal(m, GRAVEL, 'moderate slopes are gravel');
     else if (h <= SAND_HEIGHT) assert.equal(m, SAND, 'low ground is sand');
-    else if (h <= MUD_HEIGHT) assert.equal(m, MUD, 'low flats above sand are mud');
-    else if (h >= MOSS_HEIGHT) assert.equal(m, MOSS, 'high gentle ground below snow is moss');
+    else if (biome >= BIOME_GRAVEL) assert.equal(m, GRAVEL, 'high biome noise is gravel');
+    else if (biome <= BIOME_DAMP) assert.equal(m, h <= BIOME_MUD_HEIGHT ? MUD : MOSS, 'low damp biome ground is mud and high damp ground is moss');
     else if (tone > TONE_DRY) assert.equal(m, GRASS_DRY, 'dry grass tones');
     else if (tone < TONE_LUSH) assert.equal(m, GRASS_LUSH, 'lush grass tones');
     else assert.equal(m, GRASS, 'plain grass');
-    if (!found.has(m)) found.set(m, {x, z, h, slope, tone});
+    if (!found.has(m)) found.set(m, {x, z, h, slope, tone, biome});
   }
   for (const m of [GRASS, GRASS_DRY, GRASS_LUSH, ROCK, SAND, SNOW, GRAVEL, MUD, MOSS, SWAMP_MUD, SWAMP_MOSS])
     assert.ok(found.has(m), 'the default world shows material ' + m);
@@ -235,6 +237,45 @@ test('terrain surface materials vary with height, slope and grass tone across th
   assert.equal(f.hasTone, true);
   assert.match(fieldGlsl(f), /float curveTone\(vec2 p\)/);
   assert.ok(!fieldGlsl(f).includes('float curveTone(vec2 p) { return 0.0; }'));
+});
+
+test('gravel, mud and moss form large biome patches from the biome noise', () => {
+  const f = DEFAULT_FIELD;
+  const step = 1, lo = -70, hi = 70, side = Math.round((hi - lo) / step) + 1;
+  const grid = new Uint8Array(side * side);
+  const count = new Map();
+  for (let iz = 0; iz < side; iz++) for (let ix = 0; ix < side; ix++) {
+    const m = fieldSurfaceMaterial(f, lo + ix * step, lo + iz * step);
+    grid[ix + side * iz] = m;
+    count.set(m, (count.get(m) || 0) + 1);
+  }
+  for (const m of [GRAVEL, MUD, MOSS]) {
+    assert.ok((count.get(m) || 0) / grid.length >= 0.04, `biome material ${m} covers a good chunk of the world`);
+    const seen = new Uint8Array(grid.length);
+    let span = 0;
+    for (let i = 0; i < grid.length; i++) {
+      if (seen[i] || grid[i] !== m) continue;
+      seen[i] = 1;
+      const stack = [i];
+      let minX = side, maxX = 0, minZ = side, maxZ = 0;
+      while (stack.length) {
+        const k = stack.pop();
+        const x = k % side, z = (k - x) / side;
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx, nz = z + dz;
+          if (nx < 0 || nz < 0 || nx >= side || nz >= side) continue;
+          const nk = nx + side * nz;
+          if (seen[nk] || grid[nk] !== m) continue;
+          seen[nk] = 1;
+          stack.push(nk);
+        }
+      }
+      span = Math.max(span, (maxX - minX + 1) * step, (maxZ - minZ + 1) * step);
+    }
+    assert.ok(span >= 20, `biome material ${m} forms a patch at least 20 m across (${span} m)`);
+  }
 });
 
 test('the swamp basin is about half water and half land within a few boxels of the water surface', () => {
