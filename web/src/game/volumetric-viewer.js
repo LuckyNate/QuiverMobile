@@ -3,8 +3,8 @@
  *
  * It owns one EngineRuntime plus the existing HUD layout, controls, display
  * presets and 2:1 orientation-aware presentation. Each frame consumes input,
- * advances the runtime (player, exact streamer, LOD cache, companion, weather,
- * day/night), renders the coherent scene into the sampling buffer and scales
+ * advances the runtime (player, exact streamer, LOD cache, weather, day/night),
+ * renders the coherent scene into the sampling buffer and scales
  * that buffer onto the screen-resolution canvas.
  */
 import {EngineRuntime} from '../engine/volumetric/engine-runtime.js';
@@ -66,7 +66,7 @@ export class VolumetricViewer {
   /** Mount the HUD, build the runtime and start the animation loop. */
   start() {
     this.mount();
-    this.runtime = new EngineRuntime({phase: null});
+    this.runtime = new EngineRuntime({phase: null, companion: false});
     this.sampleCanvas = document.createElement('canvas');
     this.sampleCtx = this.sampleCanvas.getContext('2d', {alpha: false});
     this.ctx = this.canvas.getContext('2d', {alpha: false});
