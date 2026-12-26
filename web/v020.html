@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Quiver v0.2.0 preview</title></head>
+<body style="margin:0;background:#090c14;color:#fff;font-family:monospace;overflow:hidden">
+<div id="bootstrap" style="position:fixed;top:56px;left:8px;z-index:20;background:#000c;padding:8px;max-width:90vw;white-space:pre-wrap">Quiver v0.2.0 preview: loading new volumetric path…</div>
+<div id="app"></div>
+<script>
+window.addEventListener('error',function(e){
+ var b=document.getElementById('bootstrap');if(b){b.textContent='Quiver v0.2.0 preview error: '+(e.message||'Resource failed');}
+});
+window.addEventListener('unhandledrejection',function(e){
+ var b=document.getElementById('bootstrap');if(b){b.textContent='Quiver v0.2.0 preview rejected: '+(e.reason?.message||String(e.reason));}
+});
+</script>
+<script type="module" src="/src/v020.js"></script></body></html>

@@ -1,9 +1,8 @@
-// Shipped entry: mounts the cubic-pixel experiment (web/src/game/boxel-sandbox.js)
-// into #app. The old atom ring (engine/atom, game/atom-*) and the Mixel/chunk
-// sandbox (game/passive-sandbox.js, game/sandbox.js, engine/view, engine/water
-// and the spherical planet modules) stay in the repo but are not loaded here.
-import {startBoxelSandbox} from './game/boxel-sandbox.js';
+// Shipped entry: mounts the v0.2.0 volumetric engine app (web/src/game/volumetric-viewer.js)
+// into #app. The old boxel shell (game/boxel-sandbox.js) and the earlier
+// experimental paths stay in the repo but are not loaded here.
+import {startVolumetricViewer} from './game/volumetric-viewer.js';
 
 const app = document.getElementById('app');
-startBoxelSandbox(app);
+startVolumetricViewer(app);
 document.getElementById('bootstrap')?.remove();

@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Profiler, percentile} from '../../src/engine/volumetric/profiler.js';
+
+test('Profiler measures frame intervals with median, p95 and p99', () => {
+  const profiler = new Profiler({sampleLimit: 20, now: () => 0});
+  // Intervals: 10, 20, 30, ... 100 ms (10 frames after the first).
+  let t = 1000;
+  profiler.frame(t);
+  for (let i = 1; i <= 10; i++) profiler.frame(t += i * 10);
+  const summary = profiler.summary();
+  assert.equal(summary.frames, 11);
+  assert.equal(summary.intervalMs.count, 10);
+  assert.equal(summary.intervalMs.median, 50);
+  assert.equal(summary.intervalMs.p95, 100);
+  assert.equal(summary.intervalMs.p99, 100);
+  assert.equal(summary.intervalMs.min, 10);
+  assert.equal(summary.intervalMs.max, 100);
+  assert.equal(summary.intervalMs.mean, 55);
+  assert.equal(summary.medianFps, 20);
+  assert.ok(Object.isFrozen(summary));
+  assert.ok(Object.isFrozen(summary.intervalMs));
+  assert.equal(percentile([1, 2, 3, 4], 0.5), 2);
+  assert.equal(percentile([1, 2, 3, 4], 0.95), 4);
+  assert.equal(percentile([], 0.5), 0);
+});
+
+test('Profiler records stages, counters, failures and resets', () => {
+  let now = 0;
+  const profiler = new Profiler({now: () => now});
+  const value = profiler.measure('render', () => { now += 12.5; return 'ok'; });
+  assert.equal(value, 'ok');
+  profiler.stage('render', 7.5);
+  profiler.stage('lod', 2);
+  profiler.count('rays', 6400);
+  profiler.add('rays', 100);
+  profiler.add('chunks');
+  profiler.fail();
+  const summary = profiler.summary();
+  assert.equal(summary.stages.render.count, 2);
+  assert.equal(summary.stages.render.totalMs, 20);
+  assert.equal(summary.stages.render.avgMs, 10);
+  assert.equal(summary.stages.render.maxMs, 12.5);
+  assert.equal(summary.stages.lod.count, 1);
+  assert.equal(summary.counters.rays, 6500);
+  assert.equal(summary.counters.chunks, 1);
+  assert.equal(summary.failures, 1);
+  assert.equal(summary.memory, null);
+  assert.ok(Object.isFrozen(summary.stages));
+  assert.ok(Object.isFrozen(summary.counters));
+  assert.throws(() => profiler.stage('render', -1), /non-negative/);
+  assert.throws(() => profiler.count('x', NaN), /finite/);
+  assert.throws(() => profiler.add('x', Infinity), /finite/);
+  profiler.reset();
+  const empty = profiler.summary();
+  assert.equal(empty.frames, 0);
+  assert.deepEqual(empty.stages, {});
+  assert.deepEqual(empty.counters, {});
+  assert.equal(empty.failures, 0);
+  assert.equal(empty.intervalMs.median, 0);
+  assert.throws(() => new Profiler({sampleLimit: 0}), /positive integer/);
+});
