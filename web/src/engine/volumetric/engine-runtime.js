@@ -498,8 +498,18 @@ export class EngineRuntime {
     this.profiler.measure('player', () => this.player.update(step, input));
     const player = this.player;
     player.pitch = clamp(player.pitch, RENDERING.CAMERA_PITCH_MIN, RENDERING.CAMERA_PITCH_MAX);
-    // Turn the avatar smoothly so it faces the camera look direction.
-    let bodyTurn = player.yaw - this.bodyYaw;
+    // Turn the avatar smoothly to face where it walks. Standing still, it
+    // faces the camera look direction.
+    let targetYaw = player.yaw;
+    const moveX = Number.isFinite(input.moveX) ? input.moveX : 0;
+    const moveZ = Number.isFinite(input.moveZ) ? input.moveZ : 0;
+    if (moveX !== 0 || moveZ !== 0) {
+      const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
+      const walkX = cy * moveX - sy * moveZ;
+      const walkZ = -sy * moveX - cy * moveZ;
+      if (walkX !== 0 || walkZ !== 0) targetYaw = Math.atan2(-walkX, -walkZ);
+    }
+    let bodyTurn = targetYaw - this.bodyYaw;
     bodyTurn = ((bodyTurn + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
     const maxTurn = RENDERING.CAMERA_BODY_TURN_RATE * step;
     this.bodyYaw += clamp(bodyTurn, -maxTurn, maxTurn);
