@@ -113,7 +113,6 @@ for (let sign = 0; sign < 8; sign++) {
 }
 const EDGES = new Array(31);
 for (let i = 0; i <= 30; i++) EDGES[i] = 2 ** i;
-const MAX_PROXIES = 128;
 
 export class SoftwareRenderer {
   constructor({
@@ -160,12 +159,6 @@ export class SoftwareRenderer {
     this.height = 0;
     this.pixels = null;
     this._proxyColor = new WeakMap();
-    this._proxyT = new Float64Array(MAX_PROXIES);
-    this._proxyNx = new Int8Array(MAX_PROXIES);
-    this._proxyNy = new Int8Array(MAX_PROXIES);
-    this._proxyNz = new Int8Array(MAX_PROXIES);
-    this._proxyNode = new Array(MAX_PROXIES).fill(null);
-    this._proxyOrder = new Array(MAX_PROXIES).fill(0);
   }
 
   _colorFor(materialCounts, occupiedCount, nx, ny, nz) {
@@ -378,10 +371,8 @@ export class SoftwareRenderer {
     let stOverlayHits = 0;
     const P = this.planckMetres;
     const materials = this.materials;
-    const footprint = this.pixelFootprint;
     const state = preset ? preset.dayNight : null;
     const day = state ? state.day : 0;
-    const light = state ? state.light : this.sun;
     const weather = preset ? preset.weather : null;
     const underwater = !!(preset && preset.underwater);
     const camMetres = [camX, camY, camZ];
@@ -390,12 +381,6 @@ export class SoftwareRenderer {
     const ambient = this.ambient;
     const diffuse = this.diffuse;
     const viewPlanck = (preset && preset.viewMetres ? preset.viewMetres : RENDERING.VIEW_METRES) / P;
-    const proxyT = this._proxyT, proxyNx = this._proxyNx, proxyNy = this._proxyNy,
-      proxyNz = this._proxyNz, proxyNode = this._proxyNode, proxyOrder = this._proxyOrder;
-    const proxyColorCache = this._proxyColor;
-    const lx = light[0], ly = light[1], lz = light[2];
-    const hillBase = mix(RENDERING.HILL_LIGHT_NIGHT_BASE, RENDERING.HILL_LIGHT_DAY_BASE, day);
-    const hillDir = mix(RENDERING.HILL_LIGHT_NIGHT_SUN, RENDERING.HILL_LIGHT_DAY_SUN, day);
     const hzN = RENDERING.HAZE_NIGHT_COLOR, hzD = RENDERING.HAZE_COLOR;
     const hazeR = mix(hzN[0], hzD[0], day);
     const hazeG = mix(hzN[1], hzD[1], day);
@@ -404,10 +389,6 @@ export class SoftwareRenderer {
     const hazeSpan = RENDERING.HAZE_METRES - hazeStart;
     const blurStart = RENDERING.BLUR_METRES, blurEnd = RENDERING.VIEW_METRES;
     const R2 = RENDERING;
-    const seaLit = mix(R2.SEA_LIGHT_NIGHT_BASE, R2.SEA_LIGHT_DAY_BASE, day) +
-      mix(R2.SEA_LIGHT_NIGHT_DIR, R2.SEA_LIGHT_DAY_DIR, day) * Math.max(ly, 0);
-    const wbBase = mix(R2.WATER_BOX_LIGHT_NIGHT_BASE, R2.WATER_BOX_LIGHT_DAY_BASE, day);
-    const wbDir = mix(R2.WATER_BOX_LIGHT_NIGHT_DIR, R2.WATER_BOX_LIGHT_DAY_DIR, day);
     const waterCol = materials.rgb(MATERIAL_WATER);
     const shallowCol = R2.SEA_SHALLOW_COLOR;
     const underTint = R2.UNDERWATER_TINT;
@@ -436,25 +417,12 @@ export class SoftwareRenderer {
     }
     let stNodeTests = 0, stBoundsMisses = 0, stEmptySkips = 0;
     let stFullHits = 0, stMixedProxies = 0, stDescentSteps = 0;
-    const pcol = [0, 0, 0];
     const ray = {
       ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0,
       invDx: 0, invDy: 0, invDz: 0,
-      dirFwd: 0, fPixels, footprint,
       limitT: Infinity, opaqueT: Infinity, opaqueNode: null,
       opaqueNx: 0, opaqueNy: 0, opaqueNz: 0,
-      waterT: Infinity, waterNode: null, waterNx: 0, waterNy: 0, waterNz: 0,
-      proxyCount: 0
-    };
-
-    const addProxy = (t, node, nx, ny, nz) => {
-      if (ray.proxyCount >= MAX_PROXIES) return;
-      const i = ray.proxyCount++;
-      proxyT[i] = t;
-      proxyNode[i] = node;
-      proxyNx[i] = nx;
-      proxyNy[i] = ny;
-      proxyNz[i] = nz;
+      waterT: Infinity, waterNode: null, waterNx: 0, waterNy: 0, waterNz: 0
     };
 
     // Octree DDA: visitNode is given the ray interval [tEnter, tExit] inside
@@ -485,22 +453,7 @@ export class SoftwareRenderer {
         return;
       }
       const children = node.children;
-      if (!children) {
-        addProxy(tEnter, node, nx, ny, nz);
-        stMixedProxies++;
-        return;
-      }
-      let descend = true;
-      const depth = tEnter * ray.dirFwd;
-      if (depth > 1e-6) {
-        const projected = ray.fPixels * EDGES[node.level] / depth;
-        if (projected <= ray.footprint) descend = false;
-      }
-      if (!descend) {
-        addProxy(tEnter, node, nx, ny, nz);
-        stMixedProxies++;
-        return;
-      }
+      if (!children) return;
       stDescentSteps++;
       const dx = ray.dx, dy = ray.dy, dz = ray.dz;
       const ox = ray.ox, oy = ray.oy, oz = ray.oz;
@@ -570,26 +523,6 @@ export class SoftwareRenderer {
       return true;
     };
 
-    const shadeProxyInto = (node, nx, ny, nz, t, out) => {
-      let cr, cg, cb;
-      if (typeof node.colR === 'number') {
-        cr = node.colR; cg = node.colG; cb = node.colB;
-      } else {
-        let rgb = proxyColorCache.get(node);
-        if (!rgb) rgb = nodeAverageColor(node, materials, proxyColorCache);
-        cr = rgb[0]; cg = rgb[1]; cb = rgb[2];
-      }
-      const nl = nx * lx + ny * ly + nz * lz;
-      const lit = hillBase + hillDir * (nl > 0 ? nl : 0);
-      let r = cr * lit, g = cg * lit, b = cb * lit;
-      const tm = t * P;
-      if (tm > hazeStart) {
-        let ha = (tm - hazeStart) / hazeSpan;
-        if (ha > 1) ha = 1;
-        r += (hazeR - r) * ha; g += (hazeG - g) * ha; b += (hazeB - b) * ha;
-      }
-      out[0] = r; out[1] = g; out[2] = b;
-    };
     const weatherActive = !!(preset && !underwater && weather &&
       (weather.rain > 0.001 || weather.snow > 0.001));
 
@@ -608,13 +541,11 @@ export class SoftwareRenderer {
         ray.invDx = Math.abs(dx) < 1e-15 ? (dx >= 0 ? 1e15 : -1e15) : 1 / dx;
         ray.invDy = Math.abs(dy) < 1e-15 ? (dy >= 0 ? 1e15 : -1e15) : 1 / dy;
         ray.invDz = Math.abs(dz) < 1e-15 ? (dz >= 0 ? 1e15 : -1e15) : 1 / dz;
-        ray.dirFwd = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
         ray.limitT = Infinity;
         ray.opaqueT = Infinity;
         ray.opaqueNode = null;
         ray.waterT = Infinity;
         ray.waterNode = null;
-        ray.proxyCount = 0;
 
         if (rootHit(root)) {
           visitNode(root, ray.rootT, ray.rootExit, ray.rootNx, ray.rootNy, ray.rootNz);
@@ -659,9 +590,7 @@ export class SoftwareRenderer {
             const c = shade(rgb, ovNx, ovNy, ovNz, prototypeSun, ambient, diffuse);
             r = c[0]; g = c[1]; b = c[2];
           } else {
-            const nl = ovNx * lx + ovNy * ly + ovNz * lz;
-            const lit = hillBase + hillDir * (nl > 0 ? nl : 0);
-            r = rgb[0] * lit; g = rgb[1] * lit; b = rgb[2] * lit;
+            r = rgb[0]; g = rgb[1]; b = rgb[2];
             const tm = ovT * P;
             if (tm > hazeStart) {
               let ha = (tm - hazeStart) / hazeSpan;
@@ -680,13 +609,11 @@ export class SoftwareRenderer {
             const depthM = Math.max(0, (behindT - ray.waterT) * P) * Math.max(Math.abs(dy), 0.15);
             const dm = smoothstep(0, R2.SEA_DEPTH_METRES, depthM);
             if (Math.abs(ny) < 0.5) {
-              const nl = nx * lx + ny * ly + nz * lz;
-              const litW = wbBase + wbDir * (nl > 0 ? nl : 0);
-              r = waterCol[0] * litW; g = waterCol[1] * litW; b = waterCol[2] * litW;
+              r = waterCol[0]; g = waterCol[1]; b = waterCol[2];
             } else {
-              r = (shallowCol[0] + (waterCol[0] - shallowCol[0]) * dm) * seaLit;
-              g = (shallowCol[1] + (waterCol[1] - shallowCol[1]) * dm) * seaLit;
-              b = (shallowCol[2] + (waterCol[2] - shallowCol[2]) * dm) * seaLit;
+              r = shallowCol[0] + (waterCol[0] - shallowCol[0]) * dm;
+              g = shallowCol[1] + (waterCol[1] - shallowCol[1]) * dm;
+              b = shallowCol[2] + (waterCol[2] - shallowCol[2]) * dm;
             }
             const tm = ray.waterT * P;
             if (tm > hazeStart) {
@@ -704,10 +631,7 @@ export class SoftwareRenderer {
               prototypeSun, ambient, diffuse);
             r = c[0]; g = c[1]; b = c[2];
           } else {
-            const nx = ray.opaqueNx, ny = ray.opaqueNy, nz = ray.opaqueNz;
-            const nl = nx * lx + ny * ly + nz * lz;
-            const lit = hillBase + hillDir * (nl > 0 ? nl : 0);
-            r = rgb[0] * lit; g = rgb[1] * lit; b = rgb[2] * lit;
+            r = rgb[0]; g = rgb[1]; b = rgb[2];
             const hx = ox + dx * ray.opaqueT;
             const hy = oy + dy * ray.opaqueT;
             const hz = oz + dz * ray.opaqueT;
@@ -770,42 +694,6 @@ export class SoftwareRenderer {
           r += moon[0] * moonAmt; g += moon[1] * moonAmt; b += moon[2] * moonAmt;
         }
 
-        // Mixed coverage proxies in front of the visible surface blend over it.
-        const count = ray.proxyCount;
-        if (count > 0) {
-          for (let i = 0; i < count; i++) proxyOrder[i] = i;
-          for (let i = 1; i < count; i++) {
-            const key = proxyOrder[i];
-            const tKey = proxyT[key];
-            let j = i - 1;
-            while (j >= 0 && proxyT[proxyOrder[j]] > tKey) {
-              proxyOrder[j + 1] = proxyOrder[j];
-              j--;
-            }
-            proxyOrder[j + 1] = key;
-          }
-          let alphaLeft = 1;
-          for (let i = 0; i < count; i++) {
-            const idx = proxyOrder[i];
-            const t = proxyT[idx];
-            if (t >= surfaceT) break;
-            const node = proxyNode[idx];
-            let alpha = node.occupancyFraction ?? 0;
-            if (alpha <= 0) continue;
-            if (alpha > 1) alpha = 1;
-            if (preset) shadeProxyInto(node, proxyNx[idx], proxyNy[idx], proxyNz[idx], t, pcol);
-            else {
-              const pc = shade(nodeAverageColor(node, materials, proxyColorCache),
-                proxyNx[idx], proxyNy[idx], proxyNz[idx], prototypeSun, ambient, diffuse);
-              pcol[0] = pc[0]; pcol[1] = pc[1]; pcol[2] = pc[2];
-            }
-            r = r * (1 - alpha) + pcol[0] * alpha;
-            g = g * (1 - alpha) + pcol[1] * alpha;
-            b = b * (1 - alpha) + pcol[2] * alpha;
-            alphaLeft *= (1 - alpha);
-            if (alphaLeft < 1e-6) break;
-          }
-        }
         if (preset) {
           if (underwater) {
             r *= underTint[0]; g *= underTint[1]; b *= underTint[2];
