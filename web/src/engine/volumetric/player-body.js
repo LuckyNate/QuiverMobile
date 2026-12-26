@@ -1,91 +1,116 @@
 /**
- * PlayerBody — the player avatar as exact Planck cubes in the world.
+ * PlayerBody — the player avatar as a shape drawn by occupancy.
  *
- * The avatar is part of world occupancy. Its template parts are oriented at
- * the pose yaw and resolved into exact disjoint Mixels of whole 1 cm Planck
- * cells on the world grid (a Planck belongs to the body when its centre is
- * inside a part). Those Mixels live in the WorldStore, so the physical body
- * occupies world Plancks at every facing, and an integer Planck translation
- * moves exact extents without resampling.
+ * The avatar is a parameterized shape: oriented part boxes at a pose and
+ * yaw. A Planck is occupied when the shape intersects it. Every occupied
+ * Planck is one boxel at Planck resolution.
  *
- * The same Mixels form an octree of full cubes at Planck resolution, the
- * same node shape the world chunks use. The renderer draws that tree in the
- * same ray traversal as the terrain, so the drawn body is the physical body:
- * every drawn cube is a 1 cm world cube and nothing is drawn at a coarser
- * presentation resolution.
+ * The occupied Plancks are committed to the WorldStore as disjoint Mixels
+ * and drawn by an octree of full 1 cm cubes, the same node shape the world
+ * chunks use. Control of the character (move, turn, facing) is a separate
+ * operation and never reads these cells.
  */
 
 import {Mixel} from './mixel.js';
 import {floorDiv} from './spatial-address.js';
 
-const EPS = 1e-9;
-
 /**
- * Resolve the oriented body template at one pose into exact Mixels.
+ * Give the occupied Plancks and their Mixels for the body shape at one pose.
+ * A Planck is occupied when any part box intersects it.
  * @param {ObjectOccupancy} occupancy
  * @param {{x:number, y:number, z:number, yaw?:number}} pose Planck feet pose and yaw in radians
  * @returns {Mixel[]} disjoint exact boxes with per-part state
  */
 export function voxelizePlayerBody(occupancy, {x, y, z, yaw = 0}) {
-  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const snap = v => Math.abs(v) < 1e-12 ? 0 :
+    Math.abs(Math.abs(v) - 1) < 1e-12 ? Math.sign(v) : v;
+  const c = snap(Math.cos(yaw)), s = snap(Math.sin(yaw));
   const ac = Math.abs(c), as = Math.abs(s);
-  const mixels = [];
+  const reach = 0.5 * (ac + as);
+  const shapes = [];
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
   for (const part of occupancy.parts) {
-    const lx0 = part.x, lx1 = part.x + part.w;
-    const lz0 = part.z, lz1 = part.z + part.l;
-    const wy0 = y + part.y, wy1 = wy0 + part.h;
-    const state = occupancy.states[part.index];
-    let minWz = Infinity, maxWz = -Infinity;
-    for (const lx of [lx0, lx1]) {
-      for (const lz of [lz0, lz1]) {
-        const wz = -lx * s + lz * c;
-        if (wz < minWz) minWz = wz;
-        if (wz > maxWz) maxWz = wz;
-      }
-    }
-    const z0 = Math.floor(z + minWz), z1 = Math.ceil(z + maxWz);
-    let rx0 = 0, rx1 = 0, rz0 = 0, rz1 = 0;
-    const emit = () => {
-      if (rx1 > rx0)
-        mixels.push(new Mixel(rx0, wy0, rz0, rx1 - rx0, wy1 - wy0, rz1 - rz0, part.material, state));
-      rx1 = rx0 = 0;
+    const lx = part.x + part.w / 2, lz = part.z + part.l / 2;
+    const hw = part.w / 2, hl = part.l / 2;
+    // World XZ rectangle of the part: centre, half extents and bounds.
+    const cx = x + c * lx + s * lz;
+    const cz = z - s * lx + c * lz;
+    const extX = hw * ac + hl * as;
+    const extZ = hw * as + hl * ac;
+    const shape = {
+      part, material: part.material, state: occupancy.states[part.index],
+      cx, cz, hw, hl, extX, extZ,
+      y0: y + part.y, y1: y + part.y + part.h,
+      ix0: Math.floor(cx - extX), ix1: Math.ceil(cx + extX),
+      iz0: Math.floor(cz - extZ), iz1: Math.ceil(cz + extZ)
     };
-    for (let iz = z0; iz < z1; iz++) {
-      const wz = iz + 0.5 - z;
-      let lo = -Infinity, hi = Infinity;
-      let empty = false;
-      if (ac > EPS) {
-        let a = (lx0 + s * wz) / c, b = (lx1 + s * wz) / c;
-        if (a > b) { const t = a; a = b; b = t; }
-        if (a > lo) lo = a;
-        if (b < hi) hi = b;
-      } else if (!(lx0 < -s * wz && -s * wz < lx1)) {
-        empty = true;
-      }
-      if (!empty) {
-        if (as > EPS) {
-          let a = (lz0 - c * wz) / s, b = (lz1 - c * wz) / s;
-          if (a > b) { const t = a; a = b; b = t; }
-          if (a > lo) lo = a;
-          if (b < hi) hi = b;
-        } else if (!(lz0 < c * wz && c * wz < lz1)) {
-          empty = true;
+    shapes.push(shape);
+    if (shape.ix0 < minX) minX = shape.ix0;
+    if (shape.ix1 > maxX) maxX = shape.ix1;
+    if (shape.iz0 < minZ) minZ = shape.iz0;
+    if (shape.iz1 > maxZ) maxZ = shape.iz1;
+    if (shape.y0 < minY) minY = Math.floor(shape.y0);
+    if (shape.y1 > maxY) maxY = Math.ceil(shape.y1);
+  }
+  const nx = maxX - minX, nz = maxZ - minZ;
+  const mixels = [];
+  let open = new Map();
+  const flush = rect => mixels.push(new Mixel(
+    rect.x, rect.y, rect.z, rect.w, rect.h, rect.l, rect.material, rect.state));
+  for (let iy = minY; iy < maxY; iy++) {
+    const layer = new Int16Array(nx * nz).fill(-1);
+    for (let pi = 0; pi < shapes.length; pi++) {
+      const sh = shapes[pi];
+      if (iy + 1 <= sh.y0 || iy >= sh.y1) continue;
+      for (let iz = sh.iz0; iz < sh.iz1; iz++) {
+        for (let ix = sh.ix0; ix < sh.ix1; ix++) {
+          const g = (iz - minZ) * nx + (ix - minX);
+          if (layer[g] !== -1) continue;
+          const dx = ix + 0.5 - sh.cx, dz = iz + 0.5 - sh.cz;
+          // Oriented rectangle against Planck cell: separate on the world
+          // axes and on the part's own two XZ axes.
+          if (Math.abs(dx) >= sh.extX + 0.5 || Math.abs(dz) >= sh.extZ + 0.5) continue;
+          if (Math.abs(dx * c - dz * s) >= sh.hw + reach) continue;
+          if (Math.abs(dx * s + dz * c) >= sh.hl + reach) continue;
+          layer[g] = pi;
         }
       }
-      let x0 = 0, x1 = 0;
-      if (!empty && hi > lo) {
-        x0 = Math.floor(lo + x - 0.5) + 1;
-        x1 = Math.ceil(hi + x - 0.5);
-      }
-      if (x1 > x0 && rx1 > rx0 && x0 === rx0 && x1 === rx1) {
-        rz1 = iz + 1;
-      } else {
-        emit();
-        if (x1 > x0) { rx0 = x0; rx1 = x1; rz0 = iz; rz1 = iz + 1; }
+    }
+    const next = new Map();
+    for (let k = 0; k < nz; k++) {
+      for (let i = 0; i < nx; i++) {
+        const p = layer[k * nx + i];
+        if (p === -1) continue;
+        let w = 1;
+        while (i + w < nx && layer[k * nx + i + w] === p) w++;
+        let l = 1;
+        grow: while (k + l < nz) {
+          for (let t = 0; t < w; t++)
+            if (layer[(k + l) * nx + i + t] !== p) break grow;
+          l++;
+        }
+        for (let dk = 0; dk < l; dk++)
+          for (let t = 0; t < w; t++) layer[(k + dk) * nx + i + t] = -1;
+        const key = `${p},${i},${k},${w},${l}`;
+        const prev = open.get(key);
+        if (prev && prev.y + prev.h === iy) {
+          prev.h++;
+          next.set(key, prev);
+        } else {
+          const sh = shapes[p];
+          next.set(key, {
+            x: minX + i, y: iy, z: minZ + k, w, h: 1, l,
+            material: sh.material, state: sh.state
+          });
+        }
       }
     }
-    emit();
+    for (const [key, rect] of open)
+      if (next.get(key) !== rect) flush(rect);
+    open = next;
   }
+  for (const rect of open.values()) flush(rect);
   return mixels;
 }
 

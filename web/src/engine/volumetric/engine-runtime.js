@@ -342,11 +342,9 @@ export class EngineRuntime {
   }
 
   /**
-   * Place the player's physical body: exact Planck cells in the world store
-   * at the player's Planck pose and facing yaw, drawn by the Planck cube
-   * octree of the same cells. The local body cells and their cube tree are
-   * rebuilt only when the facing yaw changes; an integer Planck move is a
-   * pure translation of the same extents.
+   * Draw the avatar body by occupancy: a Planck is occupied when the body
+   * shape intersects it. Occupied Plancks go to the world store and the
+   * 1 cm cube tree. Control is separate and never reads these cells.
    */
   _updatePlayerBody() {
     const p = this.player;
