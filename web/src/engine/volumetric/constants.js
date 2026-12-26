@@ -185,6 +185,26 @@ export const SNOW_DRIFT_SPEED = 1.4;
 export const SNOW_RADIUS = 0.055;
 export const SNOW_OPACITY = 0.85;
 export const WEATHER_SNOW_COLOR = Object.freeze([0.95, 0.97, 1.0]);
+/** Grass particle settings: fireflies at night and pollen by day, on the terrain side of the view. */
+export const WEATHER_GRASS_MAX_RAY_Y = 0.25;
+export const FIREFLY_LAYER_METRES = 4.5;
+export const FIREFLY_CELL_METRES = 0.75;
+export const FIREFLY_SPAN_METRES = 0.5;
+export const FIREFLY_DRIFT_METRES = 0.12;
+export const FIREFLY_DRIFT_SPEED = 0.7;
+export const FIREFLY_RADIUS_METRES = 0.065;
+export const FIREFLY_BLINK_SPEED = 1.8;
+export const FIREFLY_OPACITY = 0.95;
+export const WEATHER_FIREFLY_COLOR = Object.freeze([0.86, 1.0, 0.42]);
+export const POLLEN_LAYER_METRES = 4.0;
+export const POLLEN_CELL_METRES = 0.36;
+export const POLLEN_SPAN_METRES = 0.32;
+export const POLLEN_DRIFT_METRES = 0.06;
+export const POLLEN_DRIFT_SPEED = 0.5;
+export const POLLEN_FALL_METRES_PER_SECOND = 0.08;
+export const POLLEN_RADIUS_METRES = 0.028;
+export const POLLEN_OPACITY = 0.68;
+export const WEATHER_POLLEN_COLOR = Object.freeze([0.97, 0.95, 0.80]);
 /** World-space grain brightness swing and rock/stone blotch tone. */
 export const GRAIN_BRIGHTNESS = 0.16;
 export const ROCK_BLOTCH_BASE = 0.86;
@@ -459,6 +479,25 @@ const RENDERING_LOCKED = Object.freeze({
   SNOW_RADIUS,
   SNOW_OPACITY,
   WEATHER_SNOW_COLOR,
+  WEATHER_GRASS_MAX_RAY_Y,
+  FIREFLY_LAYER_METRES,
+  FIREFLY_CELL_METRES,
+  FIREFLY_SPAN_METRES,
+  FIREFLY_DRIFT_METRES,
+  FIREFLY_DRIFT_SPEED,
+  FIREFLY_RADIUS_METRES,
+  FIREFLY_BLINK_SPEED,
+  FIREFLY_OPACITY,
+  WEATHER_FIREFLY_COLOR,
+  POLLEN_LAYER_METRES,
+  POLLEN_CELL_METRES,
+  POLLEN_SPAN_METRES,
+  POLLEN_DRIFT_METRES,
+  POLLEN_DRIFT_SPEED,
+  POLLEN_FALL_METRES_PER_SECOND,
+  POLLEN_RADIUS_METRES,
+  POLLEN_OPACITY,
+  WEATHER_POLLEN_COLOR,
   GRAIN_BRIGHTNESS,
   ROCK_BLOTCH_BASE,
   ROCK_BLOTCH_SWING,

@@ -20,7 +20,7 @@
  */
 
 import {
-  GENERATION, SPATIAL, WORLD,
+  GENERATION, RENDERING, SPATIAL, WORLD,
   MATERIAL_AIR, MATERIAL_SOIL, MATERIAL_GRASS, MATERIAL_STONE, MATERIAL_ROCK,
   MATERIAL_GRASS_DRY, MATERIAL_GRASS_LUSH, MATERIAL_SWAMP_MUD, MATERIAL_SWAMP_MOSS,
   MATERIAL_WATER, MATERIAL_SNOW
@@ -245,19 +245,20 @@ export class TerrainGenerator {
     return wy >= col.topY && wy < WORLD.SEA_LEVEL_PLANCKS ? MATERIAL_WATER : MATERIAL_AIR;
   }
 
-  /** Weather target at world metres (x, z): rain in swamp, snow on snow ground. */
+  /** Weather target at world metres (x, z): rain in swamp, snow on snow ground, grass for fireflies and pollen. */
   weatherTarget(x, z) {
-    const s = GENERATION.WEATHER_SAMPLE_METRES;
+    const s = RENDERING.WEATHER_SAMPLE_METRES;
     const offsets = [[0, 0], [s, 0], [-s, 0], [0, s], [0, -s]];
-    let swamp = 0, snow = 0;
+    let swamp = 0, snow = 0, grass = 0;
     for (const [dx, dz] of offsets) {
       const m = this.surfaceMaterialAt(x + dx, z + dz);
       if (m === MATERIAL_SWAMP_MUD || m === MATERIAL_SWAMP_MOSS) swamp++;
       else if (m === MATERIAL_SNOW) snow++;
+      else if (m === MATERIAL_GRASS || m === MATERIAL_GRASS_DRY || m === MATERIAL_GRASS_LUSH) grass++;
     }
-    if (swamp >= 3) return Object.freeze({rain: 1, snow: 0});
-    if (snow >= 3) return Object.freeze({rain: 0, snow: 1});
-    return Object.freeze({rain: 0, snow: 0});
+    if (swamp >= 3) return Object.freeze({rain: 1, snow: 0, grass: 0});
+    if (snow >= 3) return Object.freeze({rain: 0, snow: 1, grass: 0});
+    return Object.freeze({rain: 0, snow: 0, grass: grass >= 3 ? 1 : 0});
   }
 
   /**

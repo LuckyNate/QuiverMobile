@@ -101,7 +101,7 @@ export class EngineRuntime {
     this.renderer = new SoftwareRenderer();
     this.profiler = new Profiler({now: this.now});
     this.weather = new WeatherState();
-    this.weatherTarget = Object.freeze({rain: 0, snow: 0});
+    this.weatherTarget = Object.freeze({rain: 0, snow: 0, fireflies: 0, pollen: 0});
     this.weatherTimer = 0;
     this.aspect = 2;
     this.samplingHeight = RENDERING.SOFTWARE_SAMPLING_SIZES[RENDERING.SOFTWARE_SAMPLING_SIZE_DEFAULT] / 2;
@@ -373,14 +373,21 @@ export class EngineRuntime {
 
     this.profiler.measure('companion', () => this._updateCompanion());
 
+    this.phase = this.currentPhase();
+    this.dayNight = dayNightState(this.phase);
     this.weatherTimer -= step;
     if (this.weatherTimer <= 0) {
       this.weatherTimer = 0.5;
-      this.weatherTarget = this.generator.weatherTarget(player.px * P, player.pz * P);
+      const area = this.generator.weatherTarget(player.px * P, player.pz * P);
+      const day = this.dayNight.day;
+      this.weatherTarget = Object.freeze({
+        rain: area.rain,
+        snow: area.snow,
+        fireflies: area.grass * (1 - day),
+        pollen: area.grass * day
+      });
     }
     this.weather.update(step, this.weatherTarget);
-    this.phase = this.currentPhase();
-    this.dayNight = dayNightState(this.phase);
 
     const eye = player.eyePosition();
     const exactBox = null;

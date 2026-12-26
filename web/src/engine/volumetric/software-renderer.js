@@ -191,7 +191,7 @@ export class SoftwareRenderer {
         !Array.isArray(state.sun) || !Array.isArray(state.light))
       failType('presentation.dayNight needs sun, moon, light and day');
     finite(state.day, 'presentation.dayNight.day');
-    for (const key of ['rain', 'snow', 'time']) {
+    for (const key of ['rain', 'snow', 'fireflies', 'pollen', 'time']) {
       if (presentation.weather && presentation.weather[key] !== undefined)
         finite(presentation.weather[key], `presentation.weather.${key}`);
     }
@@ -524,7 +524,8 @@ export class SoftwareRenderer {
     };
 
     const weatherActive = !!(preset && !underwater && weather &&
-      (weather.rain > 0.001 || weather.snow > 0.001));
+      (weather.rain > 0.001 || weather.snow > 0.001 ||
+        weather.fireflies > 0.001 || weather.pollen > 0.001));
 
     for (let py = 0; py < h; py++) {
       const ndcY = (1 - (py + 0.5) / h * 2) * tanY;

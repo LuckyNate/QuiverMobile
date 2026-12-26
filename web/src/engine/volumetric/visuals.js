@@ -189,49 +189,58 @@ export function rockBlotch(x, z) {
 }
 
 /**
- * Weather blend state: rain and snow amounts in [0, 1] approach their target
- * over WEATHER_BLEND_SECONDS; time drives the particle animation.
+ * Weather blend state: rain, snow, fireflies and pollen amounts in [0, 1]
+ * approach their target over WEATHER_BLEND_SECONDS; time drives particle motion.
  */
 export class WeatherState {
   constructor() {
     this.rain = 0;
     this.snow = 0;
+    this.fireflies = 0;
+    this.pollen = 0;
     this.time = 0;
   }
 
-  /** Advance by dt seconds toward a `{rain, snow}` target. */
+  /** Advance by dt seconds toward a `{rain, snow, fireflies, pollen}` target. */
   update(dt, target) {
     const step = dt > 0 ? dt / R.WEATHER_BLEND_SECONDS : 0;
     const approach = (value, goal) => clamp(value + clamp(goal - value, -step, step), 0, 1);
     this.rain = approach(this.rain, target.rain ?? 0);
     this.snow = approach(this.snow, target.snow ?? 0);
+    this.fireflies = approach(this.fireflies, target.fireflies ?? 0);
+    this.pollen = approach(this.pollen, target.pollen ?? 0);
     if (dt > 0) this.time += dt;
     return this.state();
   }
 
   state() {
-    return Object.freeze({rain: this.rain, snow: this.snow, time: this.time});
+    return Object.freeze({rain: this.rain, snow: this.snow, fireflies: this.fireflies, pollen: this.pollen, time: this.time});
   }
 
   reset() {
     this.rain = 0;
     this.snow = 0;
+    this.fireflies = 0;
+    this.pollen = 0;
     this.time = 0;
   }
 }
 
 /**
- * Screen-space particle weather over the finished pixel colour: rain streaks
- * on a near layer and snow flakes on a slightly nearer layer, both anchored
- * in world space and lit by the day/night light level. `ro` is the camera in
- * metres; `dir` is the unit ray direction.
+ * Screen-space particle weather over the finished pixel colour: rain streaks,
+ * snow flakes, glowing fireflies at night and drifting pollen by day, all
+ * anchored in world space. Rain, snow and pollen follow the day/night light
+ * level; fireflies glow on their own. `ro` is the camera in metres; `dir` is
+ * the unit ray direction.
  */
 export function weatherOverlay(rgb, ro, dir, weather, state) {
   let r = rgb[0], g = rgb[1], b = rgb[2];
   if (!weather) return rgb;
   const rainAmt = weather.rain || 0;
   const snowAmt = weather.snow || 0;
-  if (rainAmt <= 0.001 && snowAmt <= 0.001) return rgb;
+  const fireflyAmt = weather.fireflies || 0;
+  const pollenAmt = weather.pollen || 0;
+  if (rainAmt <= 0.001 && snowAmt <= 0.001 && fireflyAmt <= 0.001 && pollenAmt <= 0.001) return rgb;
   const t = weather.time || 0;
   const light = mix(R.WEATHER_LIGHT_NIGHT, R.WEATHER_LIGHT_DAY, state.day);
   if (rainAmt > 0.001) {
@@ -284,6 +293,62 @@ export function weatherOverlay(rgb, ro, dir, weather, state) {
     const alpha = flake * snowAmt * R.SNOW_OPACITY;
     if (alpha > 0) {
       const c = R.WEATHER_SNOW_COLOR;
+      r = mix(r, c[0] * light, alpha);
+      g = mix(g, c[1] * light, alpha);
+      b = mix(b, c[2] * light, alpha);
+    }
+  }
+  if (fireflyAmt > 0.001 && dir[1] <= R.WEATHER_GRASS_MAX_RAY_Y) {
+    const p = [
+      ro[0] + dir[0] * R.FIREFLY_LAYER_METRES,
+      ro[1] + dir[1] * R.FIREFLY_LAYER_METRES,
+      ro[2] + dir[2] * R.FIREFLY_LAYER_METRES
+    ];
+    const sx = R.FIREFLY_CELL_METRES, sy = R.FIREFLY_SPAN_METRES, sz = R.FIREFLY_CELL_METRES;
+    const qx = p[0] / sx, qy = p[1] / sy, qz = p[2] / sz;
+    const cx = Math.floor(qx), cy = Math.floor(qy), cz = Math.floor(qz);
+    const fx = qx - cx, fy = qy - cy, fz = qz - cz;
+    const h1 = hashCell(cx, cy, cz, 31);
+    const h2 = hashCell(cx, cy, cz, 32);
+    const h3 = hashCell(cx, cy, cz, 33);
+    const h4 = hashCell(cx, cy, cz, 34);
+    const ox = 0.25 + 0.5 * h1 + Math.sin(t * R.FIREFLY_DRIFT_SPEED + h1 * TAU) * R.FIREFLY_DRIFT_METRES / sx;
+    const oy = 0.25 + 0.5 * h2 + Math.sin(t * R.FIREFLY_DRIFT_SPEED * 0.7 + h2 * TAU) * R.FIREFLY_DRIFT_METRES / sy;
+    const oz = 0.25 + 0.5 * h3 + Math.cos(t * R.FIREFLY_DRIFT_SPEED * 0.8 + h3 * TAU) * R.FIREFLY_DRIFT_METRES / sz;
+    const ddx = (fx - ox) * sx, ddy = (fy - oy) * sy, ddz = (fz - oz) * sz;
+    const glow = 1 - smoothstep(R.FIREFLY_RADIUS_METRES * 0.25, R.FIREFLY_RADIUS_METRES,
+      Math.hypot(ddx, ddy, ddz));
+    const blink = smoothstep(0.35, 0.8, 0.5 + 0.5 * Math.sin(t * R.FIREFLY_BLINK_SPEED + h4 * TAU));
+    const alpha = glow * blink * fireflyAmt * R.FIREFLY_OPACITY;
+    if (alpha > 0) {
+      const c = R.WEATHER_FIREFLY_COLOR;
+      r = mix(r, c[0], alpha);
+      g = mix(g, c[1], alpha);
+      b = mix(b, c[2], alpha);
+    }
+  }
+  if (pollenAmt > 0.001 && dir[1] <= R.WEATHER_GRASS_MAX_RAY_Y) {
+    const p = [
+      ro[0] + dir[0] * R.POLLEN_LAYER_METRES,
+      ro[1] + dir[1] * R.POLLEN_LAYER_METRES,
+      ro[2] + dir[2] * R.POLLEN_LAYER_METRES
+    ];
+    const sx = R.POLLEN_CELL_METRES, sy = R.POLLEN_SPAN_METRES, sz = R.POLLEN_CELL_METRES;
+    const qx = p[0] / sx, qy = (p[1] + t * R.POLLEN_FALL_METRES_PER_SECOND) / sy, qz = p[2] / sz;
+    const cx = Math.floor(qx), cy = Math.floor(qy), cz = Math.floor(qz);
+    const fx = qx - cx, fy = qy - cy, fz = qz - cz;
+    const h1 = hashCell(cx, cy, cz, 41);
+    const h2 = hashCell(cx, cy, cz, 42);
+    const h3 = hashCell(cx, cy, cz, 43);
+    const ox = 0.25 + 0.5 * h1 + Math.sin(t * R.POLLEN_DRIFT_SPEED + h1 * TAU) * R.POLLEN_DRIFT_METRES / sx;
+    const oy = 0.25 + 0.5 * h2 + Math.sin(t * R.POLLEN_DRIFT_SPEED * 0.6 + h2 * TAU) * R.POLLEN_DRIFT_METRES / sy;
+    const oz = 0.25 + 0.5 * h3 + Math.cos(t * R.POLLEN_DRIFT_SPEED * 0.8 + h3 * TAU) * R.POLLEN_DRIFT_METRES / sz;
+    const ddx = (fx - ox) * sx, ddy = (fy - oy) * sy, ddz = (fz - oz) * sz;
+    const flake = 1 - smoothstep(R.POLLEN_RADIUS_METRES * 0.3, R.POLLEN_RADIUS_METRES,
+      Math.hypot(ddx, ddy, ddz));
+    const alpha = flake * pollenAmt * R.POLLEN_OPACITY;
+    if (alpha > 0) {
+      const c = R.WEATHER_POLLEN_COLOR;
       r = mix(r, c[0] * light, alpha);
       g = mix(g, c[1] * light, alpha);
       b = mix(b, c[2] * light, alpha);
