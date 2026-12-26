@@ -118,6 +118,8 @@ export class EngineRuntime {
     this._companionCacheKey = null;
     this._companionNodes = Object.freeze([]);
     this._companionHole = null;
+    this._playerCacheKey = null;
+    this._playerNodes = Object.freeze([]);
 
     const homeWx = Math.floor(GENERATION.HOME_X / P);
     const homeWz = Math.floor(GENERATION.HOME_Z / P);
@@ -136,6 +138,11 @@ export class EngineRuntime {
       pitch: this.home.pitch
     });
     this.transaction = new WorldTransaction({store: this.store, query: this.query});
+    this.playerOccupancy = new ObjectOccupancy({owner: 'player'});
+    this.bodyYaw = this.home.yaw;
+    this.cameraPosition = null;
+    this.camera = null;
+    this._cameraAnchor = null;
     this.companion = null;
     if (companion) this.spawnCompanion();
     this.phase = this.fixedPhase ?? phaseAt(new Date());
@@ -232,7 +239,7 @@ export class EngineRuntime {
   look(dx, dy) {
     this.player.yaw -= dx * PLAYER.PLAYER_LOOK_SENSITIVITY;
     this.player.pitch = clamp(this.player.pitch - dy * PLAYER.PLAYER_LOOK_SENSITIVITY,
-      -PLAYER.PLAYER_PITCH_LIMIT, PLAYER.PLAYER_PITCH_LIMIT);
+      RENDERING.CAMERA_PITCH_MIN, RENDERING.CAMERA_PITCH_MAX);
     return this.player.state();
   }
 
@@ -263,6 +270,10 @@ export class EngineRuntime {
       this.companion.pose = pose;
       this.companion.bounds = this.companion.occupancy.boundsAt(pose);
     }
+    this.bodyYaw = this.player.yaw;
+    this.cameraPosition = null;
+    this.camera = null;
+    this._cameraAnchor = null;
     this._ensureExactAroundPlayer();
     this.sceneKey = null;
     return this.player.state();
@@ -300,7 +311,101 @@ export class EngineRuntime {
     return this._companionNodes;
   }
 
-  _updateCompanion() {
+  /** Player body parts as flat opaque Planck boxes for the renderer overlay pass. */
+  _playerOverlays() {
+    const p = this.player;
+    const quarter = ((Math.round(this.bodyYaw / (Math.PI / 2)) % 4) + 4) % 4;
+    const key = `${p.px},${p.py},${p.pz},${quarter}`;
+    if (this._playerCacheKey === key) return this._playerNodes;
+    const parts = this.playerOccupancy.partsAt({x: p.px, y: p.py, z: p.pz, yaw: quarter});
+    this._playerNodes = Object.freeze(parts.map(part => Object.freeze({
+      minX: part.x, minY: part.y, minZ: part.z,
+      maxX: part.x + part.w, maxY: part.y + part.h, maxZ: part.z + part.l,
+      material: part.material
+    })));
+    this._playerCacheKey = key;
+    return this._playerNodes;
+  }
+
+  _activeOverlays() {
+    const player = this._playerOverlays();
+    if (!this.companion) return player;
+    const companion = this._companionOverlays(this.companion);
+    if (!companion || companion.length === 0) return player;
+    return Object.freeze([...player, ...companion]);
+  }
+
+  _surfaceTopMetres(x, z) {
+    const col = this.generator.columnAt(Math.floor(x / P), Math.floor(z / P));
+    let top = col.topY;
+    if (top < col.seaLevelPlancks) top = col.seaLevelPlancks;
+    return top * P;
+  }
+
+  /** Shorten the camera ray toward the player when terrain blocks it. */
+  _resolveCameraObstruction(target, pos) {
+    const dx = pos.x - target.x, dy = pos.y - target.y, dz = pos.z - target.z;
+    const dist = Math.hypot(dx, dy, dz) || 1;
+    const clearance = RENDERING.CAMERA_COLLISION_CLEARANCE_METRES;
+    const samples = RENDERING.CAMERA_COLLISION_SAMPLES;
+    let scale = 1;
+    for (let i = 1; i <= samples; i++) {
+      const t = i / samples;
+      const x = target.x + dx * t, y = target.y + dy * t, z = target.z + dz * t;
+      if (y < this._surfaceTopMetres(x, z) + clearance) {
+        const minScale = Math.min(1, RENDERING.CAMERA_MIN_DISTANCE_METRES / dist);
+        scale = Math.max(minScale, (i - 1) / samples);
+        break;
+      }
+    }
+    let x = target.x + dx * scale;
+    let y = target.y + dy * scale;
+    const z = target.z + dz * scale;
+    const floor = this._surfaceTopMetres(x, z) + clearance;
+    if (y < floor) y = floor;
+    return {x, y, z};
+  }
+
+  /** Place the chase camera behind the player and aim it along the look yaw and pitch. */
+  _updateCamera(dt) {
+    const player = this.player;
+    const yaw = player.yaw, pitch = player.pitch;
+    const target = {
+      x: player.px * P,
+      y: player.py * P + RENDERING.CAMERA_TARGET_HEIGHT_METRES,
+      z: player.pz * P
+    };
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const fwdX = -Math.sin(yaw) * cp, fwdY = sp, fwdZ = -Math.cos(yaw) * cp;
+    const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw);
+    const distance = RENDERING.CAMERA_DISTANCE_METRES;
+    const shoulder = RENDERING.CAMERA_SHOULDER_METRES;
+    const desired = {
+      x: target.x - fwdX * distance + rightX * shoulder,
+      y: target.y - fwdY * distance,
+      z: target.z - fwdZ * distance + rightZ * shoulder
+    };
+    const anchor = this._cameraAnchor;
+    const snapped = !this.cameraPosition || !anchor ||
+      Math.hypot(target.x - anchor.x, target.y - anchor.y, target.z - anchor.z) >
+        RENDERING.CAMERA_SNAP_METRES;
+    if (snapped) {
+      this.cameraPosition = {x: desired.x, y: desired.y, z: desired.z};
+    } else {
+      const k = 1 - Math.exp(-RENDERING.CAMERA_FOLLOW_RATE * Math.max(0, dt));
+      this.cameraPosition.x += (desired.x - this.cameraPosition.x) * k;
+      this.cameraPosition.y += (desired.y - this.cameraPosition.y) * k;
+      this.cameraPosition.z += (desired.z - this.cameraPosition.z) * k;
+    }
+    this._cameraAnchor = target;
+    this.cameraPosition = this._resolveCameraObstruction(target, this.cameraPosition);
+    this.camera = Object.freeze({
+      x: this.cameraPosition.x, y: this.cameraPosition.y, z: this.cameraPosition.z,
+      yaw, pitch
+    });
+  }
+
+  _updateCompanion(dt = 1 / 60) {
     const record = this.companion;
     if (!record) { this._companionHole = null; return; }
     const yaw = this.player.yaw;
@@ -309,7 +414,8 @@ export class EngineRuntime {
     const dx = tx - record.pose.x, dz = tz - record.pose.z;
     const dist = Math.hypot(dx, dz);
     if (dist < ARRIVE_PLANCKS) return;
-    const step = Math.min(dist, OBJECT_SPEED_PLANCKS);
+    const frameStep = Math.max(1, Math.round(OBJECT_SPEED_PLANCKS * 60 * Math.max(0, dt)));
+    const step = Math.min(dist, frameStep);
     const nx = record.pose.x + Math.round(dx / dist * step);
     const nz = record.pose.z + Math.round(dz / dist * step);
     const ny = this._groundTopAt(nx, nz, 32);
@@ -325,8 +431,9 @@ export class EngineRuntime {
     const structureChanged = lodUpdate.version !== this.lodVersion;
     const dynamicChanged = false;
     if (!structureChanged && !dynamicChanged && this.scene) return false;
+    const cam = this.camera || this.player.eyePosition();
     const scene = this.sceneBuilder.build({
-      camera: this.player.eyePosition(),
+      camera: {x: cam.x, y: cam.y, z: cam.z},
       chunks: lodUpdate.leaves
     });
     this.scene = scene;
@@ -352,6 +459,16 @@ export class EngineRuntime {
     const beforeYaw = this.player.yaw;
     this.profiler.measure('player', () => this.player.update(step, input));
     const player = this.player;
+    player.pitch = clamp(player.pitch, RENDERING.CAMERA_PITCH_MIN, RENDERING.CAMERA_PITCH_MAX);
+    const movedXm = (player.px - beforePx) * P, movedZm = (player.pz - beforePz) * P;
+    if (movedXm !== 0 || movedZm !== 0) {
+      const targetYaw = Math.atan2(-movedXm, -movedZm);
+      let diff = targetYaw - this.bodyYaw;
+      diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      const maxTurn = RENDERING.CAMERA_BODY_TURN_RATE * step;
+      this.bodyYaw += clamp(diff, -maxTurn, maxTurn);
+      this.bodyYaw = ((this.bodyYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    }
 
     const focus = Object.freeze({x: player.px, y: player.py + FOCUS_Y_OFFSET, z: player.pz});
     const timeScale = Math.min(6, Math.max(1, step * 60));
@@ -371,7 +488,8 @@ export class EngineRuntime {
     }
     this.exact.releasePinnedOutside(releaseBoxes);
 
-    this.profiler.measure('companion', () => this._updateCompanion());
+    this.profiler.measure('companion', () => this._updateCompanion(step));
+    this._updateCamera(step);
 
     this.phase = this.currentPhase();
     this.dayNight = dayNightState(this.phase);
@@ -389,7 +507,7 @@ export class EngineRuntime {
     }
     this.weather.update(step, this.weatherTarget);
 
-    const eye = player.eyePosition();
+    const eye = this.camera;
     const exactBox = null;
     let prefetch = null;
     const movedX = player.px - beforePx, movedZ = player.pz - beforePz;
@@ -459,7 +577,7 @@ export class EngineRuntime {
 
   /** Presentation record for the current frame. */
   presentation() {
-    const eye = this.player.eyePosition();
+    const eye = this.camera || this.player.eyePosition();
     const ex = Math.round(eye.x / P), ey = Math.round(eye.y / P), ez = Math.round(eye.z / P);
     const underwater = this.query.materialAt(ex, ey, ez) === MATERIAL_WATER;
     return {
@@ -475,9 +593,9 @@ export class EngineRuntime {
     if (!this.scene) throw new Error('EngineRuntime has no scene yet; call update() first');
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1)
       throw new RangeError('Render size must be positive integers');
-    const eye = this.player.eyePosition();
+    const pose = this.camera || this.player.eyePosition();
     const camera = {
-      x: eye.x, y: eye.y, z: eye.z,
+      x: pose.x, y: pose.y, z: pose.z,
       yaw: this.player.yaw,
       pitch: this.player.pitch
     };
@@ -487,7 +605,7 @@ export class EngineRuntime {
       width,
       height,
       presentation: this.presentation(),
-      overlays: this.companion ? this._companionOverlays(this.companion) : null
+      overlays: this._activeOverlays()
     }));
     this.frames++;
     this.profiler.add('rays', output.stats.rays);

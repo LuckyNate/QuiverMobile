@@ -82,6 +82,18 @@ export const SAMPLING_SIZE_DEFAULT = 2;
 
 /** Camera field of view on the short side of the frame. Unit: degrees. */
 export const CAMERA_FOV_DEGREES = 68;
+/** Third-person chase camera: distance behind the player, focus height, shoulder shift, smoothing and clearance. */
+export const CAMERA_DISTANCE_METRES = 4.2;
+export const CAMERA_TARGET_HEIGHT_METRES = 1.35;
+export const CAMERA_SHOULDER_METRES = 0.6;
+export const CAMERA_FOLLOW_RATE = 10;
+export const CAMERA_MIN_DISTANCE_METRES = 1.1;
+export const CAMERA_COLLISION_CLEARANCE_METRES = 0.35;
+export const CAMERA_COLLISION_SAMPLES = 8;
+export const CAMERA_PITCH_MIN = -1.05;
+export const CAMERA_PITCH_MAX = 0.55;
+export const CAMERA_BODY_TURN_RATE = 9;
+export const CAMERA_SNAP_METRES = 12;
 /** Coarsest mixed representation must project to at most this many sampling pixels. Unit: sampling pixels. */
 export const PIXEL_FOOTPRINT = 1;
 /** Prototype lighting: ambient share, diffuse share and normalized sun direction. */
@@ -397,6 +409,17 @@ const SOURCE_SETTINGS = Object.freeze({
 const MATERIALS_LOCKED = Object.freeze({DEFINITIONS: MATERIAL_DEFINITIONS});
 const RENDERING_LOCKED = Object.freeze({
   CAMERA_FOV_DEGREES,
+  CAMERA_DISTANCE_METRES,
+  CAMERA_TARGET_HEIGHT_METRES,
+  CAMERA_SHOULDER_METRES,
+  CAMERA_FOLLOW_RATE,
+  CAMERA_MIN_DISTANCE_METRES,
+  CAMERA_COLLISION_CLEARANCE_METRES,
+  CAMERA_COLLISION_SAMPLES,
+  CAMERA_PITCH_MIN,
+  CAMERA_PITCH_MAX,
+  CAMERA_BODY_TURN_RATE,
+  CAMERA_SNAP_METRES,
   PIXEL_FOOTPRINT,
   AMBIENT_LIGHT,
   DIFFUSE_LIGHT,
