@@ -1,18 +1,93 @@
 /**
  * PlayerBody — the player avatar as exact Planck cubes in the world.
  *
- * The avatar is an exact object occupancy in the WorldStore: its template
- * parts are integer Planck boxes at a quarter-turn yaw, so every move is a
- * pure integer translation and every turn keeps exact volume. The body is
- * never resampled.
+ * The avatar is part of world occupancy. Its template parts are oriented at
+ * the pose yaw and resolved into exact disjoint Mixels of whole 1 cm Planck
+ * cells on the world grid (a Planck belongs to the body when its centre is
+ * inside a part). Those Mixels live in the WorldStore, so the physical body
+ * occupies world Plancks at every facing, and an integer Planck translation
+ * moves exact extents without resampling.
  *
- * For the volumetric renderer the same Planck boxes form an octree of full
- * cube nodes at Planck resolution, the same node shape the world chunks
- * use. The four quarter-turn trees are built once in local coordinates and
- * placed by the player's integer Planck pose.
+ * The same Mixels form an octree of full cubes at Planck resolution, the
+ * same node shape the world chunks use. The renderer draws that tree in the
+ * same ray traversal as the terrain, so the drawn body is the physical body:
+ * every drawn cube is a 1 cm world cube and nothing is drawn at a coarser
+ * presentation resolution.
  */
 
+import {Mixel} from './mixel.js';
 import {floorDiv} from './spatial-address.js';
+
+const EPS = 1e-9;
+
+/**
+ * Resolve the oriented body template at one pose into exact Mixels.
+ * @param {ObjectOccupancy} occupancy
+ * @param {{x:number, y:number, z:number, yaw?:number}} pose Planck feet pose and yaw in radians
+ * @returns {Mixel[]} disjoint exact boxes with per-part state
+ */
+export function voxelizePlayerBody(occupancy, {x, y, z, yaw = 0}) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const ac = Math.abs(c), as = Math.abs(s);
+  const mixels = [];
+  for (const part of occupancy.parts) {
+    const lx0 = part.x, lx1 = part.x + part.w;
+    const lz0 = part.z, lz1 = part.z + part.l;
+    const wy0 = y + part.y, wy1 = wy0 + part.h;
+    const state = occupancy.states[part.index];
+    let minWz = Infinity, maxWz = -Infinity;
+    for (const lx of [lx0, lx1]) {
+      for (const lz of [lz0, lz1]) {
+        const wz = -lx * s + lz * c;
+        if (wz < minWz) minWz = wz;
+        if (wz > maxWz) maxWz = wz;
+      }
+    }
+    const z0 = Math.floor(z + minWz), z1 = Math.ceil(z + maxWz);
+    let rx0 = 0, rx1 = 0, rz0 = 0, rz1 = 0;
+    const emit = () => {
+      if (rx1 > rx0)
+        mixels.push(new Mixel(rx0, wy0, rz0, rx1 - rx0, wy1 - wy0, rz1 - rz0, part.material, state));
+      rx1 = rx0 = 0;
+    };
+    for (let iz = z0; iz < z1; iz++) {
+      const wz = iz + 0.5 - z;
+      let lo = -Infinity, hi = Infinity;
+      let empty = false;
+      if (ac > EPS) {
+        let a = (lx0 + s * wz) / c, b = (lx1 + s * wz) / c;
+        if (a > b) { const t = a; a = b; b = t; }
+        if (a > lo) lo = a;
+        if (b < hi) hi = b;
+      } else if (!(lx0 < -s * wz && -s * wz < lx1)) {
+        empty = true;
+      }
+      if (!empty) {
+        if (as > EPS) {
+          let a = (lz0 - c * wz) / s, b = (lz1 - c * wz) / s;
+          if (a > b) { const t = a; a = b; b = t; }
+          if (a > lo) lo = a;
+          if (b < hi) hi = b;
+        } else if (!(lz0 < c * wz && c * wz < lz1)) {
+          empty = true;
+        }
+      }
+      let x0 = 0, x1 = 0;
+      if (!empty && hi > lo) {
+        x0 = Math.floor(lo + x - 0.5) + 1;
+        x1 = Math.ceil(hi + x - 0.5);
+      }
+      if (x1 > x0 && rx1 > rx0 && x0 === rx0 && x1 === rx1) {
+        rz1 = iz + 1;
+      } else {
+        emit();
+        if (x1 > x0) { rx0 = x0; rx1 = x1; rz0 = iz; rz1 = iz + 1; }
+      }
+    }
+    emit();
+  }
+  return mixels;
+}
 
 /**
  * Build one octree cube root for local Planck boxes.

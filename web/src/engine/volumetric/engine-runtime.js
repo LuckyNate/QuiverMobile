@@ -33,8 +33,8 @@ import {ObjectOccupancy} from './object-occupancy.js';
 import {Profiler} from './profiler.js';
 import {WeatherState, phaseAt, dayNightState, clockAt} from './visuals.js';
 import {floorDiv} from './spatial-address.js';
-import {cutMixel, boundsIntersect} from './mixel.js';
-import {buildBodyRenderTree} from './player-body.js';
+import {Mixel, cutMixel, boundsIntersect} from './mixel.js';
+import {voxelizePlayerBody, buildBodyRenderTree} from './player-body.js';
 
 const P = SPATIAL.PLANCK_METRES;
 const BODY_HEIGHT_PLANCKS = Math.round((PLAYER.PLAYER_EYE_METRES + PLAYER.PLAYER_HEAD_METRES) / P);
@@ -143,9 +143,10 @@ export class EngineRuntime {
     });
     this.transaction = new WorldTransaction({store: this.store, query: this.query});
     this.playerOccupancy = new ObjectOccupancy({owner: 'player', parts: OBJECT.OBJECT_PLAYER_PARTS});
-    this.bodyRoots = Object.freeze([0, 1, 2, 3].map(quarter =>
-      buildBodyRenderTree(this.playerOccupancy.partsAt({x: 0, y: 0, z: 0, yaw: quarter}))));
     this.bodyYaw = this.home.yaw;
+    this._bodyYawKey = null;
+    this._bodyLocal = null;
+    this._bodyRoot = null;
     this.cameraPosition = null;
     this.camera = null;
     this._cameraAnchor = null;
@@ -341,20 +342,28 @@ export class EngineRuntime {
   }
 
   /**
-   * Place the player's physical body: exact Planck cubes in the world store
-   * at the player's Planck pose and quarter-turn facing, drawn by the cached
-   * octree cube root for that quarter turn translated to the same pose.
+   * Place the player's physical body: exact Planck cells in the world store
+   * at the player's Planck pose and facing yaw, drawn by the Planck cube
+   * octree of the same cells. The local body cells and their cube tree are
+   * rebuilt only when the facing yaw changes; an integer Planck move is a
+   * pure translation of the same extents.
    */
   _updatePlayerBody() {
     const p = this.player;
-    const quarter = ((Math.round(this.bodyYaw / (Math.PI / 2)) % 4) + 4) % 4;
-    const key = `${p.px},${p.py},${p.pz},${quarter}`;
+    const yawKey = Math.round(this.bodyYaw * 1000);
+    if (this._bodyYawKey !== yawKey) {
+      this._bodyLocal = voxelizePlayerBody(this.playerOccupancy, {x: 0, y: 0, z: 0, yaw: this.bodyYaw});
+      this._bodyRoot = buildBodyRenderTree(this._bodyLocal);
+      this._bodyYawKey = yawKey;
+    }
+    const key = `${p.px},${p.py},${p.pz},${yawKey}`;
     if (this._playerBodyKey === key) return;
-    const body = this.playerOccupancy.mixelsAt({x: p.px, y: p.py, z: p.pz, yaw: quarter});
+    const body = this._bodyLocal.map(m =>
+      new Mixel(m.x + p.px, m.y + p.py, m.z + p.pz, m.w, m.h, m.l, m.material, m.state));
     const additions = this._clipPlayerBody(body);
     const result = this.store.commitBatch({removals: this.playerBodyIds, additions});
     this.playerBodyIds = result.ids;
-    this.playerBody = {root: this.bodyRoots[quarter], x: p.px, y: p.py, z: p.pz};
+    this.playerBody = {root: this._bodyRoot, x: p.px, y: p.py, z: p.pz};
     this._playerBodyKey = key;
   }
 
