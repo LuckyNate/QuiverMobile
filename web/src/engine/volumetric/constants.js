@@ -215,8 +215,8 @@ export const ROCK_BLOTCH_SHIFT_Z = -7.0;
 /** Software-path display presets: screen long side and sampling long side in pixels. */
 export const SOFTWARE_SCREEN_SIZES = Object.freeze([480, 640, 960, 1280]);
 export const SOFTWARE_SCREEN_SIZE_DEFAULT = 1;
-export const SOFTWARE_SAMPLING_SIZES = Object.freeze([120, 160, 240, 320]);
-export const SOFTWARE_SAMPLING_SIZE_DEFAULT = 1;
+export const SOFTWARE_SAMPLING_SIZES = Object.freeze([120, 160, 240, 320, 640]);
+export const SOFTWARE_SAMPLING_SIZE_DEFAULT = 4;
 /** App shell HUD timings in milliseconds (same cadence as the reference app). */
 export const HUD_UPDATE_MS = 400;
 export const MESSAGE_MS = 2400;
@@ -290,6 +290,8 @@ export const EXACT_CACHE = 384;
 /** Bounded caches for generator column profiles and exact region summaries. */
 export const LOD_PROFILE_CACHE = 2048;
 export const REGION_SUMMARY_CACHE = 64;
+/** LOD chunk detail is selected as if the short-side sample height were at most this many pixels. */
+export const LOD_DETAIL_MAX_SAMPLING_HEIGHT = 80;
 /** Adaptive presentation cache: 16 cells per chunk edge, root chunks start at cell level 5. */
 export const LOD_CELLS_PER_CHUNK = 16;
 export const LOD_ROOT_CELL_LEVEL = 6;
@@ -572,6 +574,7 @@ const GENERATION_SOURCE = Object.freeze({
   EXACT_CACHE,
   LOD_PROFILE_CACHE,
   REGION_SUMMARY_CACHE,
+  LOD_DETAIL_MAX_SAMPLING_HEIGHT,
   LOD_CELLS_PER_CHUNK,
   LOD_ROOT_CELL_LEVEL,
   LOD_MIN_CELL_LEVEL,

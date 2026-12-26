@@ -417,11 +417,12 @@ export class EngineRuntime {
     const lodRequest = prefetch && lodPending === 0 && prefetchBudget > 0
       ? {position: prefetch.position, yaw: prefetch.yaw, budget: prefetchBudget}
       : null;
+    const lodSamplingHeight = Math.min(this.samplingHeight, GENERATION.LOD_DETAIL_MAX_SAMPLING_HEIGHT);
     const lodUpdate = this.profiler.measure('lod', () => this.lod.update({
       position: eye,
       yaw: player.yaw,
       aspect: this.aspect,
-      samplingHeight: this.samplingHeight,
+      samplingHeight: lodSamplingHeight,
       exactBox,
       budget: lodBudget,
       prefetch: lodRequest
