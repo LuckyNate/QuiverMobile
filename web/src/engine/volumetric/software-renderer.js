@@ -560,10 +560,17 @@ export class SoftwareRenderer {
         // other world voxel.
         if (actorRoots) {
           for (let a = 0; a < actorRoots.length; a++) {
-            const actorRoot = actorRoots[a];
-            if (actorRoot && rootHit(actorRoot))
-              visitNode(actorRoot, ray.rootT, ray.rootExit, ray.rootNx, ray.rootNy, ray.rootNz);
+            const actor = actorRoots[a];
+            if (!actor || !actor.root) continue;
+            ray.ox = ox - actor.x;
+            ray.oy = oy - actor.y;
+            ray.oz = oz - actor.z;
+            if (rootHit(actor.root))
+              visitNode(actor.root, ray.rootT, ray.rootExit, ray.rootNx, ray.rootNy, ray.rootNz);
           }
+          ray.ox = ox;
+          ray.oy = oy;
+          ray.oz = oz;
         }
 
         let surfaceT = Infinity;

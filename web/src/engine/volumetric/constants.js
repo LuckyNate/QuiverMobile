@@ -361,8 +361,6 @@ export const OBJECT_PLAYER_PARTS = Object.freeze([
   Object.freeze({part: 'eye', x: 0.04, y: 1.44, z: -0.15, w: 0.05, h: 0.05, l: 0.02, material: MATERIAL_SOIL}),
   Object.freeze({part: 'pack', x: -0.13, y: 0.85, z: 0.13, w: 0.26, h: 0.40, l: 0.07, material: MATERIAL_SOIL})
 ]);
-/** Octree cell level (edge 2^level Plancks) of the player avatar's presentation cubes. */
-export const OBJECT_PLAYER_CELL_LEVEL = 2;
 export const OBJECT_STEP_METRES = 0.04;
 export const OBJECT_ARRIVE_METRES = 0.08;
 /** Water, sand and mud solver settings (units documented in docs/SPEC-0.2.0.md). */
@@ -649,7 +647,6 @@ const PLAYER_LOCKED = Object.freeze({
 const OBJECT_LOCKED = Object.freeze({
   OBJECT_CHARACTER_PARTS,
   OBJECT_PLAYER_PARTS,
-  OBJECT_PLAYER_CELL_LEVEL,
   OBJECT_STEP_METRES,
   OBJECT_ARRIVE_METRES
 });

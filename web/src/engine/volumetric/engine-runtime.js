@@ -34,7 +34,7 @@ import {Profiler} from './profiler.js';
 import {WeatherState, phaseAt, dayNightState, clockAt} from './visuals.js';
 import {floorDiv} from './spatial-address.js';
 import {cutMixel, boundsIntersect} from './mixel.js';
-import {voxelizePlayerBody, buildBodyRenderTree} from './player-body.js';
+import {buildBodyRenderTree} from './player-body.js';
 
 const P = SPATIAL.PLANCK_METRES;
 const BODY_HEIGHT_PLANCKS = Math.round((PLAYER.PLAYER_EYE_METRES + PLAYER.PLAYER_HEAD_METRES) / P);
@@ -143,6 +143,8 @@ export class EngineRuntime {
     });
     this.transaction = new WorldTransaction({store: this.store, query: this.query});
     this.playerOccupancy = new ObjectOccupancy({owner: 'player', parts: OBJECT.OBJECT_PLAYER_PARTS});
+    this.bodyRoots = Object.freeze([0, 1, 2, 3].map(quarter =>
+      buildBodyRenderTree(this.playerOccupancy.partsAt({x: 0, y: 0, z: 0, yaw: quarter}))));
     this.bodyYaw = this.home.yaw;
     this.cameraPosition = null;
     this.camera = null;
@@ -339,19 +341,20 @@ export class EngineRuntime {
   }
 
   /**
-   * Rebuild the player's physical body: exact Planck Mixels in the world
-   * store plus the octree cube tree the renderer draws for that occupancy.
+   * Place the player's physical body: exact Planck cubes in the world store
+   * at the player's Planck pose and quarter-turn facing, drawn by the cached
+   * octree cube root for that quarter turn translated to the same pose.
    */
   _updatePlayerBody() {
     const p = this.player;
-    const yaw = this.bodyYaw;
-    const key = `${p.px},${p.py},${p.pz},${Math.round(yaw * 1000)}`;
+    const quarter = ((Math.round(this.bodyYaw / (Math.PI / 2)) % 4) + 4) % 4;
+    const key = `${p.px},${p.py},${p.pz},${quarter}`;
     if (this._playerBodyKey === key) return;
-    const raw = voxelizePlayerBody(this.playerOccupancy, {x: p.px, y: p.py, z: p.pz, yaw});
-    const additions = this._clipPlayerBody(raw);
+    const body = this.playerOccupancy.mixelsAt({x: p.px, y: p.py, z: p.pz, yaw: quarter});
+    const additions = this._clipPlayerBody(body);
     const result = this.store.commitBatch({removals: this.playerBodyIds, additions});
     this.playerBodyIds = result.ids;
-    this.playerBody = buildBodyRenderTree(additions, OBJECT.OBJECT_PLAYER_CELL_LEVEL);
+    this.playerBody = {root: this.bodyRoots[quarter], x: p.px, y: p.py, z: p.pz};
     this._playerBodyKey = key;
   }
 
