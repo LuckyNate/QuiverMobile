@@ -138,7 +138,7 @@ export class EngineRuntime {
       pitch: this.home.pitch
     });
     this.transaction = new WorldTransaction({store: this.store, query: this.query});
-    this.playerOccupancy = new ObjectOccupancy({owner: 'player'});
+    this.playerOccupancy = new ObjectOccupancy({owner: 'player', parts: OBJECT.OBJECT_PLAYER_PARTS});
     this.bodyYaw = this.home.yaw;
     this.cameraPosition = null;
     this.camera = null;
@@ -311,17 +311,18 @@ export class EngineRuntime {
     return this._companionNodes;
   }
 
-  /** Player body parts as flat opaque Planck boxes for the renderer overlay pass. */
+  /** Player body parts as oriented Planck boxes that turn smoothly around the player. */
   _playerOverlays() {
     const p = this.player;
-    const quarter = ((Math.round(this.bodyYaw / (Math.PI / 2)) % 4) + 4) % 4;
-    const key = `${p.px},${p.py},${p.pz},${quarter}`;
+    const yaw = this.bodyYaw;
+    const key = `${p.px},${p.py},${p.pz},${Math.round(yaw * 1000)}`;
     if (this._playerCacheKey === key) return this._playerNodes;
-    const parts = this.playerOccupancy.partsAt({x: p.px, y: p.py, z: p.pz, yaw: quarter});
-    this._playerNodes = Object.freeze(parts.map(part => Object.freeze({
-      minX: part.x, minY: part.y, minZ: part.z,
-      maxX: part.x + part.w, maxY: part.y + part.h, maxZ: part.z + part.l,
-      material: part.material
+    this._playerNodes = Object.freeze(this.playerOccupancy.parts.map(part => Object.freeze({
+      pivotX: p.px, pivotZ: p.pz,
+      minX: part.x, maxX: part.x + part.w,
+      minY: p.py + part.y, maxY: p.py + part.y + part.h,
+      minZ: part.z, maxZ: part.z + part.l,
+      yaw, material: part.material
     })));
     this._playerCacheKey = key;
     return this._playerNodes;
@@ -460,15 +461,12 @@ export class EngineRuntime {
     this.profiler.measure('player', () => this.player.update(step, input));
     const player = this.player;
     player.pitch = clamp(player.pitch, RENDERING.CAMERA_PITCH_MIN, RENDERING.CAMERA_PITCH_MAX);
-    const movedXm = (player.px - beforePx) * P, movedZm = (player.pz - beforePz) * P;
-    if (movedXm !== 0 || movedZm !== 0) {
-      const targetYaw = Math.atan2(-movedXm, -movedZm);
-      let diff = targetYaw - this.bodyYaw;
-      diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-      const maxTurn = RENDERING.CAMERA_BODY_TURN_RATE * step;
-      this.bodyYaw += clamp(diff, -maxTurn, maxTurn);
-      this.bodyYaw = ((this.bodyYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-    }
+    // Turn the avatar smoothly so it faces the camera look direction.
+    let bodyTurn = player.yaw - this.bodyYaw;
+    bodyTurn = ((bodyTurn + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    const maxTurn = RENDERING.CAMERA_BODY_TURN_RATE * step;
+    this.bodyYaw += clamp(bodyTurn, -maxTurn, maxTurn);
+    this.bodyYaw = ((this.bodyYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
 
     const focus = Object.freeze({x: player.px, y: player.py + FOCUS_Y_OFFSET, z: player.pz});
     const timeScale = Math.min(6, Math.max(1, step * 60));

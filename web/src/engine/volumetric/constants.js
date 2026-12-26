@@ -354,6 +354,13 @@ export const OBJECT_CHARACTER_PARTS = Object.freeze([
   Object.freeze({part: 'arm', x: 0.20, y: 0.72, z: -0.07, w: 0.08, h: 0.54, l: 0.14, material: MATERIAL_MOSS}),
   Object.freeze({part: 'head', x: -0.13, y: 1.34, z: -0.13, w: 0.26, h: 0.26, l: 0.26, material: MATERIAL_SAND})
 ]);
+/** Player avatar template: character parts plus eyes and a pack so facing is visible. */
+export const OBJECT_PLAYER_PARTS = Object.freeze([
+  ...OBJECT_CHARACTER_PARTS,
+  Object.freeze({part: 'eye', x: -0.09, y: 1.44, z: -0.15, w: 0.05, h: 0.05, l: 0.02, material: MATERIAL_SOIL}),
+  Object.freeze({part: 'eye', x: 0.04, y: 1.44, z: -0.15, w: 0.05, h: 0.05, l: 0.02, material: MATERIAL_SOIL}),
+  Object.freeze({part: 'pack', x: -0.13, y: 0.85, z: 0.13, w: 0.26, h: 0.40, l: 0.07, material: MATERIAL_SOIL})
+]);
 export const OBJECT_STEP_METRES = 0.04;
 export const OBJECT_ARRIVE_METRES = 0.08;
 /** Water, sand and mud solver settings (units documented in docs/SPEC-0.2.0.md). */
@@ -639,6 +646,7 @@ const PLAYER_LOCKED = Object.freeze({
 });
 const OBJECT_LOCKED = Object.freeze({
   OBJECT_CHARACTER_PARTS,
+  OBJECT_PLAYER_PARTS,
   OBJECT_STEP_METRES,
   OBJECT_ARRIVE_METRES
 });
