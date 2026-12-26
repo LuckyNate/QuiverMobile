@@ -228,6 +228,16 @@ The MaterialRegistry holds visual properties and physical properties (density, f
 
 Adjacent occupied Plancks with converging axial velocities form the basic geometric collision constraint. Shared rectangular boundary patches replace individual Planck pairs where equivalent. Swept validation prevents tunneling; resolve axis contacts and opposing material reactions before committing motion. Boundary patches are derived from exact extents for physical contact, not a rendered surface representation.
 
+**Hierarchical collision boundary discovery**
+
+Collision boundary discovery begins with the full bounding box of each interacting body. Contact candidates are recursively subdivided into octants, eliminating empty and non-contacting regions at each level.
+
+Subdivision continues exclusively through potential contact regions until the fundamental Planck resolution is reached. Adjacent occupied Plancks with converging axial velocities constitute a collision. Equivalent contacts may be grouped into rectangular boundary patches.
+
+The interaction boundary is discovered through hierarchical traversal of exact occupancy rather than enumeration of the bodies' complete boundaries. Unaffected volumes remain compressed. No separate collision geometry or surface representation is constructed.
+
+This process is independent of visual LOD and applies to all occupied matter at any fundamental Planck resolution.
+
 Water, loose sand and mud occupy the same authoritative grid as solid matter. No material may overlap another. Fluid motion moves matter, not the address grid.
 
 - Water: conserve volume and transport momentum through connected extent patches; use pressure, gravity, viscosity and cohesion. Fluid interior momentum may evolve without changing occupancy.
