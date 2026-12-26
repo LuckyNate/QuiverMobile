@@ -41,7 +41,7 @@ const HALF_PLANCKS = Math.max(1, Math.round(PLAYER.PLAYER_FOOT_RADIUS_METRES / P
 const COMPANION_CELL = 4; // 4 cm presentation cubes for the exact companion
 const COMPANION_CELL_LEVEL = 2;
 const LOD_LEAF_EDGE = 2 ** (GENERATION.LOD_MIN_CELL_LEVEL + Math.log2(GENERATION.LOD_CELLS_PER_CHUNK));
-const EXACT_PAD = 8;
+const EXACT_PAD = 7;
 const OBJECT_SPEED_PLANCKS = Math.max(1, Math.round(OBJECT.OBJECT_STEP_METRES / P * 3));
 const ARRIVE_PLANCKS = Math.max(1, Math.round(OBJECT.OBJECT_ARRIVE_METRES / P));
 const HARD_MAX_DT = SIMULATION.SIM_FRAME_MAX_DT;
@@ -80,11 +80,11 @@ export class EngineRuntime {
     this.fixedPhase = phase === null ? null : ((phase % 1) + 1) % 1;
     this.now = now || (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
     this.store = new WorldStore();
-    this.exactGenerator = new TerrainGenerator({
+    this.generator = new TerrainGenerator({
       includeWater: true,
       regionLevel: GENERATION.EXACT_REGION_LEVEL
     });
-    this.generator = new TerrainGenerator({includeWater: true});
+    this.exactGenerator = this.generator;
     this.query = new SpatialQuery(this.store, {ensure: bounds => this.ensureExact(bounds)});
     this.exact = new RegionStreamer({
       store: this.store,
@@ -348,11 +348,16 @@ export class EngineRuntime {
     this.updates++;
 
     this._ensureExactAroundPlayer();
+    const beforePx = this.player.px, beforePy = this.player.py, beforePz = this.player.pz;
+    const beforeYaw = this.player.yaw;
     this.profiler.measure('player', () => this.player.update(step, input));
     const player = this.player;
 
     const focus = Object.freeze({x: player.px, y: player.py + FOCUS_Y_OFFSET, z: player.pz});
-    this.profiler.measure('streamer', () => this.exact.step(focus));
+    const timeScale = Math.min(6, Math.max(1, step * 60));
+    const exactBudget = Math.max(GENERATION.EXACT_BUDGET,
+      Math.round(GENERATION.EXACT_BUDGET * timeScale));
+    this.profiler.measure('streamer', () => this.exact.step(focus, {budget: exactBudget}));
     const releaseBoxes = [{
       min: {x: player.px - 64, y: player.py - 64, z: player.pz - 64},
       max: {x: player.px + 64, y: player.py + BODY_HEIGHT_PLANCKS + 64, z: player.pz + 64}
@@ -379,15 +384,40 @@ export class EngineRuntime {
 
     const eye = player.eyePosition();
     const exactBox = null;
-    const lodBudget = this.lod.pending > 0
-      ? GENERATION.LOD_CHUNKS_PER_STEP * 2 : GENERATION.LOD_CHUNKS_PER_STEP;
+    let prefetch = null;
+    const movedX = player.px - beforePx, movedZ = player.pz - beforePz;
+    const yawDelta = player.yaw - beforeYaw;
+    if (movedX !== 0 || movedZ !== 0) {
+      const length = Math.hypot(movedX, movedZ);
+      prefetch = {
+        position: {
+          x: eye.x + movedX / length * GENERATION.LOD_PREFETCH_METRES,
+          y: eye.y + (player.py - beforePy) * P,
+          z: eye.z + movedZ / length * GENERATION.LOD_PREFETCH_METRES
+        },
+        yaw: player.yaw
+      };
+    } else if (yawDelta !== 0) {
+      prefetch = {
+        position: eye,
+        yaw: player.yaw + Math.sign(yawDelta) * GENERATION.LOD_PREFETCH_TURN_RADIANS
+      };
+    }
+    const lodPending = this.lod.pending;
+    const lodBudget = Math.round((lodPending > 0
+      ? GENERATION.LOD_CHUNKS_PER_STEP * 2 : GENERATION.LOD_CHUNKS_PER_STEP) * timeScale);
+    const prefetchBudget = prefetch ? Math.round(GENERATION.LOD_PREFETCH_PER_STEP * timeScale) : 0;
+    const lodRequest = prefetch && lodPending === 0 && prefetchBudget > 0
+      ? {position: prefetch.position, yaw: prefetch.yaw, budget: prefetchBudget}
+      : null;
     const lodUpdate = this.profiler.measure('lod', () => this.lod.update({
       position: eye,
       yaw: player.yaw,
       aspect: this.aspect,
       samplingHeight: this.samplingHeight,
       exactBox,
-      budget: lodBudget
+      budget: lodBudget,
+      prefetch: lodRequest
     }));
     const rebuilt = this.profiler.measure('scene', () => this._rebuildSceneIfNeeded(lodUpdate));
 

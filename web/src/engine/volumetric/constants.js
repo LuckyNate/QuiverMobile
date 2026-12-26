@@ -265,15 +265,28 @@ export const EXACT_REGION_LEVEL = 5;
 export const EXACT_WINDOW = 3;
 export const EXACT_VERTICAL_WINDOW = 7;
 export const EXACT_LEAF_LEVEL = 0;
-export const EXACT_BUDGET = 4;
+export const EXACT_BUDGET = 8;
 export const EXACT_CACHE = 384;
+/** Bounded caches for generator column profiles and exact region summaries. */
+export const LOD_PROFILE_CACHE = 2048;
+export const REGION_SUMMARY_CACHE = 64;
 /** Adaptive presentation cache: 16 cells per chunk edge, root chunks start at cell level 5. */
 export const LOD_CELLS_PER_CHUNK = 16;
 export const LOD_ROOT_CELL_LEVEL = 6;
 export const LOD_MIN_CELL_LEVEL = 0;
 export const LOD_VIEW_MARGIN_METRES = 6;
-export const LOD_CHUNKS_PER_STEP = 16;
+export const LOD_CHUNKS_PER_STEP = 24;
 export const LOD_CACHE = 4096;
+/** Cached LOD chunks that stay unused for this long are dropped on idle. Unit: ms. */
+export const LOD_CACHE_TTL_MS = 15000;
+/** Extra LOD chunks generated per update for the lookahead camera. Unit: chunks. */
+export const LOD_PREFETCH_PER_STEP = 4;
+/** Distance ahead of horizontal movement for the lookahead camera. Unit: m. */
+export const LOD_PREFETCH_METRES = 8;
+/** Radius around the lookahead camera that prefetch fills. Unit: m. */
+export const LOD_PREFETCH_RADIUS_METRES = 16;
+/** Angular lookahead when only turning. Unit: rad. */
+export const LOD_PREFETCH_TURN_RADIANS = 0.45;
 export const LOD_SURFACE_SAMPLES = 5;
 export const LOD_VERTICAL_MARGIN_CHUNKS = 1;
 /** Simulation and player settings ported from the established build. */
@@ -518,12 +531,19 @@ const GENERATION_SOURCE = Object.freeze({
   EXACT_LEAF_LEVEL,
   EXACT_BUDGET,
   EXACT_CACHE,
+  LOD_PROFILE_CACHE,
+  REGION_SUMMARY_CACHE,
   LOD_CELLS_PER_CHUNK,
   LOD_ROOT_CELL_LEVEL,
   LOD_MIN_CELL_LEVEL,
   LOD_VIEW_MARGIN_METRES,
   LOD_CHUNKS_PER_STEP,
   LOD_CACHE,
+  LOD_CACHE_TTL_MS,
+  LOD_PREFETCH_PER_STEP,
+  LOD_PREFETCH_METRES,
+  LOD_PREFETCH_RADIUS_METRES,
+  LOD_PREFETCH_TURN_RADIANS,
   LOD_SURFACE_SAMPLES,
   LOD_VERTICAL_MARGIN_CHUNKS
 });

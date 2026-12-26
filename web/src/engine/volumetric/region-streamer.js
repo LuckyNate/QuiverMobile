@@ -165,6 +165,9 @@ export class RegionStreamer {
     for (const key of [...this.pinned]) {
       const record = this.active.get(key);
       if (!record) { this.pinned.delete(key); continue; }
+      // A pinned region that has entered the wanted window is no longer an
+      // extra load; the streamer owns it and keeps it until it leaves again.
+      if (this.wantedKeys.has(key)) { this.pinned.delete(key); continue; }
       const b = record.data.bounds;
       let keep = false;
       for (const box of boxes) {
@@ -186,12 +189,15 @@ export class RegionStreamer {
 
   /**
    * Advance streaming around a focus point in Planck coordinates.
+   * @param {object} focus
+   * @param {{budget?: number}} [options] per-step budget override
    * @returns {object} frozen events for this step
    */
-  step(focus) {
+  step(focus, {budget = this.budget} = {}) {
     if (this.disposed) throw new Error('RegionStreamer has been disposed');
     if (!focus || typeof focus !== 'object')
       failType('RegionStreamer.step needs a focus object');
+    const stepBudget = positiveInt(budget, 'budget');
     for (const axis of ['x', 'y', 'z']) {
       if (typeof focus[axis] !== 'number') failType(`focus.${axis} must be a number`);
       if (!Number.isFinite(focus[axis])) failRange(`focus.${axis} must be finite`);
@@ -247,7 +253,7 @@ export class RegionStreamer {
 
     // 2. Generate missing wanted regions nearest-first up to the budget.
     for (const job of pending) {
-      if (built >= this.budget) break;
+      if (built >= stepBudget) break;
       const data = this.generator.generateRegion(job.tx, job.ty, job.tz);
       this._addActive(data);
       this.builds++;

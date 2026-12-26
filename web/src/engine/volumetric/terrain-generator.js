@@ -74,6 +74,10 @@ export class TerrainGenerator {
     // the new columns pay for noise sampling.
     this._columnCache = new Map();
     this._columnCacheLimit = GENERATION.COLUMN_CACHE || 16384;
+    this._lodProfileCache = new Map();
+    this._lodProfileCacheLimit = GENERATION.LOD_PROFILE_CACHE || 2048;
+    this._regionSummaryCache = new Map();
+    this._regionSummaryCacheLimit = GENERATION.REGION_SUMMARY_CACHE || 64;
   }
 
   _lattice(ix, iz) {
@@ -257,6 +261,52 @@ export class TerrainGenerator {
   }
 
   /**
+   * Cached column profile of one horizontal region: per-column topY, surface
+   * material and layer depth plus the aggregate bounds used by the empty and
+   * uniform full-stone fast paths.
+   */
+  _regionSummary(tx, tz) {
+    const key = `${tx},${tz}`;
+    const cached = this._regionSummaryCache.get(key);
+    if (cached) {
+      this._regionSummaryCache.delete(key);
+      this._regionSummaryCache.set(key, cached);
+      return cached;
+    }
+    const S = this.regionSize;
+    const x0 = tx * S, z0 = tz * S;
+    const topCell = new Int32Array(S * S);
+    const surface = new Uint8Array(S * S);
+    const layerDepth = new Uint16Array(S * S);
+    let p = 0;
+    let minTop = Infinity, maxTop = -Infinity, minStoneEnd = Infinity;
+    for (let lz = 0; lz < S; lz++) {
+      for (let lx = 0; lx < S; lx++, p++) {
+        const x = (x0 + lx + 0.5) * SPATIAL.PLANCK_METRES;
+        const z = (z0 + lz + 0.5) * SPATIAL.PLANCK_METRES;
+        const height = this.heightMetres(x, z);
+        const topY = WORLD.WORLD_FLOOR_PLANCKS + Math.max(0, Math.floor(
+          (height - WORLD.WORLD_FLOOR_METRES) / SPATIAL.PLANCK_METRES + 0.5));
+        const surf = this.surfaceMaterialAt(x, z, height);
+        const depth = surf === MATERIAL_ROCK ?
+          GENERATION.ROCK_DEPTH_PLANCKS : GENERATION.SOIL_DEPTH_PLANCKS;
+        topCell[p] = topY;
+        surface[p] = surf;
+        layerDepth[p] = depth;
+        if (topY < minTop) minTop = topY;
+        if (topY > maxTop) maxTop = topY;
+        const stoneEnd = topY - 1 - depth;
+        if (stoneEnd < minStoneEnd) minStoneEnd = stoneEnd;
+      }
+    }
+    const summary = {topCell, surface, layerDepth, minTop, maxTop, minStoneEnd};
+    this._regionSummaryCache.set(key, summary);
+    while (this._regionSummaryCache.size > this._regionSummaryCacheLimit)
+      this._regionSummaryCache.delete(this._regionSummaryCache.keys().next().value);
+    return summary;
+  }
+
+  /**
    * Generate one cubic exact region of terrain occupancy. Returns a frozen
    * region record with disjoint Mixels clipped to the region bounds. With
    * `{water: true}` (or generator includeWater) the sea is real water
@@ -267,9 +317,48 @@ export class TerrainGenerator {
       failType('Region coordinates must be integers');
     const S = this.regionSize;
     const x0 = tx * S, y0 = ty * S, z0 = tz * S;
+    const y1 = y0 + S;
     const bounds = exactBounds(x0, y0, z0, S, S, S);
     const floorY = WORLD.WORLD_FLOOR_PLANCKS;
     const seaY = WORLD.SEA_LEVEL_PLANCKS;
+    const summary = this._regionSummary(tx, tz);
+    if (y0 >= summary.maxTop && (!water || y0 >= seaY)) {
+      return Object.freeze({
+        kind: 'terrain-region',
+        key: `${tx},${ty},${tz}`,
+        seed: this.seed,
+        level: this.regionLevel,
+        tx, ty, tz,
+        size: S,
+        origin: Object.freeze({x: x0, y: y0, z: z0}),
+        bounds,
+        mixels: Object.freeze([]),
+        mixelCount: 0,
+        volumePL: 0n,
+        water,
+        seaLevelPlancks: seaY,
+        floorPlancks: floorY
+      });
+    }
+    if (y0 >= floorY && y1 <= summary.minStoneEnd) {
+      const mixel = new Mixel(x0, y0, z0, S, S, S, MATERIAL_STONE, null);
+      return Object.freeze({
+        kind: 'terrain-region',
+        key: `${tx},${ty},${tz}`,
+        seed: this.seed,
+        level: this.regionLevel,
+        tx, ty, tz,
+        size: S,
+        origin: Object.freeze({x: x0, y: y0, z: z0}),
+        bounds,
+        mixels: Object.freeze([mixel]),
+        mixelCount: 1,
+        volumePL: mixel.volumePL,
+        water,
+        seaLevelPlancks: seaY,
+        floorPlancks: floorY
+      });
+    }
     const labels = new Uint8Array(S * S * S);
     const labelToMaterial = [0];
     const materialToLabel = new Map();
@@ -293,27 +382,30 @@ export class TerrainGenerator {
       }
     };
 
+    const tops = summary.topCell;
+    const surfaces = summary.surface;
+    const depths = summary.layerDepth;
     let anySolid = false;
     let solidCount = 0;
     for (let lz = 0; lz < S; lz++) {
       for (let lx = 0; lx < S; lx++) {
-        const wx = x0 + lx, wz = z0 + lz;
-        const col = this.columnAt(wx, wz);
-        if (col.topY <= col.bottomY) continue;
-        const lo = Math.max(col.bottomY, y0);
-        const hi = Math.min(col.topY, y0 + S);
+        const p = lx + lz * S;
+        const topY = tops[p];
+        if (topY <= floorY) continue;
+        const lo = Math.max(floorY, y0);
+        const hi = Math.min(topY, y1);
         if (lo >= hi) continue;
         anySolid = true;
         solidCount += hi - lo;
-        const surfaceStart = col.topY - 1;
-        const layerStart = surfaceStart - col.layerDepth;
-        fillSegment(lx, lz, surfaceStart, surfaceStart + 1, col.surface);
+        const surfaceStart = topY - 1;
+        const layerStart = surfaceStart - depths[p];
+        fillSegment(lx, lz, surfaceStart, surfaceStart + 1, surfaces[p]);
         fillSegment(lx, lz, layerStart, surfaceStart,
-          col.surface === MATERIAL_ROCK ? MATERIAL_ROCK : MATERIAL_SOIL);
-        fillSegment(lx, lz, col.bottomY, layerStart, MATERIAL_STONE);
-        if (water && col.topY < seaY) {
-          const wa = Math.max(col.topY, y0);
-          const wb = Math.min(seaY, y0 + S);
+          surfaces[p] === MATERIAL_ROCK ? MATERIAL_ROCK : MATERIAL_SOIL);
+        fillSegment(lx, lz, floorY, layerStart, MATERIAL_STONE);
+        if (water && topY < seaY) {
+          const wa = Math.max(topY, y0);
+          const wb = Math.min(seaY, y1);
           if (wa < wb) {
             anySolid = true;
             solidCount += wb - wa;
@@ -432,6 +524,57 @@ export class TerrainGenerator {
   }
 
   /**
+   * Cached column samples of one horizontal LOD chunk: sampled top cell,
+   * surface material and layer cells for every cell column, reused by all
+   * vertical chunk variants and by later regenerations of the same column.
+   */
+  _lodProfile(cellLevel, cx, cz) {
+    const key = `${cellLevel}:${cx},${cz}`;
+    const cached = this._lodProfileCache.get(key);
+    if (cached) {
+      this._lodProfileCache.delete(key);
+      this._lodProfileCache.set(key, cached);
+      return cached;
+    }
+    const cp = 2 ** cellLevel;
+    const N = CHUNK_CELLS;
+    const edge = cp * N;
+    const x0 = cx * edge, z0 = cz * edge;
+    const seaCell = this.includeWater ? Math.round(WORLD.SEA_LEVEL_PLANCKS / cp) : null;
+    const topCell = new Int32Array(N * N);
+    const surface = new Uint8Array(N * N);
+    const layerCells = new Uint16Array(N * N);
+    let p = 0;
+    let maxOccupiedTop = -Infinity, minStoneEnd = Infinity;
+    for (let lz = 0; lz < N; lz++) {
+      for (let lx = 0; lx < N; lx++, p++) {
+        const x = (x0 + lx * cp + cp / 2) * SPATIAL.PLANCK_METRES;
+        const z = (z0 + lz * cp + cp / 2) * SPATIAL.PLANCK_METRES;
+        const height = this.heightMetres(x, z);
+        const topY = WORLD.WORLD_FLOOR_PLANCKS + Math.max(0, Math.floor(
+          (height - WORLD.WORLD_FLOOR_METRES) / SPATIAL.PLANCK_METRES + 0.5));
+        const top = Math.round(topY / cp);
+        const surf = this.surfaceMaterialAt(x, z, height);
+        const layerDepth = surf === MATERIAL_ROCK ?
+          GENERATION.ROCK_DEPTH_PLANCKS : GENERATION.SOIL_DEPTH_PLANCKS;
+        topCell[p] = top;
+        surface[p] = surf;
+        const layer = Math.max(1, Math.round(layerDepth / cp));
+        layerCells[p] = layer;
+        const waterTop = seaCell !== null && seaCell > top ? seaCell : top;
+        if (waterTop > maxOccupiedTop) maxOccupiedTop = waterTop;
+        const stoneEnd = top - 1 - layer;
+        if (stoneEnd < minStoneEnd) minStoneEnd = stoneEnd;
+      }
+    }
+    const profile = {topCell, surface, layerCells, maxOccupiedTop, minStoneEnd};
+    this._lodProfileCache.set(key, profile);
+    while (this._lodProfileCache.size > this._lodProfileCacheLimit)
+      this._lodProfileCache.delete(this._lodProfileCache.keys().next().value);
+    return profile;
+  }
+
+  /**
    * Generate one cached coarse presentation chunk: 16 cells per axis at
    * `cellLevel` inside the aligned octree cube (cx, cy, cz) of chunk level
    * `cellLevel + log2(16)`. Returns a frozen record with a hierarchical node
@@ -450,7 +593,43 @@ export class TerrainGenerator {
     const bounds = exactBounds(x0, y0, z0, edge, edge, edge);
     const floorCell = floorDiv(WORLD.WORLD_FLOOR_PLANCKS, cp);
     const seaCell = this.includeWater ? Math.round(WORLD.SEA_LEVEL_PLANCKS / cp) : null;
-    const labels = new Uint8Array(N * N * N);
+    const profile = this._lodProfile(cellLevel, cx, cz);
+    const capacity = N * N * N;
+    const record = {
+      kind: 'lod-chunk',
+      key: `${cellLevel}:${cx},${cy},${cz}`,
+      cellLevel,
+      chunkLevel,
+      cx, cy, cz,
+      size: edge,
+      bounds,
+      origin: Object.freeze({x: x0, y: y0, z: z0}),
+      node: null,
+      approximate: cellLevel > 0,
+      occupiedCells: 0,
+      cellCapacity: capacity,
+      water: this.includeWater
+    };
+    const cellY0 = cy * N;
+    const cellY1 = cellY0 + N;
+    if (cellY0 >= profile.maxOccupiedTop || cellY1 <= floorCell)
+      return Object.freeze(record);
+    if (cellY0 >= floorCell && cellY1 <= profile.minStoneEnd) {
+      record.node = {
+        level: chunkLevel, cx, cy, cz,
+        minX: x0, minY: y0, minZ: z0,
+        maxX: x0 + edge, maxY: y0 + edge, maxZ: z0 + edge,
+        kind: 'full', material: MATERIAL_STONE,
+        occupancyFraction: 1, cellCapacity: capacity, occupiedCells: capacity,
+        children: null
+      };
+      record.occupiedCells = capacity;
+      return Object.freeze(record);
+    }
+    const topCell = profile.topCell;
+    const surface = profile.surface;
+    const layerCells = profile.layerCells;
+    const labels = new Uint8Array(capacity);
     const labelToMaterial = [0];
     const materialToLabel = new Map();
     const labelFor = material => {
@@ -466,26 +645,21 @@ export class TerrainGenerator {
     let any = false;
     for (let lz = 0; lz < N; lz++) {
       for (let lx = 0; lx < N; lx++) {
-        const x = (x0 + lx * cp + cp / 2) * SPATIAL.PLANCK_METRES;
-        const z = (z0 + lz * cp + cp / 2) * SPATIAL.PLANCK_METRES;
-        const height = this.heightMetres(x, z);
-        const topY = WORLD.WORLD_FLOOR_PLANCKS + Math.max(0, Math.floor(
-          (height - WORLD.WORLD_FLOOR_METRES) / SPATIAL.PLANCK_METRES + 0.5));
-        const topCell = Math.round(topY / cp);
-        const surface = this.surfaceMaterialAt(x, z, height);
-        const layerCells = Math.max(1, Math.round(
-          (surface === MATERIAL_ROCK ? GENERATION.ROCK_DEPTH_PLANCKS : GENERATION.SOIL_DEPTH_PLANCKS) / cp));
-        const layerMaterial = surface === MATERIAL_ROCK ? MATERIAL_ROCK : MATERIAL_SOIL;
-        const waterTop = seaCell !== null && seaCell > topCell ? seaCell : topCell;
+        const p = lx + lz * N;
+        const top = topCell[p];
+        const surf = surface[p];
+        const layer = layerCells[p];
+        const layerMaterial = surf === MATERIAL_ROCK ? MATERIAL_ROCK : MATERIAL_SOIL;
+        const waterTop = seaCell !== null && seaCell > top ? seaCell : top;
         for (let ly = 0; ly < N; ly++) {
-          const gy = cy * N + ly;
+          const gy = cellY0 + ly;
           let material = MATERIAL_AIR;
-          if (gy >= topCell && gy < waterTop) {
+          if (gy >= top && gy < waterTop) {
             material = MATERIAL_WATER;
-          } else if (gy < topCell) {
+          } else if (gy < top) {
             if (gy >= floorCell) {
-              if (gy === topCell - 1) material = surface;
-              else if (gy >= topCell - 1 - layerCells) material = layerMaterial;
+              if (gy === top - 1) material = surf;
+              else if (gy >= top - 1 - layer) material = layerMaterial;
               else material = MATERIAL_STONE;
             }
           }
@@ -501,6 +675,49 @@ export class TerrainGenerator {
     // node is actually presented as a proxy.
     const buildNode = (level, ncx, ncy, ncz, lx0, ly0, lz0, size) => {
       const cellCapacity = size * size * size;
+      if (size === 2) {
+        const nEdge = 2 ** level;
+        const minX = ncx * nEdge, minY = ncy * nEdge, minZ = ncz * nEdge;
+        const childEdge = 2 ** (level - 1);
+        const children = new Array(8).fill(null);
+        let occupied = 0, firstLabel = 0, uniform = true;
+        for (let i = 0; i < 8; i++) {
+          const dx = i & 1, dy = (i >> 1) & 1, dz = (i >> 2) & 1;
+          const label = labels[(lx0 + dx) + N * ((ly0 + dy) + N * (lz0 + dz))];
+          if (!label) continue;
+          occupied++;
+          if (firstLabel === 0) firstLabel = label;
+          else if (label !== firstLabel) uniform = false;
+          children[i] = {
+            level: level - 1,
+            cx: ncx * 2 + dx, cy: ncy * 2 + dy, cz: ncz * 2 + dz,
+            minX: minX + dx * childEdge, minY: minY + dy * childEdge, minZ: minZ + dz * childEdge,
+            maxX: minX + (dx + 1) * childEdge,
+            maxY: minY + (dy + 1) * childEdge,
+            maxZ: minZ + (dz + 1) * childEdge,
+            kind: 'full', material: labelToMaterial[label],
+            occupancyFraction: 1, cellCapacity: 1, occupiedCells: 1,
+            children: null
+          };
+        }
+        if (!occupied) return null;
+        if (uniform && occupied === 8) {
+          return {
+            level, cx: ncx, cy: ncy, cz: ncz,
+            minX, minY, minZ, maxX: minX + nEdge, maxY: minY + nEdge, maxZ: minZ + nEdge,
+            kind: 'full', material: labelToMaterial[firstLabel],
+            occupancyFraction: 1, cellCapacity: 8, occupiedCells: 8,
+            children: null
+          };
+        }
+        return {
+          level, cx: ncx, cy: ncy, cz: ncz,
+          minX, minY, minZ, maxX: minX + nEdge, maxY: minY + nEdge, maxZ: minZ + nEdge,
+          kind: 'mixed', material: null,
+          occupancyFraction: occupied / 8, cellCapacity: 8, occupiedCells: occupied,
+          children
+        };
+      }
       if (size === 1) {
         const label = labels[lx0 + N * (ly0 + N * lz0)];
         if (!label) return null;

@@ -146,8 +146,10 @@ export class SceneTreeBuilder {
     // contains the camera and every active leaf: smaller roots mean fewer
     // connector levels along every ray.
     let minX = camX, maxX = camX, minY = camY, maxY = camY, minZ = camZ, maxZ = camZ;
+    let maxChunkLevel = -1;
     for (const chunk of chunks) {
       if (!chunk || !chunk.node) continue;
+      if (chunk.node.level > maxChunkLevel) maxChunkLevel = chunk.node.level;
       if (chunk.node.minX < minX) minX = chunk.node.minX;
       if (chunk.node.maxX > maxX) maxX = chunk.node.maxX;
       if (chunk.node.minY < minY) minY = chunk.node.minY;
@@ -175,7 +177,7 @@ export class SceneTreeBuilder {
     let blocks = 1;
     while (blocks < blockMaxX - blockMinX + 1 || blocks < blockMaxY - blockMinY + 1 ||
            blocks < blockMaxZ - blockMinZ + 1) blocks *= 2;
-    const rootLevel = this.rootChunkLevel + Math.log2(blocks);
+    const rootLevel = Math.max(this.rootChunkLevel + Math.log2(blocks), maxChunkLevel + 1);
     this.lastRootLevel = rootLevel;
     const rootMinX = blockMinX * unit;
     const rootMinY = blockMinY * unit;
