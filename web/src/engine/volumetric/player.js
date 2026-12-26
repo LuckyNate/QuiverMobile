@@ -7,7 +7,7 @@
  * as metadata. The store is never modified by the player.
  */
 
-import {PLAYER, SPATIAL, SIMULATION, MATERIAL_WATER} from './constants.js';
+import {PLAYER, SPATIAL, SIMULATION, MATERIAL_WATER, MATERIAL_AIR} from './constants.js';
 import {SpatialQuery} from './spatial-query.js';
 
 function failType(message) {
@@ -50,10 +50,11 @@ function unionBox(a, b) {
 
 export class Player {
   /**
-   * @param {{query?: SpatialQuery, store?: object, position?: {x,y,z}, yaw?: number, pitch?: number, flying?: boolean}} options
-   *   position is the feet position in world metres.
+   * @param {{query?: SpatialQuery, store?: object, position?: {x,y,z}, yaw?: number, pitch?: number, flying?: boolean, ignoreOwner?: string|null}} options
+   *   position is the feet position in world metres. ignoreOwner skips the
+   *   player's own occupancy (its avatar body) in physics and water tests.
    */
-  constructor({query = null, store = null, position = {x: 0, y: 0, z: 0}, yaw = 0, pitch = 0, flying = false} = {}) {
+  constructor({query = null, store = null, position = {x: 0, y: 0, z: 0}, yaw = 0, pitch = 0, flying = false, ignoreOwner = null} = {}) {
     this.query = query || new SpatialQuery(store);
     if (!this.query || typeof this.query.extentsIn !== 'function')
       failType('Player needs a SpatialQuery or WorldStore');
@@ -67,6 +68,7 @@ export class Player {
     this.yaw = yaw;
     this.pitch = clamp(pitch, -PLAYER.PLAYER_PITCH_LIMIT, PLAYER.PLAYER_PITCH_LIMIT);
     this.flying = Boolean(flying);
+    this.ignoreOwner = ignoreOwner;
     this.onGround = false;
     this.inWater = false;
     this.stepCount = 0;
@@ -136,6 +138,8 @@ export class Player {
     const hits = [];
     for (const extent of this.query.extentsIn(bounds)) {
       if (extent.material === MATERIAL_WATER) continue;
+      if (this.ignoreOwner !== null && extent.state && extent.state.owner === this.ignoreOwner)
+        continue;
       hits.push(extent);
     }
     return hits;
@@ -238,11 +242,39 @@ export class Player {
     return false;
   }
 
+  _materialIgnoringOwn(x, y, z) {
+    const mixel = this.query.mixelAt(x, y, z);
+    if (!mixel) return MATERIAL_AIR;
+    if (this.ignoreOwner !== null && mixel.state && mixel.state.owner === this.ignoreOwner)
+      return MATERIAL_AIR;
+    return mixel.material;
+  }
+
   _checkWater() {
     const midY = this.py + Math.floor(HEIGHT / 2);
-    const mat = this.query.materialAt(this.px, midY, this.pz);
-    const footMat = this.query.materialAt(this.px, this.py, this.pz);
-    this.inWater = mat === MATERIAL_WATER || footMat === MATERIAL_WATER;
+    if (this.ignoreOwner === null) {
+      const mat = this.query.materialAt(this.px, midY, this.pz);
+      const footMat = this.query.materialAt(this.px, this.py, this.pz);
+      this.inWater = mat === MATERIAL_WATER || footMat === MATERIAL_WATER;
+      return;
+    }
+    // Sample the body column and points just outside the avatar's widest
+    // part, so the player's own occupancy never hides the water around it.
+    const r = HALF + 5;
+    const samples = [
+      [this.px, midY, this.pz], [this.px, this.py, this.pz],
+      [this.px + r, midY, this.pz], [this.px - r, midY, this.pz],
+      [this.px, midY, this.pz + r], [this.px, midY, this.pz - r],
+      [this.px + r, this.py, this.pz], [this.px - r, this.py, this.pz],
+      [this.px, this.py, this.pz + r], [this.px, this.py, this.pz - r]
+    ];
+    this.inWater = false;
+    for (const [x, y, z] of samples) {
+      if (this._materialIgnoringOwn(x, y, z) === MATERIAL_WATER) {
+        this.inWater = true;
+        break;
+      }
+    }
   }
 
   /**

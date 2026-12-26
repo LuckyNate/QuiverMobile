@@ -203,9 +203,10 @@ export class SoftwareRenderer {
    * @param {{roots?: object[], root?: object, camera: object, width: number, height: number, presentation?: object}} frame
    * @returns {{width: number, height: number, pixels: Uint8ClampedArray, stats: object}}
    */
-  render({roots = null, root = null, camera, width, height, presentation = null, overlays = null}) {
+  render({roots = null, root = null, camera, width, height, presentation = null, overlays = null, actors = null}) {
     if (roots === null && root === null) failType('render needs roots array or scene root');
     if (roots !== null && !Array.isArray(roots)) failType('render needs roots array');
+    if (actors !== null && !Array.isArray(actors)) failType('render actors must be an array');
     if (root !== null && (typeof root !== 'object' || !root.bounds && root.minX === undefined))
       failType('render needs a scene root node');
     if (!camera || typeof camera !== 'object') failType('render needs a camera');
@@ -248,7 +249,7 @@ export class SoftwareRenderer {
     if (root !== null) {
       this._renderScene({
         root, w, h, pixels, stats, ox, oy, oz, camX, camY, camZ,
-        fwd, right, up, tanX, tanY, fPixels, preset, overlays
+        fwd, right, up, tanX, tanY, fPixels, preset, overlays, actors
       });
       delete stats.waterHits;
       return {width: w, height: h, pixels, stats: Object.freeze(stats)};
@@ -366,18 +367,9 @@ export class SoftwareRenderer {
    * ray with no per-node allocations.
    */
   _renderScene({root, w, h, pixels, stats, ox, oy, oz, camX, camY, camZ,
-    fwd, right, up, tanX, tanY, fPixels, preset, overlays = null}) {
+    fwd, right, up, tanX, tanY, fPixels, preset, overlays = null, actors = null}) {
     const overlayList = overlays && overlays.length ? overlays : null;
-    const overlayEntries = overlayList ? overlayList.map(box => {
-      const yaw = Number.isFinite(box.yaw) ? box.yaw : 0;
-      if (yaw === 0) return {box, cos: 1, sin: 0, pivotX: 0, pivotZ: 0, rotated: false};
-      return {
-        box, cos: Math.cos(yaw), sin: Math.sin(yaw),
-        pivotX: Number.isFinite(box.pivotX) ? box.pivotX : 0,
-        pivotZ: Number.isFinite(box.pivotZ) ? box.pivotZ : 0,
-        rotated: true
-      };
-    }) : null;
+    const actorRoots = actors && actors.length ? actors : null;
     let stOverlayHits = 0;
     const P = this.planckMetres;
     const materials = this.materials;
@@ -563,58 +555,46 @@ export class SoftwareRenderer {
         } else {
           stBoundsMisses++;
         }
+        // Occupant render roots (for example the player body) live in the
+        // same ray traversal, so terrain hides and shades them like any
+        // other world voxel.
+        if (actorRoots) {
+          for (let a = 0; a < actorRoots.length; a++) {
+            const actorRoot = actorRoots[a];
+            if (actorRoot && rootHit(actorRoot))
+              visitNode(actorRoot, ray.rootT, ray.rootExit, ray.rootNx, ray.rootNy, ray.rootNz);
+          }
+        }
 
         let surfaceT = Infinity;
         let r = 0, g = 0, b = 0;
         // Opaque character overlays (flat Planck boxes) tested against the
         // ray before selecting the visible surface.
-        let ovT = Infinity, ovNx = 0, ovNy = 0, ovNz = 0, ovMat = -1;
-        if (overlayEntries) {
-          for (let i = 0; i < overlayEntries.length; i++) {
-            const entry = overlayEntries[i];
-            const box = entry.box;
-            let lox = ox, loy = oy, loz = oz;
-            let ldx = dx, ldy = dy, ldz = dz;
-            let idx = ray.invDx, idy = ray.invDy, idz = ray.invDz;
-            if (entry.rotated) {
-              const wx = ox - entry.pivotX, wz = oz - entry.pivotZ;
-              lox = wx * entry.cos - wz * entry.sin;
-              loz = wx * entry.sin + wz * entry.cos;
-              ldx = dx * entry.cos - dz * entry.sin;
-              ldz = dx * entry.sin + dz * entry.cos;
-              idx = Math.abs(ldx) < 1e-15 ? (ldx >= 0 ? 1e15 : -1e15) : 1 / ldx;
-              idz = Math.abs(ldz) < 1e-15 ? (ldz >= 0 ? 1e15 : -1e15) : 1 / ldz;
-            }
-            let t1 = (box.minX - lox) * idx, t2 = (box.maxX - lox) * idx;
+        let ovT = Infinity, ovAx = -1, ovMat = -1;
+        if (overlayList) {
+          for (let i = 0; i < overlayList.length; i++) {
+            const box = overlayList[i];
+            let t1 = (box.minX - ox) * ray.invDx, t2 = (box.maxX - ox) * ray.invDx;
             if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; }
             let tmn = t1, tmx = t2, ax = 0;
-            t1 = (box.minY - loy) * idy; t2 = (box.maxY - loy) * idy;
+            t1 = (box.minY - oy) * ray.invDy; t2 = (box.maxY - oy) * ray.invDy;
             if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; }
             if (t1 > tmn) { tmn = t1; ax = 1; }
             if (t2 < tmx) tmx = t2;
             if (tmn > tmx) continue;
-            t1 = (box.minZ - loz) * idz; t2 = (box.maxZ - loz) * idz;
+            t1 = (box.minZ - oz) * ray.invDz; t2 = (box.maxZ - oz) * ray.invDz;
             if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; }
             if (t1 > tmn) { tmn = t1; ax = 2; }
             if (t2 < tmx) tmx = t2;
             if (tmn > tmx || tmx < 0 || tmn < 0) continue;
-            if (tmn >= ovT) continue;
-            let nx = 0, ny = 0, nz = 0;
-            if (ax === 0) nx = ldx > 0 ? -1 : 1;
-            else if (ax === 1) ny = ldy > 0 ? -1 : 1;
-            else nz = ldz > 0 ? -1 : 1;
-            if (entry.rotated) {
-              ovNx = nx * entry.cos + nz * entry.sin;
-              ovNy = ny;
-              ovNz = -nx * entry.sin + nz * entry.cos;
-            } else {
-              ovNx = nx; ovNy = ny; ovNz = nz;
-            }
-            ovT = tmn; ovMat = box.material;
+            if (tmn < ovT) { ovT = tmn; ovAx = ax; ovMat = box.material; }
           }
         }
         const waterFront = !underwater && ray.waterNode && ray.waterT < ray.opaqueT;
         const overlayFront = ovMat >= 0 && ovT < (waterFront ? ray.waterT : ray.opaqueT);
+        const ovNx = ovAx === 0 ? (dx > 0 ? -1 : 1) : 0;
+        const ovNy = ovAx === 1 ? (dy > 0 ? -1 : 1) : 0;
+        const ovNz = ovAx === 2 ? (dz > 0 ? -1 : 1) : 0;
         if (overlayFront) {
           surfaceT = ovT;
           stOverlayHits++;

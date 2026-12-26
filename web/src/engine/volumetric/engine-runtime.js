@@ -33,6 +33,8 @@ import {ObjectOccupancy} from './object-occupancy.js';
 import {Profiler} from './profiler.js';
 import {WeatherState, phaseAt, dayNightState, clockAt} from './visuals.js';
 import {floorDiv} from './spatial-address.js';
+import {cutMixel, boundsIntersect} from './mixel.js';
+import {voxelizePlayerBody, buildBodyRenderTree} from './player-body.js';
 
 const P = SPATIAL.PLANCK_METRES;
 const BODY_HEIGHT_PLANCKS = Math.round((PLAYER.PLAYER_EYE_METRES + PLAYER.PLAYER_HEAD_METRES) / P);
@@ -118,8 +120,9 @@ export class EngineRuntime {
     this._companionCacheKey = null;
     this._companionNodes = Object.freeze([]);
     this._companionHole = null;
-    this._playerCacheKey = null;
-    this._playerNodes = Object.freeze([]);
+    this.playerBodyIds = [];
+    this.playerBody = null;
+    this._playerBodyKey = null;
 
     const homeWx = Math.floor(GENERATION.HOME_X / P);
     const homeWz = Math.floor(GENERATION.HOME_Z / P);
@@ -135,7 +138,8 @@ export class EngineRuntime {
       query: this.query,
       position: {x: this.home.x, y: this.home.y, z: this.home.z},
       yaw: this.home.yaw,
-      pitch: this.home.pitch
+      pitch: this.home.pitch,
+      ignoreOwner: 'player'
     });
     this.transaction = new WorldTransaction({store: this.store, query: this.query});
     this.playerOccupancy = new ObjectOccupancy({owner: 'player', parts: OBJECT.OBJECT_PLAYER_PARTS});
@@ -148,6 +152,7 @@ export class EngineRuntime {
     this.phase = this.fixedPhase ?? phaseAt(new Date());
     this.dayNight = dayNightState(this.phase);
     this._ensureExactAroundPlayer();
+    this._updatePlayerBody();
   }
 
   currentPhase() {
@@ -275,6 +280,7 @@ export class EngineRuntime {
     this.camera = null;
     this._cameraAnchor = null;
     this._ensureExactAroundPlayer();
+    this._updatePlayerBody();
     this.sceneKey = null;
     return this.player.state();
   }
@@ -311,29 +317,48 @@ export class EngineRuntime {
     return this._companionNodes;
   }
 
-  /** Player body parts as oriented Planck boxes that turn smoothly around the player. */
-  _playerOverlays() {
+  /** Remove cells already held by terrain or other objects from body boxes. */
+  _clipPlayerBody(mixels) {
+    const out = [];
+    for (const mixel of mixels) {
+      let pieces = [mixel];
+      for (const existing of this.store.index.extentsIn(mixel.bounds)) {
+        if (existing.state && existing.state.owner === 'player') continue;
+        const next = [];
+        for (const piece of pieces) {
+          if (boundsIntersect(piece.bounds, existing.bounds))
+            next.push(...cutMixel(piece, existing));
+          else next.push(piece);
+        }
+        pieces = next;
+        if (pieces.length === 0) break;
+      }
+      for (const piece of pieces) out.push(piece);
+    }
+    return out;
+  }
+
+  /**
+   * Rebuild the player's physical body: exact Planck Mixels in the world
+   * store plus the octree cube tree the renderer draws for that occupancy.
+   */
+  _updatePlayerBody() {
     const p = this.player;
     const yaw = this.bodyYaw;
     const key = `${p.px},${p.py},${p.pz},${Math.round(yaw * 1000)}`;
-    if (this._playerCacheKey === key) return this._playerNodes;
-    this._playerNodes = Object.freeze(this.playerOccupancy.parts.map(part => Object.freeze({
-      pivotX: p.px, pivotZ: p.pz,
-      minX: part.x, maxX: part.x + part.w,
-      minY: p.py + part.y, maxY: p.py + part.y + part.h,
-      minZ: part.z, maxZ: part.z + part.l,
-      yaw, material: part.material
-    })));
-    this._playerCacheKey = key;
-    return this._playerNodes;
+    if (this._playerBodyKey === key) return;
+    const raw = voxelizePlayerBody(this.playerOccupancy, {x: p.px, y: p.py, z: p.pz, yaw});
+    const additions = this._clipPlayerBody(raw);
+    const result = this.store.commitBatch({removals: this.playerBodyIds, additions});
+    this.playerBodyIds = result.ids;
+    this.playerBody = buildBodyRenderTree(additions, OBJECT.OBJECT_PLAYER_CELL_LEVEL);
+    this._playerBodyKey = key;
   }
 
   _activeOverlays() {
-    const player = this._playerOverlays();
-    if (!this.companion) return player;
+    if (!this.companion) return null;
     const companion = this._companionOverlays(this.companion);
-    if (!companion || companion.length === 0) return player;
-    return Object.freeze([...player, ...companion]);
+    return companion && companion.length ? companion : null;
   }
 
   _surfaceTopMetres(x, z) {
@@ -467,6 +492,8 @@ export class EngineRuntime {
     const maxTurn = RENDERING.CAMERA_BODY_TURN_RATE * step;
     this.bodyYaw += clamp(bodyTurn, -maxTurn, maxTurn);
     this.bodyYaw = ((this.bodyYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    this._ensureExactAroundPlayer();
+    this._updatePlayerBody();
 
     const focus = Object.freeze({x: player.px, y: player.py + FOCUS_Y_OFFSET, z: player.pz});
     const timeScale = Math.min(6, Math.max(1, step * 60));
@@ -603,7 +630,8 @@ export class EngineRuntime {
       width,
       height,
       presentation: this.presentation(),
-      overlays: this._activeOverlays()
+      overlays: this._activeOverlays(),
+      actors: this.playerBody ? [this.playerBody] : null
     }));
     this.frames++;
     this.profiler.add('rays', output.stats.rays);
