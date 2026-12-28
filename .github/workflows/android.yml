@@ -68,13 +68,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build shared Three.js and Box3D web runtime
+      - name: Build web app
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p web/public/models/debug
-          cp assets/models/debug/player_capsule.glb web/public/models/debug/player_capsule.glb
-          cp assets/models/debug/quiver_block_avatar.glb web/public/models/debug/quiver_block_avatar.glb
           cd web
           npm ci --no-audit --no-fund
           npm run build
