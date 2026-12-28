@@ -1,12 +1,13 @@
 /**
  * Planck — the atomic volume handle bound to a PlanckPartition.
  *
- * A Planck has one fixed integer address and one assigned Volume. The
- * address never moves; assigning a volume changes what lives at it.
+ * A Planck has one fixed integer address. When it is occupied it holds
+ * one Boxel, the filled volume of the Planck. The address never moves;
+ * assigning a Boxel changes what lives at it.
  */
 import { PLANCK_METRES, PLANCK_VOLUME_M3 } from './constants.js';
 import { CellAddress } from './CellAddress.js';
-import { Volume } from './Volume.js';
+import { Boxel } from './Boxel.js';
 
 export class Planck {
   static EDGE_METRES = PLANCK_METRES;
@@ -23,9 +24,9 @@ export class Planck {
   get y() { return this.address.y; }
   get z() { return this.address.z; }
 
-  /** The Volume currently assigned to this Planck. */
-  get volume() { return this.partition.volumeAt(this.x, this.y, this.z); }
-  get occupied() { return this.volume.isSolid; }
+  /** The Boxel that fills this Planck, or null when the Planck is empty. */
+  get boxel() { return this.partition.boxelAt(this.x, this.y, this.z); }
+  get occupied() { return this.boxel !== null; }
 
   /** Centre of this Planck in metres. */
   get centreMetres() {
@@ -36,10 +37,16 @@ export class Planck {
     };
   }
 
-  /** Assign a Volume to this Planck. */
-  assign(volume) {
-    if (!(volume instanceof Volume)) throw new TypeError('Planck assignment must be a Volume');
-    this.partition.assignPlanck(this.x, this.y, this.z, volume);
+  /** Fill this Planck with a Boxel, or pass null to make it empty. */
+  assign(boxel) {
+    if (boxel !== null && !(boxel instanceof Boxel))
+      throw new TypeError('Planck assignment must be a Boxel or null');
+    this.partition.assignPlanck(this.x, this.y, this.z, boxel);
     return this;
+  }
+
+  /** Make this Planck empty. */
+  clear() {
+    return this.assign(null);
   }
 }

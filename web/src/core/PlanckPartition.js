@@ -2,14 +2,15 @@
  * PlanckPartition — the volume-assignable Planck spatial partition.
  *
  * The partition is a map of fixed Spans, each one a fractal octal occupancy
- * grid rooted at level SPAN_BITS. Empty space is implicit: a Span exists
+ * grid rooted at level SPAN_BITS. Occupied Plancks hold a Boxel, their
+ * filled volume; empty space holds none and is implicit. A Span exists
  * only while it holds assigned volume. All addresses are integers.
  */
 import { SPAN_BITS, SPAN_PLANCKS } from './constants.js';
 import { CellAddress, packSpan } from './CellAddress.js';
 import { OctreeCell } from './OctreeCell.js';
 import { Planck } from './Planck.js';
-import { Volume } from './Volume.js';
+import { Boxel } from './Boxel.js';
 
 const spanIndex = value => Math.floor(value / SPAN_PLANCKS);
 
@@ -22,16 +23,18 @@ export class PlanckPartition {
   get spanCount() { return this.spans.size; }
 
   /**
-   * Assign volume to the Planck box [minX, maxX) x [minY, maxY) x [minZ, maxZ).
-   * Returns true when any Planck changed its assigned volume.
+   * Assign boxel to the Planck box [minX, maxX) x [minY, maxY) x [minZ, maxZ).
+   * Pass a Boxel to fill the box or null to clear it. Returns true when any
+   * Planck changed its assigned boxel.
    */
-  assignVolume(minX, minY, minZ, maxX, maxY, maxZ, volume) {
+  assignVolume(minX, minY, minZ, maxX, maxY, maxZ, boxel) {
     for (const value of [minX, minY, minZ, maxX, maxY, maxZ]) {
       if (!Number.isInteger(value)) throw new TypeError('Volume bounds must be integers');
     }
     if (minX >= maxX || minY >= maxY || minZ >= maxZ)
       throw new RangeError('Volume bounds must be non-empty');
-    if (!(volume instanceof Volume)) throw new TypeError('Volume assignment must be a Volume');
+    if (boxel !== null && !(boxel instanceof Boxel))
+      throw new TypeError('Volume assignment must be a Boxel or null');
 
     let changed = false;
     for (let sz = spanIndex(minZ); sz <= spanIndex(maxZ - 1); sz++) {
@@ -40,8 +43,8 @@ export class PlanckPartition {
           const key = packSpan(sx, sy, sz);
           let root = this.spans.get(key);
           if (!root) {
-            if (volume.isEmpty) continue;
-            root = new OctreeCell(new CellAddress(SPAN_BITS, sx, sy, sz), Volume.EMPTY);
+            if (boxel === null) continue;
+            root = new OctreeCell(new CellAddress(SPAN_BITS, sx, sy, sz));
             this.spans.set(key, root);
           }
           const x0 = Math.max(minX, sx * SPAN_PLANCKS);
@@ -50,7 +53,7 @@ export class PlanckPartition {
           const y1 = Math.min(maxY, (sy + 1) * SPAN_PLANCKS);
           const z0 = Math.max(minZ, sz * SPAN_PLANCKS);
           const z1 = Math.min(maxZ, (sz + 1) * SPAN_PLANCKS);
-          if (root.assignBox(x0, y0, z0, x1, y1, z1, volume)) changed = true;
+          if (root.assignBox(x0, y0, z0, x1, y1, z1, boxel)) changed = true;
           if (root.isUniform && root.isEmpty) this.spans.delete(key);
         }
       }
@@ -58,21 +61,21 @@ export class PlanckPartition {
     return changed;
   }
 
-  /** Assign volume to one Planck. */
-  assignPlanck(x, y, z, volume) {
-    return this.assignVolume(x, y, z, x + 1, y + 1, z + 1, volume);
+  /** Assign a Boxel (or null to clear) to one Planck. */
+  assignPlanck(x, y, z, boxel) {
+    return this.assignVolume(x, y, z, x + 1, y + 1, z + 1, boxel);
   }
 
-  /** Assigned Volume at one Planck coordinate; empty when no Span exists. */
-  volumeAt(x, y, z) {
+  /** The Boxel filling the Planck at these coordinates, or null when empty. */
+  boxelAt(x, y, z) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z))
       throw new TypeError('Planck address must be integers');
     const root = this.spans.get(packSpan(spanIndex(x), spanIndex(y), spanIndex(z)));
-    return root ? root.volumeAt(x, y, z) : Volume.EMPTY;
+    return root ? root.boxelAt(x, y, z) : null;
   }
 
   isOccupied(x, y, z) {
-    return this.volumeAt(x, y, z).isSolid;
+    return this.boxelAt(x, y, z) !== null;
   }
 
   /** A Planck handle bound to this partition. */
@@ -80,7 +83,7 @@ export class PlanckPartition {
     return new Planck(this, x, y, z);
   }
 
-  /** Visit every maximal uniform solid cell in every Span. */
+  /** Visit every maximal uniform occupied cell in every Span. */
   forEachUniformCell(visit) {
     for (const root of this.spans.values()) root.forEachUniformCell(visit);
   }

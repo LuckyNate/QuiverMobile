@@ -1,31 +1,38 @@
 /**
- * DemoScene — a small visible diorama built by assigning Volumes to Planck boxes.
+ * DemoScene — a small visible diorama built by assigning Boxels to Planck boxes.
  */
 import { PLANCK_METRES } from '../core/constants.js';
-import { Volume } from '../core/Volume.js';
+import { Boxel } from '../core/Boxel.js';
 
-const SOIL = Volume.solid(0x5b4636, 'soil');
-const GRASS = Volume.solid(0x4f7a3c, 'grass');
-const STONE = Volume.solid(0x7c8996, 'stone');
-const STONE_LIGHT = Volume.solid(0x8c99a7, 'stone-light');
-const SNOW = Volume.solid(0xeef3f8, 'snow');
-const BARK = Volume.solid(0x6b4a2f, 'bark');
-const LEAF = Volume.solid(0x3a7a3f, 'leaf');
-const LEAF_LIGHT = Volume.solid(0x4a8f4b, 'leaf-light');
-const WATER = Volume.solid(0x3d7fd0, 'water');
-const AMBER = Volume.solid(0xffa62b, 'amber');
+const SOIL = new Boxel(0x5b4636, 214);
+const STONE = new Boxel(0x7c8996, 228);
+const STONE_LIGHT = new Boxel(0x8c99a7, 242);
+const SNOW = new Boxel(0xeef3f8, 255);
+const BARK = new Boxel(0x6b4a2f, 220);
+const LEAF = new Boxel(0x3a7a3f, 232);
+const LEAF_LIGHT = new Boxel(0x4a8f4b, 248);
+const WATER = new Boxel(0x3d7fd0, 236);
+const AMBER = new Boxel(0xffa62b, 255);
 
 export class DemoScene {
   constructor(partition) {
     this.partition = partition;
   }
 
-  /** Fill the partition with the demo volumes, in Planck coordinates. */
+  /** Fill the partition with the demo boxels, in Planck coordinates. */
   build() {
     const p = this.partition;
     // Ground: 5.12 m square, soil under a grass top.
     p.assignVolume(0, 0, 0, 512, 32, 512, SOIL);
-    p.assignVolume(0, 32, 0, 512, 64, 512, GRASS);
+    // Grass top in 64-Planck tiles, each a 3D pixel with its own brightness.
+    for (let gx = 0; gx < 512; gx += 64) {
+      for (let gz = 0; gz < 512; gz += 64) {
+        const tx = gx / 64;
+        const tz = gz / 64;
+        const brightness = 224 + ((tx * 37 + tz * 17 + tx * tz * 5) % 27);
+        p.assignVolume(gx, 32, gz, gx + 64, 64, gz + 64, new Boxel(0x4f7a3c, brightness));
+      }
+    }
     // Stepped stone hill with a snow cap.
     p.assignVolume(128, 64, 128, 384, 128, 384, STONE);
     p.assignVolume(192, 128, 192, 320, 192, 320, STONE_LIGHT);
@@ -46,7 +53,7 @@ export class DemoScene {
     return [256 * PLANCK_METRES, 105 * PLANCK_METRES, 256 * PLANCK_METRES];
   }
 
-  /** Render records for every maximal uniform solid cell. */
+  /** Render records for every maximal uniform occupied cell. */
   cells() {
     const cells = [];
     this.partition.forEachUniformCell(cell => {
@@ -56,7 +63,8 @@ export class DemoScene {
         y: address.minY * PLANCK_METRES,
         z: address.minZ * PLANCK_METRES,
         edge: address.size * PLANCK_METRES,
-        colour: cell.volume.colour
+        colour: cell.boxel.colour,
+        brightness: cell.boxel.brightness
       });
     });
     return cells;

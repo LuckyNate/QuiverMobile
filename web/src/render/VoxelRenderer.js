@@ -2,7 +2,8 @@
  * VoxelRenderer — draws uniform solid cells as instanced cubes in WebGL2.
  *
  * Each cell record gives the minimum corner (x, y, z), the edge length in
- * metres, and the sRGB colour 0xRRGGBB of its assigned Volume.
+ * metres, the sRGB colour 0xRRGGBB and the brightness (200..255) of its
+ * assigned Boxel. Brightness scales the colour of the 3D pixel.
  */
 
 const VERTEX_SHADER = `#version 300 es
@@ -116,9 +117,10 @@ export class VoxelRenderer {
       data[base + 1] = cell.y;
       data[base + 2] = cell.z;
       data[base + 3] = cell.edge;
-      data[base + 4] = ((cell.colour >> 16) & 0xff) / 255;
-      data[base + 5] = ((cell.colour >> 8) & 0xff) / 255;
-      data[base + 6] = (cell.colour & 0xff) / 255;
+      const shade = cell.brightness / 255;
+      data[base + 4] = (((cell.colour >> 16) & 0xff) / 255) * shade;
+      data[base + 5] = (((cell.colour >> 8) & 0xff) / 255) * shade;
+      data[base + 6] = ((cell.colour & 0xff) / 255) * shade;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
