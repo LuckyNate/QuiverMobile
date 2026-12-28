@@ -4,10 +4,11 @@
  * A Mixel is one box with its material colour and a 3D texture of the
  * underlying Boxel brightness, one texel per underlying cell. The fragment
  * shader samples that brightness for the Planck it draws and adds the
- * boxel face look: one 1 cm tile per boxel, with a groove on each tile
+ * boxel face look: one tile per boxel face, with a groove on each tile
  * border and a soft sheen. The texture scales to the boxel faces, so a
  * large Mixel reads as a field of 3D pixels.
  */
+import { PLANCK_METRES } from '../core/constants.js';
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec3 aPosition;
@@ -41,7 +42,7 @@ uniform sampler3D uBrightness;
 
 out vec4 outColor;
 
-const float PLANCK_METRES = 0.01;
+const float PLANCK_METRES = ${PLANCK_METRES};
 
 void main() {
   vec3 normal = normalize(vNormal);
@@ -140,8 +141,8 @@ export class VoxelRenderer {
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, grid.width, grid.height, grid.length, 0, gl.RED, gl.UNSIGNED_BYTE, grid.brightness);
     gl.bindTexture(gl.TEXTURE_3D, null);
     return {
-      offset: [mixel.minX * 0.01, mixel.minY * 0.01, mixel.minZ * 0.01],
-      size: [mixel.width * 0.01, mixel.height * 0.01, mixel.length * 0.01],
+      offset: [mixel.minX * PLANCK_METRES, mixel.minY * PLANCK_METRES, mixel.minZ * PLANCK_METRES],
+      size: [mixel.width * PLANCK_METRES, mixel.height * PLANCK_METRES, mixel.length * PLANCK_METRES],
       sizePlancks: [mixel.width, mixel.height, mixel.length],
       cellSize: grid.cellSize,
       colour: [

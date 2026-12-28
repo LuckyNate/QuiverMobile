@@ -51,8 +51,9 @@ export class PerspectiveCamera {
     this.pitch = clamp(this.pitch + deltaPitch, 0.08, 1.45);
   }
 
+  /** Move the eye nearer or farther, kept between the near and far limits. */
   dolly(factor) {
-    this.distance = clamp(this.distance * factor, 2, 60);
+    this.distance = clamp(this.distance * factor, this.near * 40, this.far * 0.3);
   }
 
   /** Column-major view-projection matrix for the given aspect ratio. */

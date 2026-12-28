@@ -1,6 +1,7 @@
 /**
  * Game — the app shell: builds the partition and scene, then renders each frame.
  */
+import { PLANCK_METRES } from '../core/constants.js';
 import { PlanckPartition } from '../core/PlanckPartition.js';
 import { PerspectiveCamera } from '../render/Camera.js';
 import { Viewport } from '../render/Viewport.js';
@@ -18,12 +19,15 @@ export class Game {
     this.viewport = new Viewport(this.canvas);
     this.renderer = new VoxelRenderer(this.viewport.gl);
     this.renderer.setMixels(this.scene.mixels());
+    // Frame the 512-Planck-wide diorama; near and far scale with the Planck size.
     this.camera = new PerspectiveCamera({
       target: this.scene.centre,
       yaw: 0.7,
       pitch: 0.42,
-      distance: 11.5,
-      fovY: 0.95
+      distance: 2.25 * 512 * PLANCK_METRES,
+      fovY: 0.95,
+      near: 5 * PLANCK_METRES,
+      far: 20000 * PLANCK_METRES
     });
     this.lastTime = 0;
     this.frame = time => this.#tick(time);

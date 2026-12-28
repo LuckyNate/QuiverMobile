@@ -5,8 +5,9 @@ import { CellAddress, packSpan } from '../src/core/CellAddress.js';
 import { Mixel } from '../src/core/Mixel.js';
 import { MixelPacker } from '../src/core/MixelPacker.js';
 import { MixelTexture } from '../src/core/MixelTexture.js';
+import { Planck } from '../src/core/Planck.js';
 import { PlanckPartition } from '../src/core/PlanckPartition.js';
-import { SPAN_BITS, SPAN_PLANCKS } from '../src/core/constants.js';
+import { PLANCKS_PER_METRE, PLANCK_METRES, PLANCK_VOLUME_M3, SPAN_BITS, SPAN_METRES, SPAN_PLANCKS } from '../src/core/constants.js';
 
 const STONE = new Boxel(0x7c8996, 230);
 const GRASS = new Boxel(0x4f7a3c, 240);
@@ -139,6 +140,16 @@ test('PlanckPartition assigns boxels across spans and through Planck handles', (
   partition.assignVolume(-5, -5, -5, 5, 5, 5, null);
   assert.equal(partition.spanCount, 0);
   assert.equal(partition.isOccupied(0, 0, 0), false);
+});
+
+test('Planck scale is 4 Plancks per metre', () => {
+  assert.equal(PLANCKS_PER_METRE, 4);
+  assert.equal(PLANCK_METRES, 0.25);
+  assert.equal(PLANCK_VOLUME_M3, 0.25 ** 3);
+  assert.equal(SPAN_METRES, 256);
+  assert.equal(Planck.EDGE_METRES, 0.25);
+  const planck = new PlanckPartition().planck(1, 0, 0);
+  assert.equal(planck.centreMetres.x, 0.375);
 });
 
 test('MixelTexture keeps Boxel brightness per underlying cell', () => {
