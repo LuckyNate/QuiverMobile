@@ -1,0 +1,6 @@
+Original animated human models and preview images: Quaternius, Animated Men Pack and Animated Women Pack, CC0 1.0.
+https://poly.pizza/bundle/Animated-Men-Pack-DAC9SDgMQT
+https://poly.pizza/bundle/Animated-Women-Pack-HHSKxnk1mY
+https://creativecommons.org/publicdomain/zero/1.0/
+Original GLB models are packaged without animation baking.
+Three.js GLTFLoader r160: MIT (license in gltf-loader.js).
