@@ -17,7 +17,7 @@ export class Game {
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
     this.renderer = new VoxelRenderer(this.viewport.gl);
-    this.renderer.setBoxes(this.scene.boxes());
+    this.renderer.setMixels(this.scene.mixels());
     this.camera = new PerspectiveCamera({
       target: this.scene.centre,
       yaw: 0.7,

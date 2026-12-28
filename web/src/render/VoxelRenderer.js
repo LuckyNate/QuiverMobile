@@ -1,52 +1,79 @@
 /**
- * VoxelRenderer — draws Mixels as instanced boxes in WebGL2.
+ * VoxelRenderer — draws Mixels as textured boxes in WebGL2.
  *
- * Each render box gives the minimum corner (x, y, z), the 3D extents
- * (width, height, length) in metres, the sRGB colour 0xRRGGBB and the
- * brightness (200..255) of its Boxel. Brightness scales the colour of the
- * 3D pixel.
+ * A Mixel is one box with its material colour and a 3D texture of the
+ * underlying Boxel brightness, one texel per underlying cell. The fragment
+ * shader samples that brightness for the Planck it draws and adds the
+ * boxel face look: one 1 cm tile per boxel, with a groove on each tile
+ * border and a soft sheen. The texture scales to the boxel faces, so a
+ * large Mixel reads as a field of 3D pixels.
  */
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec3 aOffset;
-layout(location = 3) in vec3 aSize;
-layout(location = 4) in vec3 aColor;
 
 uniform mat4 uViewProjection;
+uniform vec3 uOffset;
+uniform vec3 uSize;
 
+out vec3 vLocal;
 out vec3 vNormal;
-out vec3 vColor;
 
 void main() {
-  vec3 world = aOffset + aPosition * aSize;
+  vLocal = aPosition * uSize;
   vNormal = aNormal;
-  vColor = aColor;
-  gl_Position = uViewProjection * vec4(world, 1.0);
+  gl_Position = uViewProjection * vec4(uOffset + vLocal, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
+precision highp sampler3D;
 
+in vec3 vLocal;
 in vec3 vNormal;
-in vec3 vColor;
 
 uniform vec3 uLightDirection;
+uniform vec3 uColour;
+uniform vec3 uSizePlancks;
+uniform float uCellSize;
+uniform sampler3D uBrightness;
 
 out vec4 outColor;
 
+const float PLANCK_METRES = 0.01;
+
 void main() {
   vec3 normal = normalize(vNormal);
+  vec3 absNormal = abs(normal);
+
+  // Integer Planck inside the Mixel, clamped to the prism on the far faces.
+  vec3 planck = clamp(floor(vLocal / PLANCK_METRES), vec3(0.0), uSizePlancks - 1.0);
+
+  // Brightness of the underlying Boxel that fills this Planck.
+  ivec3 cellDims = textureSize(uBrightness, 0);
+  ivec3 cell = ivec3(clamp(floor(planck / uCellSize), vec3(0.0), vec3(cellDims - ivec3(1))));
+  float brightness = texelFetch(uBrightness, cell, 0).r;
+
+  // Coordinates of this fragment on its boxel face, in Plancks.
+  vec2 faceMetres;
+  if (absNormal.x >= absNormal.y && absNormal.x >= absNormal.z) faceMetres = vLocal.zy;
+  else if (absNormal.y >= absNormal.z) faceMetres = vLocal.xz;
+  else faceMetres = vLocal.xy;
+  vec2 uv = fract(faceMetres / PLANCK_METRES);
+
+  // Boxel face look: a groove at the boxel border and a soft sheen.
+  float border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  float groove = smoothstep(0.0, 0.14, border);
+  float sheen = 0.94 + 0.06 * (0.5 * (uv.x + 1.0 - uv.y));
+  float faceShade = mix(0.76, 1.0, groove) * sheen;
+
   float diffuse = max(dot(normal, uLightDirection), 0.0);
   float sky = 0.5 + 0.5 * normal.y;
-  vec3 lit = vColor * (0.30 + 0.24 * sky + 0.62 * diffuse);
+  vec3 pixel = uColour * brightness * faceShade;
+  vec3 lit = pixel * (0.30 + 0.24 * sky + 0.64 * diffuse);
   outColor = vec4(lit, 1.0);
 }`;
-
-// Each instance record: offset (3 floats), size (3 floats), colour (3 floats).
-const INSTANCE_STRIDE = 9 * 4;
-const INSTANCE_FLOATS = 9;
 
 export class VoxelRenderer {
   constructor(gl) {
@@ -54,10 +81,15 @@ export class VoxelRenderer {
     this.program = this.#createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
     this.viewProjectionLocation = gl.getUniformLocation(this.program, 'uViewProjection');
     this.lightDirectionLocation = gl.getUniformLocation(this.program, 'uLightDirection');
+    this.offsetLocation = gl.getUniformLocation(this.program, 'uOffset');
+    this.sizeLocation = gl.getUniformLocation(this.program, 'uSize');
+    this.sizePlancksLocation = gl.getUniformLocation(this.program, 'uSizePlancks');
+    this.cellSizeLocation = gl.getUniformLocation(this.program, 'uCellSize');
+    this.colourLocation = gl.getUniformLocation(this.program, 'uColour');
+    this.brightnessLocation = gl.getUniformLocation(this.program, 'uBrightness');
     this.vao = gl.createVertexArray();
     this.cubeBuffer = gl.createBuffer();
-    this.instanceBuffer = gl.createBuffer();
-    this.count = 0;
+    this.entries = [];
     this.#setupGeometry();
   }
 
@@ -85,49 +117,47 @@ export class VoxelRenderer {
   #setupGeometry() {
     const gl = this.gl;
     gl.bindVertexArray(this.vao);
-
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cubeBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, VoxelRenderer.#cubeGeometry(), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 6 * 4, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 6 * 4, 3 * 4);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, INSTANCE_STRIDE, 0);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, INSTANCE_STRIDE, 3 * 4);
-    gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, INSTANCE_STRIDE, 6 * 4);
-    gl.vertexAttribDivisor(4, 1);
-
     gl.bindVertexArray(null);
   }
 
-  /** Upload the list of boxes to draw. */
-  setBoxes(boxes) {
+  #createEntry(mixel) {
     const gl = this.gl;
-    const data = new Float32Array(boxes.length * INSTANCE_FLOATS);
-    for (let index = 0; index < boxes.length; index++) {
-      const box = boxes[index];
-      const base = index * INSTANCE_FLOATS;
-      data[base] = box.x;
-      data[base + 1] = box.y;
-      data[base + 2] = box.z;
-      data[base + 3] = box.width;
-      data[base + 4] = box.height;
-      data[base + 5] = box.length;
-      const shade = box.brightness / 255;
-      data[base + 6] = (((box.colour >> 16) & 0xff) / 255) * shade;
-      data[base + 7] = (((box.colour >> 8) & 0xff) / 255) * shade;
-      data[base + 8] = ((box.colour & 0xff) / 255) * shade;
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    this.count = boxes.length;
+    const texture = gl.createTexture();
+    const grid = mixel.texture;
+    gl.bindTexture(gl.TEXTURE_3D, texture);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, grid.width, grid.height, grid.length, 0, gl.RED, gl.UNSIGNED_BYTE, grid.brightness);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    return {
+      offset: [mixel.minX * 0.01, mixel.minY * 0.01, mixel.minZ * 0.01],
+      size: [mixel.width * 0.01, mixel.height * 0.01, mixel.length * 0.01],
+      sizePlancks: [mixel.width, mixel.height, mixel.length],
+      cellSize: grid.cellSize,
+      colour: [
+        ((mixel.colour >> 16) & 0xff) / 255,
+        ((mixel.colour >> 8) & 0xff) / 255,
+        (mixel.colour & 0xff) / 255
+      ],
+      texture
+    };
+  }
+
+  /** Upload one texture for every Mixel to draw. */
+  setMixels(mixels) {
+    const gl = this.gl;
+    for (const entry of this.entries) gl.deleteTexture(entry.texture);
+    this.entries = mixels.map(mixel => this.#createEntry(mixel));
   }
 
   /** Draw one frame for the camera and viewport. */
@@ -135,7 +165,7 @@ export class VoxelRenderer {
     const gl = this.gl;
     gl.clearColor(0.028, 0.042, 0.078, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (this.count === 0) return;
+    if (this.entries.length === 0) return;
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
@@ -144,7 +174,18 @@ export class VoxelRenderer {
     gl.bindVertexArray(this.vao);
     gl.uniformMatrix4fv(this.viewProjectionLocation, false, camera.viewProjection(viewport.aspect));
     gl.uniform3f(this.lightDirectionLocation, 0.46, 0.81, 0.36);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, this.count);
+    gl.uniform1i(this.brightnessLocation, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    for (const entry of this.entries) {
+      gl.uniform3fv(this.offsetLocation, entry.offset);
+      gl.uniform3fv(this.sizeLocation, entry.size);
+      gl.uniform3fv(this.sizePlancksLocation, entry.sizePlancks);
+      gl.uniform1f(this.cellSizeLocation, entry.cellSize);
+      gl.uniform3fv(this.colourLocation, entry.colour);
+      gl.bindTexture(gl.TEXTURE_3D, entry.texture);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+    }
+    gl.bindTexture(gl.TEXTURE_3D, null);
     gl.bindVertexArray(null);
   }
 

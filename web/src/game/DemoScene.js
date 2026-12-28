@@ -54,22 +54,8 @@ export class DemoScene {
     return [256 * PLANCK_METRES, 105 * PLANCK_METRES, 256 * PLANCK_METRES];
   }
 
-  /** Greedy Mixels of the diorama. */
+  /** Greedy Mixels of the diorama: the largest block of each material. */
   mixels() {
     return new MixelPacker(this.partition).pack();
-  }
-
-  /** Render boxes in metres for every Mixel. */
-  boxes() {
-    return this.mixels().map(mixel => ({
-      x: mixel.minX * PLANCK_METRES,
-      y: mixel.minY * PLANCK_METRES,
-      z: mixel.minZ * PLANCK_METRES,
-      width: mixel.width * PLANCK_METRES,
-      height: mixel.height * PLANCK_METRES,
-      length: mixel.length * PLANCK_METRES,
-      colour: mixel.boxel.colour,
-      brightness: mixel.boxel.brightness
-    }));
   }
 }
