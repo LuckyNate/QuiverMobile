@@ -1,16 +1,17 @@
 /**
- * VoxelRenderer — draws uniform solid cells as instanced cubes in WebGL2.
+ * VoxelRenderer — draws Mixels as instanced boxes in WebGL2.
  *
- * Each cell record gives the minimum corner (x, y, z), the edge length in
- * metres, the sRGB colour 0xRRGGBB and the brightness (200..255) of its
- * assigned Boxel. Brightness scales the colour of the 3D pixel.
+ * Each render box gives the minimum corner (x, y, z), the 3D extents
+ * (width, height, length) in metres, the sRGB colour 0xRRGGBB and the
+ * brightness (200..255) of its Boxel. Brightness scales the colour of the
+ * 3D pixel.
  */
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec3 aOffset;
-layout(location = 3) in float aScale;
+layout(location = 3) in vec3 aSize;
 layout(location = 4) in vec3 aColor;
 
 uniform mat4 uViewProjection;
@@ -19,7 +20,7 @@ out vec3 vNormal;
 out vec3 vColor;
 
 void main() {
-  vec3 world = aOffset + aPosition * aScale;
+  vec3 world = aOffset + aPosition * aSize;
   vNormal = aNormal;
   vColor = aColor;
   gl_Position = uViewProjection * vec4(world, 1.0);
@@ -43,9 +44,9 @@ void main() {
   outColor = vec4(lit, 1.0);
 }`;
 
-// Each instance record: offset (3 floats), scale (1 float), colour (3 floats).
-const INSTANCE_STRIDE = 7 * 4;
-const INSTANCE_FLOATS = 7;
+// Each instance record: offset (3 floats), size (3 floats), colour (3 floats).
+const INSTANCE_STRIDE = 9 * 4;
+const INSTANCE_FLOATS = 9;
 
 export class VoxelRenderer {
   constructor(gl) {
@@ -97,34 +98,36 @@ export class VoxelRenderer {
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, INSTANCE_STRIDE, 0);
     gl.vertexAttribDivisor(2, 1);
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, INSTANCE_STRIDE, 3 * 4);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, INSTANCE_STRIDE, 3 * 4);
     gl.vertexAttribDivisor(3, 1);
     gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, INSTANCE_STRIDE, 4 * 4);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, INSTANCE_STRIDE, 6 * 4);
     gl.vertexAttribDivisor(4, 1);
 
     gl.bindVertexArray(null);
   }
 
-  /** Upload the list of cells to draw. */
-  setCells(cells) {
+  /** Upload the list of boxes to draw. */
+  setBoxes(boxes) {
     const gl = this.gl;
-    const data = new Float32Array(cells.length * INSTANCE_FLOATS);
-    for (let index = 0; index < cells.length; index++) {
-      const cell = cells[index];
+    const data = new Float32Array(boxes.length * INSTANCE_FLOATS);
+    for (let index = 0; index < boxes.length; index++) {
+      const box = boxes[index];
       const base = index * INSTANCE_FLOATS;
-      data[base] = cell.x;
-      data[base + 1] = cell.y;
-      data[base + 2] = cell.z;
-      data[base + 3] = cell.edge;
-      const shade = cell.brightness / 255;
-      data[base + 4] = (((cell.colour >> 16) & 0xff) / 255) * shade;
-      data[base + 5] = (((cell.colour >> 8) & 0xff) / 255) * shade;
-      data[base + 6] = ((cell.colour & 0xff) / 255) * shade;
+      data[base] = box.x;
+      data[base + 1] = box.y;
+      data[base + 2] = box.z;
+      data[base + 3] = box.width;
+      data[base + 4] = box.height;
+      data[base + 5] = box.length;
+      const shade = box.brightness / 255;
+      data[base + 6] = (((box.colour >> 16) & 0xff) / 255) * shade;
+      data[base + 7] = (((box.colour >> 8) & 0xff) / 255) * shade;
+      data[base + 8] = ((box.colour & 0xff) / 255) * shade;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    this.count = cells.length;
+    this.count = boxes.length;
   }
 
   /** Draw one frame for the camera and viewport. */

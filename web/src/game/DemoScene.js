@@ -3,6 +3,7 @@
  */
 import { PLANCK_METRES } from '../core/constants.js';
 import { Boxel } from '../core/Boxel.js';
+import { MixelPacker } from '../core/MixelPacker.js';
 
 const SOIL = new Boxel(0x5b4636, 214);
 const STONE = new Boxel(0x7c8996, 228);
@@ -53,20 +54,22 @@ export class DemoScene {
     return [256 * PLANCK_METRES, 105 * PLANCK_METRES, 256 * PLANCK_METRES];
   }
 
-  /** Render records for every maximal uniform occupied cell. */
-  cells() {
-    const cells = [];
-    this.partition.forEachUniformCell(cell => {
-      const address = cell.address;
-      cells.push({
-        x: address.minX * PLANCK_METRES,
-        y: address.minY * PLANCK_METRES,
-        z: address.minZ * PLANCK_METRES,
-        edge: address.size * PLANCK_METRES,
-        colour: cell.boxel.colour,
-        brightness: cell.boxel.brightness
-      });
-    });
-    return cells;
+  /** Greedy Mixels of the diorama. */
+  mixels() {
+    return new MixelPacker(this.partition).pack();
+  }
+
+  /** Render boxes in metres for every Mixel. */
+  boxes() {
+    return this.mixels().map(mixel => ({
+      x: mixel.minX * PLANCK_METRES,
+      y: mixel.minY * PLANCK_METRES,
+      z: mixel.minZ * PLANCK_METRES,
+      width: mixel.width * PLANCK_METRES,
+      height: mixel.height * PLANCK_METRES,
+      length: mixel.length * PLANCK_METRES,
+      colour: mixel.boxel.colour,
+      brightness: mixel.boxel.brightness
+    }));
   }
 }

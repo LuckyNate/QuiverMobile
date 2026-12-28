@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Boxel } from '../src/core/Boxel.js';
 import { CellAddress, packSpan } from '../src/core/CellAddress.js';
+import { Mixel } from '../src/core/Mixel.js';
+import { MixelPacker } from '../src/core/MixelPacker.js';
 import { PlanckPartition } from '../src/core/PlanckPartition.js';
 import { SPAN_BITS, SPAN_PLANCKS } from '../src/core/constants.js';
 
@@ -136,4 +138,85 @@ test('PlanckPartition assigns boxels across spans and through Planck handles', (
   partition.assignVolume(-5, -5, -5, 5, 5, 5, null);
   assert.equal(partition.spanCount, 0);
   assert.equal(partition.isOccupied(0, 0, 0), false);
+});
+
+test('Mixel is a rectangular prism with an integer address and 3D extents', () => {
+  const mixel = new Mixel(CellAddress.planck(-4, 8, 12), 6, 2, 10, STONE);
+  assert.deepEqual([mixel.x, mixel.y, mixel.z], [-4, 8, 12]);
+  assert.deepEqual([mixel.width, mixel.height, mixel.length], [6, 2, 10]);
+  assert.deepEqual([mixel.minX, mixel.maxX, mixel.minY, mixel.maxY], [-4, 2, 8, 10]);
+  assert.deepEqual([mixel.minZ, mixel.maxZ], [12, 22]);
+  assert.equal(mixel.boxel.equals(STONE), true);
+  assert.equal(mixel.planckCount, 120);
+  assert.equal(mixel.contains(-4, 8, 12), true);
+  assert.equal(mixel.contains(1, 9, 21), true);
+  assert.equal(mixel.contains(2, 8, 12), false);
+  assert.equal(mixel.contains(-5, 8, 12), false);
+  assert.equal(mixel.equals(new Mixel(CellAddress.planck(-4, 8, 12), 6, 2, 10, STONE)), true);
+  assert.equal(mixel.equals(new Mixel(CellAddress.planck(-4, 8, 12), 6, 2, 10, GRASS)), false);
+
+  const fromBounds = Mixel.fromBounds(0, 0, 0, 4, 2, 6, GRASS);
+  assert.deepEqual([fromBounds.width, fromBounds.height, fromBounds.length], [4, 2, 6]);
+  assert.throws(() => new Mixel(CellAddress.of(1, 0, 0, 0), 1, 1, 1, STONE), TypeError);
+  assert.throws(() => new Mixel(CellAddress.planck(0, 0, 0), 0, 1, 1, STONE), RangeError);
+  assert.throws(() => new Mixel(CellAddress.planck(0, 0, 0), 1, 1.5, 1, STONE), RangeError);
+  assert.throws(() => new Mixel(CellAddress.planck(0, 0, 0), 1, 1, 1, null), TypeError);
+});
+
+test('MixelPacker greedily merges adjacent cells into one rectangular prism', () => {
+  const partition = new PlanckPartition();
+  partition.assignVolume(0, 0, 0, 16, 8, 32, STONE);
+  const mixels = new MixelPacker(partition).pack();
+  assert.equal(mixels.length, 1);
+  assert.equal(mixels[0].address.equals(CellAddress.planck(0, 0, 0)), true);
+  assert.deepEqual([mixels[0].width, mixels[0].height, mixels[0].length], [16, 8, 32]);
+  assert.equal(mixels[0].boxel.equals(STONE), true);
+  assert.equal(mixels[0].planckCount, 16 * 8 * 32);
+});
+
+test('MixelPacker stops at a different boxel brightness and merges across spans', () => {
+  const partition = new PlanckPartition();
+  partition.assignVolume(0, 0, 0, 16, 8, 16, STONE);
+  const brighter = new Boxel(0x7c8996, 250);
+  partition.assignVolume(8, 0, 0, 16, 8, 16, brighter);
+  let mixels = new MixelPacker(partition).pack();
+  assert.deepEqual(mixels.map(m => [m.x, m.width, m.height, m.length]), [[0, 8, 8, 16], [8, 8, 8, 16]]);
+  assert.equal(mixels[0].boxel.equals(STONE), true);
+  assert.equal(mixels[1].boxel.equals(brighter), true);
+
+  const wide = new PlanckPartition();
+  wide.assignVolume(0, 0, 0, 2048, 8, 8, GRASS);
+  mixels = new MixelPacker(wide).pack();
+  assert.equal(wide.spanCount, 2);
+  assert.equal(mixels.length, 1);
+  assert.equal(mixels[0].address.equals(CellAddress.planck(0, 0, 0)), true);
+  assert.deepEqual([mixels[0].width, mixels[0].height, mixels[0].length], [2048, 8, 8]);
+});
+
+test('MixelPacker covers every occupied Planck exactly once with matching boxels', () => {
+  const partition = new PlanckPartition();
+  partition.assignVolume(0, 0, 0, 16, 8, 16, STONE);
+  partition.assignVolume(16, 0, 0, 24, 4, 8, GRASS);
+  partition.assignVolume(0, 8, 0, 8, 16, 8, GRASS);
+  const mixels = new MixelPacker(partition).pack();
+  const covered = new Map();
+  for (const mixel of mixels) {
+    for (let y = mixel.minY; y < mixel.maxY; y++) {
+      for (let z = mixel.minZ; z < mixel.maxZ; z++) {
+        for (let x = mixel.minX; x < mixel.maxX; x++) {
+          const key = `${x},${y},${z}`;
+          covered.set(key, (covered.get(key) ?? 0) + 1);
+          assert.equal(partition.boxelAt(x, y, z).equals(mixel.boxel), true);
+        }
+      }
+    }
+  }
+  for (let y = 0; y < 16; y++) {
+    for (let z = 0; z < 16; z++) {
+      for (let x = 0; x < 24; x++) {
+        const occupied = partition.isOccupied(x, y, z);
+        assert.equal(covered.get(`${x},${y},${z}`) ?? 0, occupied ? 1 : 0);
+      }
+    }
+  }
 });
