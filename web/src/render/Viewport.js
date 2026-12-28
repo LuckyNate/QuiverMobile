@@ -1,0 +1,25 @@
+/**
+ * Viewport — the WebGL2 canvas surface and its pixel size.
+ */
+export class Viewport {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.gl = canvas.getContext('webgl2', { antialias: true });
+    if (!this.gl) throw new Error('WebGL2 is not available in this browser');
+    this.pixelRatio = Math.min(globalThis.devicePixelRatio || 1, 2);
+    this.resize();
+  }
+
+  /** Match the drawing buffer to the CSS size of the canvas. */
+  resize() {
+    const width = Math.max(1, Math.round(this.canvas.clientWidth * this.pixelRatio));
+    const height = Math.max(1, Math.round(this.canvas.clientHeight * this.pixelRatio));
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+    }
+    this.gl.viewport(0, 0, width, height);
+  }
+
+  get aspect() { return this.canvas.width / this.canvas.height; }
+}

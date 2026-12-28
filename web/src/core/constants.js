@@ -1,0 +1,13 @@
+/**
+ * Core numbers of the Planck volume grid.
+ *
+ * A Planck is the atomic cubic volume of the world. SPAN_BITS octree
+ * subdivisions connect one Span to its single-Planck leaves, so one Span
+ * holds SPAN_PLANCKS^3 theoretical Plancks and stays implicit where empty.
+ */
+export const PLANCK_METRES = 0.01;
+export const PLANCK_VOLUME_M3 = PLANCK_METRES ** 3;
+export const SPAN_BITS = 10;
+export const SPAN_PLANCKS = 1 << SPAN_BITS;
+export const SPAN_METRES = SPAN_PLANCKS * PLANCK_METRES;
+export const OCTREE_CHILDREN = 8;

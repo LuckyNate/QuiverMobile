@@ -1,13 +1,3 @@
-// QuiverMobile game entry point.
-
-class Game {
-  constructor(root) {
-    this.root = root;
-  }
-
-  start() {
-    this.root.textContent = 'QuiverMobile';
-  }
-}
+import { Game } from './game/Game.js';
 
 new Game(document.getElementById('app')).start();
