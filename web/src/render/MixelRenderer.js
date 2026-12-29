@@ -1,5 +1,5 @@
 /**
- * VoxelRenderer — draws Mixels as textured boxes in WebGL2.
+ * MixelRenderer — draws Mixels as textured boxes in WebGL2.
  *
  * A Mixel is one box with its material colour and a 3D texture of the
  * underlying Boxel brightness, one texel per underlying cell. The fragment
@@ -76,7 +76,7 @@ void main() {
   outColor = vec4(lit, 1.0);
 }`;
 
-export class VoxelRenderer {
+export class MixelRenderer {
   constructor(gl) {
     this.gl = gl;
     this.program = this.#createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
@@ -120,7 +120,7 @@ export class VoxelRenderer {
     const gl = this.gl;
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cubeBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, VoxelRenderer.#cubeGeometry(), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, MixelRenderer.#cubeGeometry(), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 6 * 4, 0);
     gl.enableVertexAttribArray(1);

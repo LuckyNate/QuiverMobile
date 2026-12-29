@@ -67,7 +67,7 @@ export class PerspectiveCamera {
 
   /**
    * Follow a target in metres. blocked(x, y, z) returns true when a terrain
-   * voxel fills that point; the eye stops just in front of the first hit.
+   * Boxel fills that point; the eye stops just in front of the first hit.
    */
   update(target, deltaSeconds, blocked = null) {
     this.target = [...target];

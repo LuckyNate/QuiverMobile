@@ -8,19 +8,18 @@ import { MixelPacker } from '../core/MixelPacker.js';
 import { AvatarPicker } from '../avatar/AvatarPicker.js';
 import { PerspectiveCamera } from '../render/Camera.js';
 import { Viewport } from '../render/Viewport.js';
-import { VoxelRenderer } from '../render/VoxelRenderer.js';
+import { MixelRenderer } from '../render/MixelRenderer.js';
 import { Biome } from '../terrain/Biome.js';
 import { TerrainStreamer } from '../terrain/TerrainStreamer.js';
 import { Player } from './Player.js';
 
 const TERRAIN_SEED = 1337;
-const CHUNK_SIZE = 1024;
-const STREAM_RADIUS = 3;
-const LOD_STEP = 128;
-const TILE_SIZE = 512;
+const CHUNK_SIZE = 256;
+const STREAM_RADIUS = 2;
+const LOD_STEP = 16;
+const TILE_SIZE = 128;
 const TERRAIN_PACK_BUDGET_MS = 10;
 const VIEW_DISTANCE = 64 / PLANCK_METRES;
-const CHUNK_METRES = CHUNK_SIZE * PLANCK_METRES;
 const START_X = 0.5;
 const START_Z = 0.5;
 const INITIAL_YAW = 0.55;
@@ -38,12 +37,12 @@ export class Game {
     this.partition = new PlanckPartition();
     this.biome = new Biome({
       name: 'Meadow',
-      minHeight: 64,
-      maxHeight: 160,
+      minHeight: 24,
+      maxHeight: 360,
       elevation: 0.4,
-      relief: 0.8,
-      featureSize: 8192,
-      octaves: 4,
+      relief: 0.85,
+      featureSize: 6144,
+      octaves: 5,
       persistence: 0.5,
       lacunarity: 2,
       groundCoverDepth: 16,
@@ -52,7 +51,7 @@ export class Game {
       undergroundColour: 0x5b4636,
       undergroundBrightness: 214,
       brightnessVariance: 6,
-      brightnessSize: 32
+      brightnessSize: 128
     });
     this.streamer = new TerrainStreamer({
       partition: this.partition,
@@ -66,29 +65,20 @@ export class Game {
     });
 
     this.player = new Player(this.partition);
-    this.streamer.update(
-      Math.floor(START_X / PLANCK_METRES),
-      Math.floor(START_Z / PLANCK_METRES)
-    );
     this.spawnPoint = this.#chooseSpawn();
-    this.streamChunkX = Math.floor(this.spawnPoint.x / CHUNK_METRES);
-    this.streamChunkZ = Math.floor(this.spawnPoint.z / CHUNK_METRES);
-    this.streamLodX = Math.floor((this.spawnPoint.x / PLANCK_METRES) / LOD_STEP);
-    this.streamLodZ = Math.floor((this.spawnPoint.z / PLANCK_METRES) / LOD_STEP);
-    if (this.streamChunkX !== 0 || this.streamChunkZ !== 0) {
-      this.streamer.update(
-        Math.floor(this.spawnPoint.x / PLANCK_METRES),
-        Math.floor(this.spawnPoint.z / PLANCK_METRES)
-      );
-      this.streamLodX = Math.floor((this.spawnPoint.x / PLANCK_METRES) / LOD_STEP);
-      this.streamLodZ = Math.floor((this.spawnPoint.z / PLANCK_METRES) / LOD_STEP);
-    }
+    const spawnPx = Math.floor(this.spawnPoint.x / PLANCK_METRES);
+    const spawnPz = Math.floor(this.spawnPoint.z / PLANCK_METRES);
+    this.streamer.update(spawnPx, spawnPz);
+    this.streamChunkX = Math.floor(spawnPx / CHUNK_SIZE);
+    this.streamChunkZ = Math.floor(spawnPz / CHUNK_SIZE);
+    this.streamLodX = Math.round(spawnPx / LOD_STEP);
+    this.streamLodZ = Math.round(spawnPz / LOD_STEP);
     this.player.spawn(this.spawnPoint.x, this.spawnPoint.z, wrapAngle(INITIAL_YAW + Math.PI));
 
     this.canvas = document.createElement('canvas');
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
-    this.renderer = new VoxelRenderer(this.viewport.gl);
+    this.renderer = new MixelRenderer(this.viewport.gl);
     this.pendingTerrainTiles = new Set(this.streamer.dirtyTiles);
     this.#processTerrainTiles(Infinity);
 
@@ -256,10 +246,10 @@ export class Game {
   #updateStreaming() {
     const px = Math.floor(this.player.x / PLANCK_METRES);
     const pz = Math.floor(this.player.z / PLANCK_METRES);
-    const chunkX = Math.floor(this.player.x / CHUNK_METRES);
-    const chunkZ = Math.floor(this.player.z / CHUNK_METRES);
-    const lodX = Math.floor(px / LOD_STEP);
-    const lodZ = Math.floor(pz / LOD_STEP);
+    const chunkX = Math.floor(px / CHUNK_SIZE);
+    const chunkZ = Math.floor(pz / CHUNK_SIZE);
+    const lodX = Math.round(px / LOD_STEP);
+    const lodZ = Math.round(pz / LOD_STEP);
     if (chunkX === this.streamChunkX && chunkZ === this.streamChunkZ
       && lodX === this.streamLodX && lodZ === this.streamLodZ) return;
     this.streamer.update(px, pz);

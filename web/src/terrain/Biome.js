@@ -14,22 +14,23 @@
  *   brightnessVariance       Boxel brightness spread around the base
  *   brightnessSize           Planck width of one brightness patch
  *
- * Heights are a continuous seeded random heightmap in whole Plancks. There
- * is no fixed height step: a terrain cell averages the fine heights under it
- * and takes the octree cell size of the level where its octree stops. Later
- * biomes extend this class and override heightAt or boxelAt.
+ * Heights are a continuous seeded random heightmap in whole Plancks. Several
+ * octaves of noise add landforms at smaller scales down to a few Plancks, so
+ * the ground stays smooth and detailed. The terrain octree averages these
+ * fine Boxels into one Boxel where it stops. Later biomes extend this class
+ * and override heightAt or boxelAt.
  */
 import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
 import { hashIntegers } from '../core/SeededRandom.js';
 
 const DEFAULTS = Object.freeze({
   name: 'Biome',
-  minHeight: 64,
-  maxHeight: 160,
+  minHeight: 24,
+  maxHeight: 360,
   elevation: 0.4,
-  relief: 0.8,
-  featureSize: 8192,
-  octaves: 4,
+  relief: 0.85,
+  featureSize: 6144,
+  octaves: 5,
   persistence: 0.5,
   lacunarity: 2,
   groundCoverDepth: 16,
@@ -38,13 +39,16 @@ const DEFAULTS = Object.freeze({
   undergroundColour: 0x5b4636,
   undergroundBrightness: 214,
   brightnessVariance: 6,
-  brightnessSize: 16
+  brightnessSize: 128
 });
 
 const isPowerOfTwo = value => Number.isInteger(value) && value > 0 && (value & (value - 1)) === 0;
 const inRange = (value, min, max) => typeof value === 'number' && value >= min && value <= max;
+const clampBrightness = value => Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, Math.round(value)));
 
 export class Biome {
+  #fractal;
+
   constructor(parameters = {}) {
     const p = { ...DEFAULTS, ...parameters };
     if (typeof p.name !== 'string' || p.name.length === 0)
@@ -79,41 +83,47 @@ export class Biome {
     if (!Number.isInteger(p.brightnessVariance) || p.brightnessVariance < 0 || p.brightnessVariance > 55)
       throw new RangeError('Biome brightnessVariance must be an integer in [0, 55]');
     for (const key of Object.keys(DEFAULTS)) this[key] = p[key];
+    this.#fractal = Object.freeze({
+      octaves: p.octaves,
+      persistence: p.persistence,
+      lacunarity: p.lacunarity
+    });
   }
 
   /**
-   * Top ground height in whole Plancks at (x, z). The seeded fractal noise
-   * shifts the elevation, relief scales it, and the result clamps to
-   * [minHeight, maxHeight]. Terrain cells average and snap this height at
-   * their octree level.
+   * Top ground height in whole Plancks at the Planck column (x, z). The
+   * seeded fractal noise layers several scales of hills and small bumps;
+   * elevation shifts it, relief scales it, and the result clamps to
+   * [minHeight, maxHeight].
    */
   heightAt(x, z, noise) {
-    const n = noise.fractal(x / this.featureSize, z / this.featureSize, {
-      octaves: this.octaves,
-      persistence: this.persistence,
-      lacunarity: this.lacunarity
-    });
+    const n = noise.fractal(x / this.featureSize, z / this.featureSize, this.#fractal);
     const t = Math.min(1, Math.max(0, this.elevation + n * this.relief));
     const raw = this.minHeight + t * (this.maxHeight - this.minHeight);
     const height = Math.round(raw);
     return Math.min(this.maxHeight, Math.max(this.minHeight, height));
   }
 
-  /** Boxel of the Planck (x, y, z) in a terrain column whose top is height. */
-  boxelAt(x, y, z, height, seed = 0) {
-    const cover = y >= height - this.groundCoverDepth;
-    const colour = cover ? this.groundCoverColour : this.undergroundColour;
+  /** Brightness of one ground layer at the brightness patch that holds (x, z). */
+  layerBrightness(x, z, cover, seed = 0) {
     const base = cover ? this.groundCoverBrightness : this.undergroundBrightness;
-    return new Boxel(colour, this.#brightness(base, x, z, cover ? 1 : 0, seed));
-  }
-
-  /** Seeded brightness of one brightness patch: base plus a spread around it. */
-  #brightness(base, x, z, layer, seed) {
     if (this.brightnessVariance === 0) return base;
     const patchX = Math.floor(x / this.brightnessSize);
     const patchZ = Math.floor(z / this.brightnessSize);
-    const roll = hashIntegers(seed, patchX, patchZ, layer) / 4294967296;
+    const roll = hashIntegers(seed, patchX, patchZ, cover ? 1 : 0) / 4294967296;
     const offset = Math.round((roll * 2 - 1) * this.brightnessVariance);
-    return Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, base + offset));
+    return clampBrightness(base + offset);
+  }
+
+  /** Boxel of one ground layer at the brightness patch that holds (x, z). */
+  layerBoxel(x, z, cover, seed = 0) {
+    const colour = cover ? this.groundCoverColour : this.undergroundColour;
+    return new Boxel(colour, this.layerBrightness(x, z, cover, seed));
+  }
+
+  /** Boxel of the Planck (x, y, z) in a terrain column whose top is height. */
+  boxelAt(x, y, z, height, seed = 0) {
+    const cover = y >= height - this.groundCoverDepth;
+    return this.layerBoxel(x, z, cover, seed);
   }
 }

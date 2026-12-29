@@ -3,12 +3,22 @@
  *
  * sample(x, z) gives smooth noise in about [-1, 1]; fractal() sums several
  * octaves for terrain-like variation. The output depends only on the seed
- * and the coordinates, so any chunk can be generated on its own.
+ * and the coordinates, so any chunk can be generated on its own. Gradient
+ * directions come from a fixed table so a height lookup stays cheap.
  */
 import { hashIntegers } from '../core/SeededRandom.js';
 
 const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
 const lerp = (a, b, t) => a + (b - a) * t;
+
+const GRADIENT_COUNT = 256;
+const GRADIENT_X = new Float64Array(GRADIENT_COUNT);
+const GRADIENT_Z = new Float64Array(GRADIENT_COUNT);
+for (let index = 0; index < GRADIENT_COUNT; index++) {
+  const angle = (index / GRADIENT_COUNT) * Math.PI * 2;
+  GRADIENT_X[index] = Math.cos(angle);
+  GRADIENT_Z[index] = Math.sin(angle);
+}
 
 export class Noise2D {
   constructor(seed = 0) {
@@ -47,7 +57,7 @@ export class Noise2D {
   }
 
   #dot(ix, iz, dx, dz) {
-    const angle = (hashIntegers(this.seed, ix, iz) / 4294967296) * Math.PI * 2;
-    return Math.cos(angle) * dx + Math.sin(angle) * dz;
+    const index = hashIntegers(this.seed, ix, iz) & (GRADIENT_COUNT - 1);
+    return GRADIENT_X[index] * dx + GRADIENT_Z[index] * dz;
   }
 }

@@ -10,6 +10,7 @@ import { Noise2D } from '../src/terrain/Noise2D.js';
 import { TerrainStreamer } from '../src/terrain/TerrainStreamer.js';
 import {
   TERRAIN_LOD_DISTANCES,
+  TERRAIN_LOD_LEVELS,
   TERRAIN_MAX_LOD_LEVEL,
   TerrainChunk,
   terrainLevelForDistance
@@ -18,14 +19,14 @@ import {
 const MEADOW = {
   name: 'Meadow',
   minHeight: 8,
-  maxHeight: 32,
+  maxHeight: 64,
   elevation: 0.4,
-  relief: 0.6,
+  relief: 0.7,
   featureSize: 64,
   octaves: 3,
   persistence: 0.5,
   lacunarity: 2,
-  groundCoverDepth: 4,
+  groundCoverDepth: 8,
   groundCoverColour: 0x4f7a3c,
   groundCoverBrightness: 240,
   undergroundColour: 0x5b4636,
@@ -108,18 +109,23 @@ test('Biome boxels are cover above underground with seeded patch brightness', ()
   assert.equal(varied.boxelAt(3, height - 1, 2, height, 7).equals(spot), true);
 });
 
-test('Terrain lens bands map to octree depths zero through four', () => {
+test('Terrain lens bands map to their octree cell levels', () => {
   assert.deepEqual([...TERRAIN_LOD_DISTANCES], [8, 12, 16, 20].map(m => m * PLANCKS_PER_METRE));
-  assert.equal(terrainLevelForDistance(0), 0);
-  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE), 0);
-  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE + 1), 1);
-  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE), 1);
-  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE + 1), 2);
-  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE), 2);
-  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE + 1), 3);
-  assert.equal(terrainLevelForDistance(20 * PLANCKS_PER_METRE), 3);
+  assert.deepEqual([...TERRAIN_LOD_LEVELS], [3, 4, 5, 5, 5]);
+  for (let band = 1; band < TERRAIN_LOD_LEVELS.length; band++) {
+    assert.equal(TERRAIN_LOD_LEVELS[band] >= TERRAIN_LOD_LEVELS[band - 1], true);
+  }
+  assert.equal(TERRAIN_LOD_LEVELS[0] < TERRAIN_LOD_LEVELS[TERRAIN_LOD_LEVELS.length - 1], true);
+  assert.equal(terrainLevelForDistance(0), TERRAIN_LOD_LEVELS[0]);
+  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE), TERRAIN_LOD_LEVELS[0]);
+  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE + 1), TERRAIN_LOD_LEVELS[1]);
+  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE), TERRAIN_LOD_LEVELS[1]);
+  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE + 1), TERRAIN_LOD_LEVELS[2]);
+  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE), TERRAIN_LOD_LEVELS[2]);
+  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE + 1), TERRAIN_LOD_LEVELS[3]);
+  assert.equal(terrainLevelForDistance(20 * PLANCKS_PER_METRE), TERRAIN_LOD_LEVELS[3]);
   assert.equal(terrainLevelForDistance(20 * PLANCKS_PER_METRE + 1), TERRAIN_MAX_LOD_LEVEL);
-  assert.equal(terrainLevelForDistance(64 * PLANCKS_PER_METRE), 4);
+  assert.equal(terrainLevelForDistance(64 * PLANCKS_PER_METRE), TERRAIN_MAX_LOD_LEVEL);
 });
 
 test('Biome can be extended by overriding heightAt', () => {
@@ -132,7 +138,7 @@ test('Biome can be extended by overriding heightAt', () => {
   const streamer = new TerrainStreamer({ partition, biome, seed: 1, chunkSize: 16, radius: 0 });
   streamer.update(0, 0);
   assert.equal(partition.boxelAt(0, 11, 0).colour, 0x4f7a3c);
-  assert.equal(partition.boxelAt(0, 7, 0).colour, 0x5b4636);
+  assert.equal(partition.boxelAt(0, 1, 0).colour, 0x5b4636);
   assert.equal(partition.isOccupied(0, 12, 0), false);
 });
 
@@ -142,7 +148,7 @@ test('TerrainStreamer streams heightmap chunks around a focus and unloads them',
   const streamer = new TerrainStreamer({ partition, biome, seed: 2026, chunkSize: 32, radius: 1 });
   assert.deepEqual(streamer.update(0, 0), { loaded: 9, unloaded: 0, changed: true });
   assert.equal(streamer.chunkCount, 9);
-  assert.deepEqual(streamer.bounds, { minX: -32, maxX: 64, minY: 0, maxY: 32, minZ: -32, maxZ: 64 });
+  assert.deepEqual(streamer.bounds, { minX: -32, maxX: 64, minY: 0, maxY: 64, minZ: -32, maxZ: 64 });
   let covered = 0;
   let underground = 0;
   const tops = new Set();
@@ -245,6 +251,61 @@ test('TerrainChunk updates only leaves whose LOD changed and reports their tiles
   partition.forEachUniformCell(() => { cellsFar++; });
   assert.equal(cellsFar <= cellsNear, true);
   assert.deepEqual([...chunk.update(partition, { focusX: -450, focusZ: -250 })], []);
+});
+
+test('TerrainChunk centres the LOD bands on the focus and follows it', () => {
+  class RampBiome extends Biome {
+    heightAt(x, z) {
+      const blockX = Math.floor(x / 8);
+      const blockZ = Math.floor(z / 8);
+      const steps = ((blockX * 5 + blockZ * 11) % 9 + 9) % 9;
+      return 64 + steps * 8;
+    }
+  }
+  const partition = new PlanckPartition();
+  const biome = new RampBiome({
+    ...MEADOW, minHeight: 64, maxHeight: 160, groundCoverDepth: 16, brightnessVariance: 0
+  });
+  const chunk = new TerrainChunk({
+    cx: 0, cz: 0, size: 1024, biome, seed: 3, noise: new Noise2D(3), tileSize: 256
+  });
+  const countLevel = (predicate, minX, minZ, maxX, maxZ) => {
+    let count = 0;
+    partition.forEachUniformCellIn(minX, 0, minZ, maxX, biome.maxHeight, maxZ, cell => {
+      if (predicate(cell.address.level)) count++;
+    });
+    return count;
+  };
+  const fine = level => level === 3;
+  const coarse = level => level >= 5;
+  const first = chunk.update(partition, { focusX: 64, focusZ: 64 });
+  assert.equal(first.size > 0, true);
+  assert.equal(countLevel(fine, 0, 0, 280, 280) > 0, true);
+  assert.equal(countLevel(fine, 850, 850, 1023, 1023), 0);
+  assert.equal(countLevel(coarse, 850, 850, 1023, 1023) > 0, true);
+
+  const second = chunk.update(partition, { focusX: 960, focusZ: 960 });
+  assert.equal(second.size > 0, true);
+  assert.equal(countLevel(fine, 0, 0, 180, 180), 0);
+  assert.equal(countLevel(coarse, 0, 0, 180, 180) > 0, true);
+  assert.equal(countLevel(fine, 760, 760, 1023, 1023) > 0, true);
+});
+
+test('TerrainStreamer streams chunks over the avatar view circle', () => {
+  const partition = new PlanckPartition();
+  const biome = new Biome({ ...MEADOW, brightnessVariance: 0 });
+  const streamer = new TerrainStreamer({
+    partition, biome, seed: 5, chunkSize: 64, radius: 1, lodStep: 16, viewDistance: 200, tileSize: 32
+  });
+  streamer.update(0, 0);
+  assert.equal(streamer.chunkCount > 29, true);
+  for (const [x, z] of [[195, 0], [-195, 0], [0, 195], [0, -195], [137, 137], [-137, -137]]) {
+    assert.equal(partition.isOccupied(x, 0, z), true);
+  }
+  const moved = streamer.update(400, 0);
+  assert.equal(moved.changed, true);
+  assert.equal(streamer.removedTiles.size > 0, true);
+  assert.equal(partition.isOccupied(-190, 0, -100), false);
 });
 
 test('MixelPacker bounds pack one tile and clip cells that cross the tile edge', () => {

@@ -4,7 +4,7 @@
  * The GLB is loaded with Three's loader only for its skinned pose and
  * animation clips. The avatar owns a PlanckPartition: each frame its posed
  * mesh marks occupied Plancks in that space and fills them with Boxels.
- * MixelPacker combines the Boxels into Mixels, which VoxelRenderer draws
+ * MixelPacker combines the Boxels into Mixels, which the renderer draws
  * through the same path as the terrain. The character scales to 1.76 m tall
  * and keeps the BoxelEngine clothing colour controls.
  */
@@ -131,7 +131,7 @@ export class Avatar {
     this.space = new PlanckPartition();
     this.mixels = [];
     this.occupiedBounds = null;
-    this.voxelCount = 0;
+    this.boxelCount = 0;
     this.vertex = new THREE.Vector3();
 
     this.#buildGeometry();
@@ -378,7 +378,7 @@ export class Avatar {
     }
 
     if (surface.size === 0) {
-      this.voxelCount = 0;
+      this.boxelCount = 0;
       this.mixels = [];
       return;
     }
@@ -468,7 +468,7 @@ export class Avatar {
       maxY: originY + maxIy + 1,
       maxZ: originZ + maxIz + 1
     };
-    this.voxelCount = surfaceCells.length + interior.size;
+    this.boxelCount = surfaceCells.length + interior.size;
   }
 
   /** Current colour of a clothing group as #rrggbb, or null when absent. */
