@@ -8,104 +8,175 @@
  * For each material the packer keeps the still unclaimed cells in a sparse
  * octree of full cubes, which answers "is this box fully covered?" and
  * carves a finished prism out in one pass. It takes the largest remaining
- * cube as a seed (ties: y, then z, then x) and grows a prism from it in
- * steps of the seed size: along +X and -X, then +Z and -Z, then +Y and -Y,
- * again and again while a whole slab of a step is inside unclaimed
- * material. A slab may cut through coarser cubes: they split, and the prism
- * takes the part it covers. When no face grows, the prism is one Mixel and
- * leaves the tree. The largest covered volumes win, so the fewest Mixels are
- * drawn; the smallest Mixel is a single leftover Boxel. Every occupied
- * Planck ends in exactly one Mixel.
+ * cube as a seed (ties: y, then z, then x) and grows each face of the prism
+ * as far as the unclaimed material reaches, in the order +X, -X, +Z, -Z,
+ * +Y, -Y, again and again while any face grows. The face reach is found by
+ * a doubling and halving search on the covered predicate, so a long face
+ * needs only a few probes. A slab may cut through coarser cubes: they
+ * split, and the prism takes the part it covers. When no face grows, the
+ * prism is one Mixel and leaves the tree. The largest covered volumes win,
+ * so the fewest Mixels are drawn; the smallest Mixel is a single leftover
+ * Boxel. Every occupied Planck ends in exactly one Mixel.
  */
 import { CellAddress } from './CellAddress.js';
 import { Mixel } from './Mixel.js';
 
-const disjoint = (node, size, box) => node.x >= box.maxX || node.x + size <= box.minX
-  || node.y >= box.maxY || node.y + size <= box.minY
-  || node.z >= box.maxZ || node.z + size <= box.minZ;
-
-const inside = (node, size, box) => node.x >= box.minX && node.x + size <= box.maxX
-  && node.y >= box.minY && node.y + size <= box.maxY
-  && node.z >= box.minZ && node.z + size <= box.maxZ;
+const EMPTY_SLOTS = () => [null, null, null, null, null, null, null, null];
+const makeNode = (level, x, y, z, full, minLevel) => ({
+  level,
+  size: 1 << level,
+  x,
+  y,
+  z,
+  full,
+  children: null,
+  minLevel,
+  active: true
+});
 
 /**
  * Sparse octree of full cubes, aligned to each cube level in Planck space.
  * The cubes live in a small forest of aligned roots, so cells on both
  * sides of the origin (or across Spans) still share one structure.
+ * Input cells are flat quadruples: level, x, y, z (Planck minimum corner).
  */
 class CellOctree {
   constructor(cells) {
     let maxLevel = 0;
-    for (const cell of cells) maxLevel = Math.max(maxLevel, cell.level);
+    for (let p = 0; p < cells.length; p += 4) {
+      if (cells[p] > maxLevel) maxLevel = cells[p];
+    }
     this.level = maxLevel;
-    this.size = 2 ** this.level;
-    this.roots = new Map();
+    this.size = 1 << maxLevel;
     this.buckets = [];
-    for (let level = 0; level <= this.level; level++) this.buckets.push([]);
-    for (const cell of cells) {
-      const key = this.#rootKey(cell.x, cell.y, cell.z);
-      let root = this.roots.get(key);
+    for (let level = 0; level <= maxLevel; level++) this.buckets.push([]);
+
+    const rootSize = this.size;
+    let minI = Infinity;
+    let maxI = -Infinity;
+    let minJ = Infinity;
+    let maxJ = -Infinity;
+    let minK = Infinity;
+    let maxK = -Infinity;
+    for (let p = 0; p < cells.length; p += 4) {
+      const i = Math.floor(cells[p + 1] / rootSize);
+      const j = Math.floor(cells[p + 2] / rootSize);
+      const k = Math.floor(cells[p + 3] / rootSize);
+      if (i < minI) minI = i;
+      if (i > maxI) maxI = i;
+      if (j < minJ) minJ = j;
+      if (j > maxJ) maxJ = j;
+      if (k < minK) minK = k;
+      if (k > maxK) maxK = k;
+    }
+    this.baseI = minI;
+    this.baseJ = minJ;
+    this.baseK = minK;
+    this.spanI = maxI - minI + 1;
+    this.spanJ = maxJ - minJ + 1;
+    this.spanK = maxK - minK + 1;
+    const volume = this.spanI * this.spanJ * this.spanK;
+    this.dense = volume <= 1 << 20;
+    this.roots = this.dense ? new Array(volume).fill(null) : new Map();
+    this.liveRoots = 0;
+
+    for (let p = 0; p < cells.length; p += 4) {
+      const level = cells[p];
+      const x = cells[p + 1];
+      const y = cells[p + 2];
+      const z = cells[p + 3];
+      const i = Math.floor(x / rootSize) - minI;
+      const j = Math.floor(y / rootSize) - minJ;
+      const k = Math.floor(z / rootSize) - minK;
+      const index = i + this.spanI * (j + this.spanJ * k);
+      let root = this.#getRoot(index);
       if (!root) {
-        const i = Math.floor(cell.x / this.size);
-        const j = Math.floor(cell.y / this.size);
-        const k = Math.floor(cell.z / this.size);
-        root = {
-          level: this.level,
-          x: i * this.size,
-          y: j * this.size,
-          z: k * this.size,
-          full: false,
-          children: null,
-          minLevel: Infinity,
-          active: true
-        };
-        this.roots.set(key, root);
+        root = makeNode(maxLevel, (i + minI) * rootSize, (j + minJ) * rootSize, (k + minK) * rootSize, false, Infinity);
+        this.#setRoot(index, root);
+        this.liveRoots++;
       }
-      this.#add(root, cell);
+      this.#add(root, level, x, y, z);
     }
   }
 
-  /** True when no cube is left. */
-  get empty() { return this.roots.size === 0; }
+  #getRoot(index) {
+    return this.dense ? this.roots[index] : this.roots.get(index);
+  }
 
-  /** True when the box lies fully inside the remaining cubes. */
-  isCovered(box) {
-    const size = this.size;
-    const minI = Math.floor(box.minX / size);
-    const maxI = Math.floor((box.maxX - 1) / size);
-    const minJ = Math.floor(box.minY / size);
-    const maxJ = Math.floor((box.maxY - 1) / size);
-    const minK = Math.floor(box.minZ / size);
-    const maxK = Math.floor((box.maxZ - 1) / size);
-    for (let k = minK; k <= maxK; k++) {
-      for (let j = minJ; j <= maxJ; j++) {
-        for (let i = minI; i <= maxI; i++) {
-          const root = this.roots.get(`${i},${j},${k}`);
-          if (!root || !this.#covered(root, box)) return false;
+  #setRoot(index, value) {
+    if (this.dense) this.roots[index] = value;
+    else if (value === null) this.roots.delete(index);
+    else this.roots.set(index, value);
+  }
+
+  /** True when no cube is left. */
+  get empty() { return this.liveRoots === 0; }
+
+  /** True when the half-open box lies fully inside the remaining cubes. */
+  isCovered(minX, minY, minZ, maxX, maxY, maxZ) {
+    const shift = this.level;
+    const rootSize = this.size;
+    const baseI = this.baseI;
+    const baseJ = this.baseJ;
+    const baseK = this.baseK;
+    const maxI = baseI + this.spanI - 1;
+    const maxJ = baseJ + this.spanJ - 1;
+    const maxK = baseK + this.spanK - 1;
+    const i0 = minX >> shift;
+    const i1 = (maxX - 1) >> shift;
+    const j0 = minY >> shift;
+    const j1 = (maxY - 1) >> shift;
+    const k0 = minZ >> shift;
+    const k1 = (maxZ - 1) >> shift;
+    if (i0 < baseI || i1 > maxI || j0 < baseJ || j1 > maxJ || k0 < baseK || k1 > maxK) return false;
+    for (let k = k0; k <= k1; k++) {
+      const kk = (k - baseK) * this.spanJ;
+      for (let j = j0; j <= j1; j++) {
+        const base = this.spanI * (kk + j - baseJ);
+        for (let i = i0; i <= i1; i++) {
+          const root = this.dense
+            ? this.roots[base + i - baseI]
+            : this.roots.get(base + i - baseI);
+          if (!root || !this.#covered(root, minX, minY, minZ, maxX, maxY, maxZ)) return false;
         }
       }
     }
     return true;
   }
 
-  /** Remove a covered box from the forest, splitting cubes it cuts. */
-  remove(box) {
-    const size = this.size;
-    const minI = Math.floor(box.minX / size);
-    const maxI = Math.floor((box.maxX - 1) / size);
-    const minJ = Math.floor(box.minY / size);
-    const maxJ = Math.floor((box.maxY - 1) / size);
-    const minK = Math.floor(box.minZ / size);
-    const maxK = Math.floor((box.maxZ - 1) / size);
-    for (let k = minK; k <= maxK; k++) {
-      for (let j = minJ; j <= maxJ; j++) {
-        for (let i = minI; i <= maxI; i++) {
-          const key = `${i},${j},${k}`;
-          const root = this.roots.get(key);
+  /** Remove a covered half-open box from the forest, splitting cubes it cuts. */
+  remove(minX, minY, minZ, maxX, maxY, maxZ) {
+    const shift = this.level;
+    const rootSize = this.size;
+    const baseI = this.baseI;
+    const baseJ = this.baseJ;
+    const baseK = this.baseK;
+    const maxI = baseI + this.spanI - 1;
+    const maxJ = baseJ + this.spanJ - 1;
+    const maxK = baseK + this.spanK - 1;
+    let i0 = minX >> shift;
+    let i1 = (maxX - 1) >> shift;
+    let j0 = minY >> shift;
+    let j1 = (maxY - 1) >> shift;
+    let k0 = minZ >> shift;
+    let k1 = (maxZ - 1) >> shift;
+    if (i0 < baseI) i0 = baseI;
+    if (i1 > maxI) i1 = maxI;
+    if (j0 < baseJ) j0 = baseJ;
+    if (j1 > maxJ) j1 = maxJ;
+    if (k0 < baseK) k0 = baseK;
+    if (k1 > maxK) k1 = maxK;
+    for (let k = k0; k <= k1; k++) {
+      const kk = (k - baseK) * this.spanJ;
+      for (let j = j0; j <= j1; j++) {
+        const base = this.spanI * (kk + j - baseJ);
+        for (let i = i0; i <= i1; i++) {
+          const index = base + i - baseI;
+          const root = this.dense ? this.roots[index] : this.roots.get(index);
           if (!root) continue;
-          const next = this.#remove(root, box);
-          if (next) this.roots.set(key, next);
-          else this.roots.delete(key);
+          const next = this.#remove(root, minX, minY, minZ, maxX, maxY, maxZ);
+          this.#setRoot(index, next);
+          if (!next) this.liveRoots--;
         }
       }
     }
@@ -127,10 +198,6 @@ class CellOctree {
     return null;
   }
 
-  #rootKey(x, y, z) {
-    return `${Math.floor(x / this.size)},${Math.floor(y / this.size)},${Math.floor(z / this.size)}`;
-  }
-
   #offer(node) {
     const heap = this.buckets[node.level];
     heap.push(node);
@@ -138,7 +205,9 @@ class CellOctree {
     while (index > 0) {
       const parent = (index - 1) >> 1;
       if (CellOctree.#before(heap[parent], heap[index])) break;
-      [heap[parent], heap[index]] = [heap[index], heap[parent]];
+      const swap = heap[parent];
+      heap[parent] = heap[index];
+      heap[index] = swap;
       index = parent;
     }
   }
@@ -156,70 +225,85 @@ class CellOctree {
       if (left < heap.length && CellOctree.#before(heap[left], heap[first])) first = left;
       if (right < heap.length && CellOctree.#before(heap[right], heap[first])) first = right;
       if (first === index) break;
-      [heap[index], heap[first]] = [heap[first], heap[index]];
+      const swap = heap[index];
+      heap[index] = heap[first];
+      heap[first] = swap;
       index = first;
     }
   }
 
   static #before(a, b) {
-    return a.y < b.y || (a.y === b.y && (a.z < b.z || (a.z === b.z && a.x <= b.x)));
+    const ay = a.y;
+    const by = b.y;
+    if (ay !== by) return ay < by;
+    const az = a.z;
+    const bz = b.z;
+    if (az !== bz) return az < bz;
+    return a.x <= b.x;
   }
 
-  #add(node, cell) {
-    if (cell.level < node.minLevel) node.minLevel = cell.level;
-    if (cell.level === node.level) {
+  #add(node, level, x, y, z) {
+    if (level < node.minLevel) node.minLevel = level;
+    if (level === node.level) {
       node.full = true;
       node.children = null;
       this.#offer(node);
       return;
     }
-    const half = 1 << (node.level - 1);
-    const index = (cell.x >= node.x + half ? 1 : 0)
-      | (cell.y >= node.y + half ? 2 : 0)
-      | (cell.z >= node.z + half ? 4 : 0);
-    if (!node.children) node.children = new Array(8).fill(null);
-    let child = node.children[index];
+    const half = node.size >> 1;
+    const index = (x >= node.x + half ? 1 : 0)
+      | (y >= node.y + half ? 2 : 0)
+      | (z >= node.z + half ? 4 : 0);
+    let children = node.children;
+    if (!children) children = node.children = EMPTY_SLOTS();
+    let child = children[index];
     if (!child) {
-      child = {
-        level: node.level - 1,
-        x: node.x + ((index & 1) ? half : 0),
-        y: node.y + ((index & 2) ? half : 0),
-        z: node.z + ((index & 4) ? half : 0),
-        full: false,
-        children: null,
-        minLevel: Infinity,
-        active: true
-      };
-      node.children[index] = child;
+      child = makeNode(
+        node.level - 1,
+        node.x + ((index & 1) ? half : 0),
+        node.y + ((index & 2) ? half : 0),
+        node.z + ((index & 4) ? half : 0),
+        false,
+        Infinity
+      );
+      children[index] = child;
     }
-    if (!child.full) this.#add(child, cell);
+    if (!child.full) this.#add(child, level, x, y, z);
   }
 
-  #covered(node, box) {
-    const size = 1 << node.level;
-    if (disjoint(node, size, box)) return true;
+  #covered(node, minX, minY, minZ, maxX, maxY, maxZ) {
+    const size = node.size;
+    const x = node.x;
+    const y = node.y;
+    const z = node.z;
+    if (x >= maxX || x + size <= minX || y >= maxY || y + size <= minY
+      || z >= maxZ || z + size <= minZ) return true;
     if (node.full) return true;
-    if (!node.children) return false;
+    const children = node.children;
+    if (!children) return false;
     const half = size >> 1;
     for (let index = 0; index < 8; index++) {
-      const x = node.x + ((index & 1) ? half : 0);
-      const y = node.y + ((index & 2) ? half : 0);
-      const z = node.z + ((index & 4) ? half : 0);
-      // An empty child the box never touches leaves the box covered.
-      if (x >= box.maxX || x + half <= box.minX
-        || y >= box.maxY || y + half <= box.minY
-        || z >= box.maxZ || z + half <= box.minZ) continue;
-      const child = node.children[index];
-      if (!child || !this.#covered(child, box)) return false;
+      const cx = x + ((index & 1) ? half : 0);
+      const cy = y + ((index & 2) ? half : 0);
+      const cz = z + ((index & 4) ? half : 0);
+      if (cx >= maxX || cx + half <= minX || cy >= maxY || cy + half <= minY
+        || cz >= maxZ || cz + half <= minZ) continue;
+      const child = children[index];
+      if (!child || !this.#covered(child, minX, minY, minZ, maxX, maxY, maxZ)) return false;
     }
     return true;
   }
 
-  #remove(node, box) {
+  #remove(node, minX, minY, minZ, maxX, maxY, maxZ) {
     if (!node) return null;
-    const size = 1 << node.level;
-    if (disjoint(node, size, box)) return node;
-    if (inside(node, size, box)) {
+    const size = node.size;
+    const x = node.x;
+    const y = node.y;
+    const z = node.z;
+    if (x >= maxX || x + size <= minX || y >= maxY || y + size <= minY
+      || z >= maxZ || z + size <= minZ) return node;
+    if (x >= minX && x + size <= maxX && y >= minY && y + size <= maxY
+      && z >= minZ && z + size <= maxZ) {
       this.#deactivate(node);
       return null;
     }
@@ -233,38 +317,39 @@ class CellOctree {
       const originalLevel = node.minLevel;
       const children = new Array(8);
       for (let index = 0; index < 8; index++) {
-        children[index] = {
-          level: node.level - 1,
-          x: node.x + ((index & 1) ? half : 0),
-          y: node.y + ((index & 2) ? half : 0),
-          z: node.z + ((index & 4) ? half : 0),
-          full: true,
-          children: null,
-          minLevel: originalLevel,
-          active: true
-        };
+        children[index] = makeNode(
+          node.level - 1,
+          x + ((index & 1) ? half : 0),
+          y + ((index & 2) ? half : 0),
+          z + ((index & 4) ? half : 0),
+          true,
+          originalLevel
+        );
         this.#offer(children[index]);
       }
-      node = {
-        level: node.level, x: node.x, y: node.y, z: node.z,
-        full: false, children, minLevel: originalLevel, active: true
-      };
+      node = makeNode(node.level, x, y, z, false, originalLevel);
+      node.children = children;
     }
-    if (!node.children) {
+    const oldChildren = node.children;
+    if (!oldChildren) {
       node.active = false;
       return null;
     }
     let empty = 0;
     let full = 0;
+    let anyFull = null;
     let minLevel = Infinity;
     for (let index = 0; index < 8; index++) {
-      const child = this.#remove(node.children[index], box);
-      node.children[index] = child;
+      const child = this.#remove(oldChildren[index], minX, minY, minZ, maxX, maxY, maxZ);
+      oldChildren[index] = child;
       if (!child) {
         empty++;
         continue;
       }
-      if (child.full) full++;
+      if (child.full) {
+        full++;
+        anyFull = child;
+      }
       if (child.minLevel < minLevel) minLevel = child.minLevel;
     }
     if (empty === 8) {
@@ -272,12 +357,9 @@ class CellOctree {
       return null;
     }
     if (full === 8) {
-      for (const child of node.children) child.active = false;
+      for (const child of oldChildren) child.active = false;
       node.active = false;
-      const collapsed = {
-        level: node.level, x: node.x, y: node.y, z: node.z,
-        full: true, children: null, minLevel, active: true
-      };
+      const collapsed = makeNode(node.level, x, y, z, true, minLevel);
       this.#offer(collapsed);
       return collapsed;
     }
@@ -289,9 +371,14 @@ class CellOctree {
   #deactivate(node) {
     if (!node) return;
     node.active = false;
-    if (node.children) for (const child of node.children) this.#deactivate(child);
+    const children = node.children;
+    if (children) for (const child of children) this.#deactivate(child);
   }
 }
+
+const AXIS_X = 0;
+const AXIS_Y = 1;
+const AXIS_Z = 2;
 
 export class MixelPacker {
   constructor(partition, { bounds = null } = {}) {
@@ -312,21 +399,16 @@ export class MixelPacker {
   /** Pack occupied Plancks, or only those inside the bounds, into Mixels. */
   pack() {
     const groups = new Map();
-    const collect = cell => {
-      const colour = cell.boxel.colour;
-      let cells = groups.get(colour);
-      if (!cells) {
-        cells = [];
-        groups.set(colour, cells);
-      }
-      const address = cell.address;
-      this.#addClippedCells(cells, address.level, address.minX, address.minY, address.minZ);
-    };
     if (this.bounds) {
       const b = this.bounds;
-      this.partition.forEachUniformCellIn(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, collect);
+      this.partition.forEachUniformCellInRaw(
+        b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ,
+        (level, x, y, z, boxel) => this.#collect(groups, level, x, y, z, boxel)
+      );
     } else {
-      this.partition.forEachUniformCell(collect);
+      this.partition.forEachUniformCellRaw(
+        (level, x, y, z, boxel) => this.#collect(groups, level, x, y, z, boxel)
+      );
     }
 
     const mixels = [];
@@ -334,7 +416,7 @@ export class MixelPacker {
       const remaining = new CellOctree(cells);
       while (!remaining.empty) {
         const seed = remaining.pickSeed();
-        const step = 1 << seed.level;
+        const step = seed.size;
         const prism = {
           minX: seed.x,
           minY: seed.y,
@@ -344,8 +426,10 @@ export class MixelPacker {
           length: step
         };
         this.#grow(prism, step, remaining);
-        const box = this.#box(prism);
-        remaining.remove(box);
+        remaining.remove(
+          prism.minX, prism.minY, prism.minZ,
+          prism.minX + prism.width, prism.minY + prism.height, prism.minZ + prism.length
+        );
         mixels.push(new Mixel(
           CellAddress.planck(prism.minX, prism.minY, prism.minZ),
           prism.width,
@@ -360,116 +444,131 @@ export class MixelPacker {
     return mixels;
   }
 
+  /** Add one visited uniform cell to its colour group, clipped to the bounds. */
+  #collect(groups, level, x, y, z, boxel) {
+    const colour = boxel.colour;
+    let cells = groups.get(colour);
+    if (!cells) {
+      cells = [];
+      groups.set(colour, cells);
+    }
+    if (!this.bounds) {
+      cells.push(level, x, y, z);
+      return;
+    }
+    this.#addClipped(cells, level, x, y, z);
+  }
+
+  #addClipped(cells, level, x, y, z) {
+    const b = this.bounds;
+    const size = 1 << level;
+    if (x >= b.minX && x + size <= b.maxX && y >= b.minY && y + size <= b.maxY
+      && z >= b.minZ && z + size <= b.maxZ) {
+      cells.push(level, x, y, z);
+      return;
+    }
+    if (x + size <= b.minX || x >= b.maxX || y + size <= b.minY || y >= b.maxY
+      || z + size <= b.minZ || z >= b.maxZ) return;
+    if (level === 0) {
+      cells.push(0, x, y, z);
+      return;
+    }
+    const half = size >> 1;
+    const childLevel = level - 1;
+    for (let index = 0; index < 8; index++) {
+      this.#addClipped(
+        cells,
+        childLevel,
+        x + ((index & 1) ? half : 0),
+        y + ((index & 2) ? half : 0),
+        z + ((index & 4) ? half : 0)
+      );
+    }
+  }
+
+  /** Covered probe of one slab growing out of the prism on an axis and sign. */
+  #probe(remaining, axis, sign, amount, prism) {
+    const minX = prism.minX;
+    const minY = prism.minY;
+    const minZ = prism.minZ;
+    const maxX = minX + prism.width;
+    const maxY = minY + prism.height;
+    const maxZ = minZ + prism.length;
+    if (axis === AXIS_X) {
+      return sign > 0
+        ? remaining.isCovered(maxX, minY, minZ, maxX + amount, maxY, maxZ)
+        : remaining.isCovered(minX - amount, minY, minZ, minX, maxY, maxZ);
+    }
+    if (axis === AXIS_Y) {
+      return sign > 0
+        ? remaining.isCovered(minX, maxY, minZ, maxX, maxY + amount, maxZ)
+        : remaining.isCovered(minX, minY - amount, minZ, maxX, minY, maxZ);
+    }
+    return sign > 0
+      ? remaining.isCovered(minX, minY, maxZ, maxX, maxY, maxZ + amount)
+      : remaining.isCovered(minX, minY, minZ - amount, maxX, maxY, minZ);
+  }
+
   /**
-   * Add a uniform cube to a packing group, clipped to the packer bounds and
-   * split into smaller aligned cubes where the bounds cut the cube.
+   * How far one face can grow: doubling while covered, halving when the
+   * seed step is already blocked, then a binary search for the last covered
+   * amount.
    */
-  #addClippedCells(cells, level, x, y, z) {
-    const clip = (cubeLevel, cx, cy, cz) => {
-      const size = 1 << cubeLevel;
-      let minX = cx, maxX = cx + size;
-      let minY = cy, maxY = cy + size;
-      let minZ = cz, maxZ = cz + size;
-      if (this.bounds) {
-        minX = Math.max(minX, this.bounds.minX);
-        maxX = Math.min(maxX, this.bounds.maxX);
-        minY = Math.max(minY, this.bounds.minY);
-        maxY = Math.min(maxY, this.bounds.maxY);
-        minZ = Math.max(minZ, this.bounds.minZ);
-        maxZ = Math.min(maxZ, this.bounds.maxZ);
-        if (minX >= maxX || minY >= maxY || minZ >= maxZ) return;
-        if (minX === cx && maxX === cx + size && minY === cy && maxY === cy + size
-          && minZ === cz && maxZ === cz + size) {
-          cells.push({ level: cubeLevel, x: cx, y: cy, z: cz });
-          return;
+  #maxAmount(remaining, axis, sign, step, prism) {
+    let good = 0;
+    let bad = 0;
+    if (this.#probe(remaining, axis, sign, step, prism)) {
+      good = step;
+      let amount = step * 2;
+      for (;;) {
+        if (this.#probe(remaining, axis, sign, amount, prism)) {
+          good = amount;
+          amount *= 2;
+        } else {
+          bad = amount;
+          break;
         }
-        if (cubeLevel === 0) {
-          cells.push({ level: 0, x: cx, y: cy, z: cz });
-          return;
+        if (amount > 1 << 22) {
+          bad = amount;
+          break;
         }
-      } else {
-        cells.push({ level: cubeLevel, x: cx, y: cy, z: cz });
-        return;
       }
-      const half = size >> 1;
-      for (let index = 0; index < 8; index++) {
-        clip(
-          cubeLevel - 1,
-          cx + ((index & 1) ? half : 0),
-          cy + ((index & 2) ? half : 0),
-          cz + ((index & 4) ? half : 0)
-        );
+    } else {
+      bad = step;
+      for (let amount = step >> 1; amount >= 1; amount >>= 1) {
+        if (this.#probe(remaining, axis, sign, amount, prism)) {
+          good = amount;
+          break;
+        }
+        bad = amount;
       }
-    };
-    clip(level, x, y, z);
+      if (good === 0) return 0;
+    }
+    while (bad - good > 1) {
+      const mid = (good + bad) >> 1;
+      if (this.#probe(remaining, axis, sign, mid, prism)) good = mid;
+      else bad = mid;
+    }
+    return good;
   }
 
-  #box(prism) {
-    return {
-      minX: prism.minX,
-      minY: prism.minY,
-      minZ: prism.minZ,
-      maxX: prism.minX + prism.width,
-      maxY: prism.minY + prism.height,
-      maxZ: prism.minZ + prism.length
-    };
-  }
-
-  /** Grow the prism by the largest covered slab until no face can grow. */
+  /** Grow the prism until no face reaches more unclaimed material. */
   #grow(prism, step, remaining) {
-    const slab = (minX, minY, minZ, width, height, length) => ({
-      minX,
-      minY,
-      minZ,
-      maxX: minX + width,
-      maxY: minY + height,
-      maxZ: minZ + length
-    });
     let grown = true;
     while (grown) {
       grown = false;
-      let best = null;
-      const consider = (box, gain, apply) => {
-        if (gain <= (best ? best.gain : -1)) return;
-        if (!remaining.isCovered(box)) return;
-        best = { gain, apply };
-      };
-      for (let amount = step; amount >= 1; amount = amount === 1 ? 0 : Math.max(1, amount >> 1)) {
-        consider(
-          slab(prism.minX + prism.width, prism.minY, prism.minZ, amount, prism.height, prism.length),
-          amount * prism.height * prism.length,
-          () => { prism.width += amount; }
-        );
-        consider(
-          slab(prism.minX - amount, prism.minY, prism.minZ, amount, prism.height, prism.length),
-          amount * prism.height * prism.length,
-          () => { prism.minX -= amount; prism.width += amount; }
-        );
-        consider(
-          slab(prism.minX, prism.minY, prism.minZ + prism.length, prism.width, prism.height, amount),
-          amount * prism.width * prism.height,
-          () => { prism.length += amount; }
-        );
-        consider(
-          slab(prism.minX, prism.minY, prism.minZ - amount, prism.width, prism.height, amount),
-          amount * prism.width * prism.height,
-          () => { prism.minZ -= amount; prism.length += amount; }
-        );
-        consider(
-          slab(prism.minX, prism.minY + prism.height, prism.minZ, prism.width, amount, prism.length),
-          amount * prism.width * prism.length,
-          () => { prism.height += amount; }
-        );
-        consider(
-          slab(prism.minX, prism.minY - amount, prism.minZ, prism.width, amount, prism.length),
-          amount * prism.width * prism.length,
-          () => { prism.minY -= amount; prism.height += amount; }
-        );
-      }
-      if (best) {
-        best.apply();
-        grown = true;
-      }
+      let amount = this.#maxAmount(remaining, AXIS_X, 1, step, prism);
+      if (amount > 0) { prism.width += amount; grown = true; }
+      amount = this.#maxAmount(remaining, AXIS_X, -1, step, prism);
+      if (amount > 0) { prism.minX -= amount; prism.width += amount; grown = true; }
+      amount = this.#maxAmount(remaining, AXIS_Z, 1, step, prism);
+      if (amount > 0) { prism.length += amount; grown = true; }
+      amount = this.#maxAmount(remaining, AXIS_Z, -1, step, prism);
+      if (amount > 0) { prism.minZ -= amount; prism.length += amount; grown = true; }
+      amount = this.#maxAmount(remaining, AXIS_Y, 1, step, prism);
+      if (amount > 0) { prism.height += amount; grown = true; }
+      amount = this.#maxAmount(remaining, AXIS_Y, -1, step, prism);
+      if (amount > 0) { prism.minY -= amount; prism.height += amount; grown = true; }
     }
   }
 }

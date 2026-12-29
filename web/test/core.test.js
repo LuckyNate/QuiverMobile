@@ -85,11 +85,11 @@ test('Planck has an integer address and one occupied bit', () => {
   assert.throws(() => Planck.at(0.5, 0, 0), TypeError);
 });
 
-test('Planck scale is 50 Plancks per metre', () => {
-  assert.equal(PLANCKS_PER_METRE, 50);
-  assert.equal(PLANCK_METRES, 0.02);
-  assert.equal(PLANCK_VOLUME_M3, 0.02 ** 3);
-  assert.equal(SPAN_METRES, 20.48);
+test('Planck scale is 100 Plancks per metre', () => {
+  assert.equal(PLANCKS_PER_METRE, 100);
+  assert.equal(PLANCK_METRES, 0.01);
+  assert.equal(PLANCK_VOLUME_M3, 0.01 ** 3);
+  assert.equal(SPAN_METRES, 10.24);
   assert.equal(SPAN_PLANCKS, 1024);
 });
 

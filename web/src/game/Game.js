@@ -2,7 +2,7 @@
  * Game — the app shell: streams seeded terrain around the player, drives the
  * third-person avatar and camera, and renders each frame.
  */
-import { PLANCK_METRES } from '../core/constants.js';
+import { PLANCKS_PER_METRE, PLANCK_METRES } from '../core/constants.js';
 import { PlanckPartition } from '../core/PlanckPartition.js';
 import { MixelPacker } from '../core/MixelPacker.js';
 import { AvatarPicker } from '../avatar/AvatarPicker.js';
@@ -14,10 +14,10 @@ import { TerrainStreamer } from '../terrain/TerrainStreamer.js';
 import { Player } from './Player.js';
 
 const TERRAIN_SEED = 1337;
-const CHUNK_SIZE = 256;
+const CHUNK_SIZE = Math.round(5.12 * PLANCKS_PER_METRE);
 const STREAM_RADIUS = 2;
-const LOD_STEP = 16;
-const TILE_SIZE = 128;
+const LOD_STEP = Math.round(0.32 * PLANCKS_PER_METRE);
+const TILE_SIZE = Math.round(2.56 * PLANCKS_PER_METRE);
 const TERRAIN_PACK_BUDGET_MS = 10;
 const VIEW_DISTANCE = 64 / PLANCK_METRES;
 const START_X = 0.5;
@@ -37,11 +37,11 @@ export class Game {
     this.partition = new PlanckPartition();
     this.biome = new Biome({
       name: 'Meadow',
-      minHeight: 24,
-      maxHeight: 360,
+      minHeight: Math.round(0.48 * PLANCKS_PER_METRE),
+      maxHeight: Math.round(7.2 * PLANCKS_PER_METRE),
       elevation: 0.5,
       relief: 0.7,
-      featureSize: 4096,
+      featureSize: Math.round(81.92 * PLANCKS_PER_METRE),
       octaves: 6,
       persistence: 0.5,
       lacunarity: 2,
@@ -76,7 +76,6 @@ export class Game {
     this.viewport = new Viewport(this.canvas);
     this.renderer = new MixelRenderer(this.viewport.gl);
     this.pendingTerrainTiles = new Set(this.streamer.dirtyTiles);
-    this.#processTerrainTiles(Infinity);
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
@@ -136,7 +135,7 @@ export class Game {
     const noise = this.streamer.noise;
     const startX = Math.floor(START_X / PLANCK_METRES);
     const startZ = Math.floor(START_Z / PLANCK_METRES);
-    const step = 64;
+    const step = Math.round(1.28 * PLANCKS_PER_METRE);
     const reach = 8;
     let best = { x: START_X, z: START_Z, score: Infinity };
     for (let dz = -reach; dz <= reach; dz++) {

@@ -55,7 +55,7 @@ export class PlanckPartition {
           let root = this.spans.get(key);
           if (!root) {
             if (boxel === null) continue;
-            root = new OctreeCell(new CellAddress(SPAN_BITS, sx, sy, sz));
+            root = new OctreeCell(SPAN_BITS, sx * SPAN_PLANCKS, sy * SPAN_PLANCKS, sz * SPAN_PLANCKS);
             this.spans.set(key, root);
           }
           const x0 = Math.max(minX, sx * SPAN_PLANCKS);
@@ -99,12 +99,87 @@ export class PlanckPartition {
       let root = this.spans.get(key);
       if (!root) {
         if (boxel === null) continue;
-        root = new OctreeCell(new CellAddress(SPAN_BITS, sx, sy, sz));
+        root = new OctreeCell(SPAN_BITS, sx * SPAN_PLANCKS, sy * SPAN_PLANCKS, sz * SPAN_PLANCKS);
         this.spans.set(key, root);
       }
       const sy0 = Math.max(y0, sy * SPAN_PLANCKS);
       const syEnd = Math.min(y1, (sy + 1) * SPAN_PLANCKS);
       if (root.assignColumn(x, z, sy0, syEnd, boxel)) changed = true;
+      if (root.isUniform && root.isEmpty) this.spans.delete(key);
+    }
+    return changed;
+  }
+
+  /**
+   * Assign two stacked Boxels to the one-Planck column [x, x+1) x [y0, y1)
+   * x [z, z+1): lowerBoxel below lowerEnd and upperBoxel from lowerEnd to y1.
+   * Returns true when any Planck changed its boxel.
+   */
+  assignColumnLayers(x, z, y0, lowerEnd, y1, lowerBoxel, upperBoxel) {
+    if (!Number.isInteger(x) || !Number.isInteger(z) || !Number.isInteger(y0)
+      || !Number.isInteger(y1) || !Number.isInteger(lowerEnd))
+      throw new TypeError('Column bounds must be integers');
+    if (y0 >= y1) throw new RangeError('Column bounds must be non-empty');
+    for (const boxel of [lowerBoxel, upperBoxel]) {
+      if (boxel !== null && !(boxel instanceof Boxel))
+        throw new TypeError('Volume assignment must be a Boxel or null');
+    }
+    if (lowerBoxel === null && upperBoxel === null) {
+      return this.assignColumn(x, z, y0, y1, null);
+    }
+    let changed = false;
+    const sx = spanIndex(x);
+    const sz = spanIndex(z);
+    const fast = sx >= -65536 && sx < 65536 && sz >= -65536 && sz < 65536;
+    const sy1 = spanIndex(y1 - 1);
+    for (let sy = spanIndex(y0); sy <= sy1; sy++) {
+      const key = fast && sy >= -65536 && sy < 65536
+        ? SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz)
+        : packSpan(sx, sy, sz);
+      let root = this.spans.get(key);
+      if (!root) {
+        root = new OctreeCell(SPAN_BITS, sx * SPAN_PLANCKS, sy * SPAN_PLANCKS, sz * SPAN_PLANCKS);
+        this.spans.set(key, root);
+      }
+      const sy0 = Math.max(y0, sy * SPAN_PLANCKS);
+      const syEnd = Math.min(y1, (sy + 1) * SPAN_PLANCKS);
+      if (root.assignColumnLayers(x, z, sy0, lowerEnd, syEnd, lowerBoxel, upperBoxel)) changed = true;
+      if (root.isUniform && root.isEmpty) this.spans.delete(key);
+    }
+    return changed;
+  }
+
+  /**
+   * Assign two stacked Boxels to an aligned square footprint: Planck box
+   * [minX, minX + size) x [0, y1) x [minZ, minZ + size), with lowerBoxel
+   * below lowerEnd and upperBoxel from lowerEnd to y1.
+   */
+  assignBoxLayers(minX, minZ, size, lowerEnd, y1, lowerBoxel, upperBoxel) {
+    if (lowerEnd <= 0 || lowerEnd >= y1 || lowerBoxel === upperBoxel) {
+      const top = lowerEnd >= y1 ? lowerBoxel : upperBoxel;
+      return this.assignVolume(minX, 0, minZ, minX + size, y1, minZ + size, top);
+    }
+    const sx = spanIndex(minX);
+    const sz = spanIndex(minZ);
+    if (sx !== spanIndex(minX + size - 1) || sz !== spanIndex(minZ + size - 1)) {
+      const lowerChanged = this.assignVolume(minX, 0, minZ, minX + size, lowerEnd, minZ + size, lowerBoxel);
+      const upperChanged = this.assignVolume(minX, lowerEnd, minZ, minX + size, y1, minZ + size, upperBoxel);
+      return lowerChanged || upperChanged;
+    }
+    let changed = false;
+    const sy1 = spanIndex(y1 - 1);
+    for (let sy = 0; sy <= sy1; sy++) {
+      const key = sx >= -65536 && sx < 65536 && sy >= -65536 && sy < 65536 && sz >= -65536 && sz < 65536
+        ? SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz)
+        : packSpan(sx, sy, sz);
+      let root = this.spans.get(key);
+      if (!root) {
+        root = new OctreeCell(SPAN_BITS, sx * SPAN_PLANCKS, sy * SPAN_PLANCKS, sz * SPAN_PLANCKS);
+        this.spans.set(key, root);
+      }
+      const sy0 = sy * SPAN_PLANCKS;
+      const syEnd = Math.min(y1, (sy + 1) * SPAN_PLANCKS);
+      if (root.assignBoxLayers(minX, minZ, size, sy0, lowerEnd, syEnd, lowerBoxel, upperBoxel)) changed = true;
       if (root.isUniform && root.isEmpty) this.spans.delete(key);
     }
     return changed;
@@ -136,6 +211,31 @@ export class PlanckPartition {
   /** Visit every maximal uniform occupied cell in every Span. */
   forEachUniformCell(visit) {
     for (const root of this.spans.values()) root.forEachUniformCell(visit);
+  }
+
+  /** Visit every occupied uniform cell as plain integers: visit(level, x, y, z, boxel). */
+  forEachUniformCellRaw(visit) {
+    for (const root of this.spans.values()) root.forEachUniformCellRaw(visit);
+  }
+
+  /**
+   * Visit every occupied uniform cell in the Planck box with plain integers:
+   * visit(level, minX, minY, minZ, boxel). Cells can extend past the box.
+   */
+  forEachUniformCellInRaw(minX, minY, minZ, maxX, maxY, maxZ, visit) {
+    if (minX >= maxX || minY >= maxY || minZ >= maxZ) return;
+    const bounds = { minX, minY, minZ, maxX, maxY, maxZ };
+    for (let sz = spanIndex(minZ); sz <= spanIndex(maxZ - 1); sz++) {
+      for (let sy = spanIndex(minY); sy <= spanIndex(maxY - 1); sy++) {
+        for (let sx = spanIndex(minX); sx <= spanIndex(maxX - 1); sx++) {
+          const key = sx >= -65536 && sx < 65536 && sy >= -65536 && sy < 65536 && sz >= -65536 && sz < 65536
+            ? SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz)
+            : packSpan(sx, sy, sz);
+          const root = this.spans.get(key);
+          if (root) root.forEachUniformCellInRaw(bounds, visit);
+        }
+      }
+    }
   }
 
   /**

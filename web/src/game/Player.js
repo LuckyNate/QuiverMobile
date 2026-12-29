@@ -15,7 +15,7 @@ export const RUN_SPEED_METRES_PER_SECOND = 5.35;
 export const JUMP_SPEED_METRES_PER_SECOND = 4.4;
 export const GRAVITY_METRES_PER_SECOND2 = 9.8;
 
-const GROUND_SCAN_TOP = 512;
+const GROUND_SCAN_TOP = 1024;
 const EPSILON = 1e-4;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));

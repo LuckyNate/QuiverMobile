@@ -226,23 +226,24 @@ test('TerrainChunk updates only leaves whose LOD changed and reports their tiles
   const partition = new PlanckPartition();
   const biome = new Biome(MEADOW);
   const noise = new Noise2D(9);
+  const scale = PLANCKS_PER_METRE / 50;
   const chunk = new TerrainChunk({
-    cx: 0, cz: 0, size: 512, biome, seed: 9, noise, tileSize: 64
+    cx: 0, cz: 0, size: 512 * scale, biome, seed: 9, noise, tileSize: 64 * scale
   });
-  const first = chunk.update(partition, { focusX: -250, focusZ: -250 });
+  const first = chunk.update(partition, { focusX: -250 * scale, focusZ: -250 * scale });
   assert.equal(first.size, 64);
-  assert.deepEqual([...chunk.update(partition, { focusX: -250, focusZ: -250 })], []);
+  assert.deepEqual([...chunk.update(partition, { focusX: -250 * scale, focusZ: -250 * scale })], []);
   let cellsNear = 0;
   partition.forEachUniformCell(cell => {
-    if (cell.address.minX < 512) cellsNear++;
+    if (cell.address.minX < 512 * scale) cellsNear++;
   });
-  const second = chunk.update(partition, { focusX: -450, focusZ: -250 });
+  const second = chunk.update(partition, { focusX: -450 * scale, focusZ: -250 * scale });
   assert.equal(second.size > 0, true);
   assert.equal(second.size < first.size, true);
   let cellsFar = 0;
   partition.forEachUniformCell(() => { cellsFar++; });
   assert.equal(cellsFar <= cellsNear, true);
-  assert.deepEqual([...chunk.update(partition, { focusX: -450, focusZ: -250 })], []);
+  assert.deepEqual([...chunk.update(partition, { focusX: -450 * scale, focusZ: -250 * scale })], []);
 });
 
 test('TerrainChunk puts Planck cells near the focus and coarser cells far away', () => {
@@ -256,12 +257,13 @@ test('TerrainChunk puts Planck cells near the focus and coarser cells far away',
   const biome = new StepsBiome({
     ...MEADOW, name: 'Steps', minHeight: 16, maxHeight: 28, groundCoverDepth: 1
   });
+  const scale = PLANCKS_PER_METRE / 50;
   const chunk = new TerrainChunk({
-    cx: 0, cz: 0, size: 512, biome, seed: 3, noise: new Noise2D(3), tileSize: 256
+    cx: 0, cz: 0, size: 512 * scale, biome, seed: 3, noise: new Noise2D(3), tileSize: 256 * scale
   });
   const countLevel = (level, minX, minZ, maxX, maxZ) => {
     let count = 0;
-    partition.forEachUniformCellIn(minX, 0, minZ, maxX, biome.maxHeight, maxZ, cell => {
+    partition.forEachUniformCellIn(minX * scale, 0, minZ * scale, maxX * scale, biome.maxHeight, maxZ * scale, cell => {
       if (cell.address.level === level) count++;
     });
     return count;
@@ -275,7 +277,7 @@ test('TerrainChunk puts Planck cells near the focus and coarser cells far away',
   assert.equal(countLevel(1, 104, 104, 190, 190), 0);
   assert.equal(countLevel(0, 240, 240, 300, 300), 0);
 
-  const second = chunk.update(partition, { focusX: 300, focusZ: 300 });
+  const second = chunk.update(partition, { focusX: 300 * scale, focusZ: 300 * scale });
   assert.equal(second.size > 0, true);
   assert.equal(countLevel(0, 260, 260, 300, 300) > 0, true);
   assert.equal(countLevel(0, 0, 0, 40, 40), 0);

@@ -10,12 +10,12 @@
  * The octree level a footprint stops at comes from its nearest distance to
  * the LOD focus (the avatar):
  *
- *   0 to 1 m      level 0   2 cm Boxels  (1 Planck)
- *   1 to 2 m      level 1   4 cm Boxels  (2 Plancks)
- *   2 to 5 m      level 2   8 cm Boxels  (4 Plancks)
- *   5 to 12 m     level 3   16 cm Boxels (8 Plancks)
- *   12 to 24 m    level 4   32 cm Boxels (16 Plancks)
- *   24 m and more level 5   64 cm Boxels (32 Plancks)
+ *   0 to 1 m      level 0   Boxels of 1 Planck
+ *   1 to 2 m      level 1   Boxels of 2 Plancks
+ *   2 to 5 m      level 2   Boxels of 4 Plancks
+ *   5 to 12 m     level 3   Boxels of 8 Plancks
+ *   12 to 24 m    level 4   Boxels of 16 Plancks
+ *   24 m and more level 5   Boxels of 32 Plancks
  *
  * At level 0 a leaf covers one Planck column: its height is the exact
  * heightmap height and every cover Planck holds its own Boxel. A leaf that
@@ -38,6 +38,7 @@ export const TERRAIN_MAX_LOD_LEVEL = TERRAIN_LOD_LEVELS[TERRAIN_LOD_LEVELS.lengt
 
 const OUT_OF_VIEW = -2;
 const MIXED_BAND = -1;
+const LOD_DISTANCE_SQUARED = TERRAIN_LOD_DISTANCES.map(distance => distance * distance);
 
 /** Largest octree level allowed at a horizontal distance in Plancks. */
 export function terrainLevelForDistance(distancePlancks) {
@@ -146,7 +147,7 @@ export class TerrainChunk {
     const biome = this.biome;
     const top = biome.heightAt(x, z, this.noise);
     const boxes = [];
-    if (top <= 0) return { size: 1, boxes };
+    if (top <= 0) return { size: 1, boxes, top: 0 };
     const coverBottom = Math.max(0, top - biome.groundCoverDepth);
     if (coverBottom > 0) {
       boxes.push({
@@ -158,7 +159,7 @@ export class TerrainChunk {
     for (let y = coverBottom; y < top; y++) {
       boxes.push({ minY: y, maxY: y + 1, boxel: biome.boxelAt(x, y, z, top) });
     }
-    return { size: 1, boxes };
+    return { size: 1, boxes, top };
   }
 
   /**
@@ -169,19 +170,19 @@ export class TerrainChunk {
     const biome = this.biome;
     const size = 1 << node.level;
     const far = size - 1;
-    const xs = [node.x, node.x + far, node.x, node.x + far];
-    const zs = [node.z, node.z, node.z + far, node.z + far];
-    let topSum = 0;
-    for (let corner = 0; corner < 4; corner++) {
-      topSum += biome.heightAt(xs[corner], zs[corner], this.noise);
-    }
+    const x0 = node.x;
+    const z0 = node.z;
+    const topSum = biome.heightAt(x0, z0, this.noise)
+      + biome.heightAt(x0 + far, z0, this.noise)
+      + biome.heightAt(x0, z0 + far, this.noise)
+      + biome.heightAt(x0 + far, z0 + far, this.noise);
     const average = topSum / 4;
     const limit = biome.maxHeight - (biome.maxHeight % size);
     let top = Math.round(average / size) * size;
     if (top > limit) top = limit;
     if (top < size && biome.maxHeight >= size) top = size;
     const boxes = [];
-    if (top <= 0) return { size, boxes };
+    if (top <= 0) return { size, boxes, top: 0 };
     const coverCells = Math.max(1, Math.round(biome.groundCoverDepth / size));
     const coverBottom = Math.max(0, top - coverCells * size);
     if (coverBottom > 0) {
@@ -196,47 +197,63 @@ export class TerrainChunk {
       maxY: top,
       boxel: boxelFor(biome.groundCoverColour)
     });
-    return { size, boxes };
+    return { size, boxes, top };
   }
 
   #markTiles(x, z, size, context) {
-    const minTx = Math.floor(x / this.tileSize);
-    const maxTx = Math.floor((x + size - 1) / this.tileSize);
-    const minTz = Math.floor(z / this.tileSize);
-    const maxTz = Math.floor((z + size - 1) / this.tileSize);
+    const tileSize = this.tileSize;
+    const minTx = Math.floor(x / tileSize);
+    const maxTx = Math.floor((x + size - 1) / tileSize);
+    const minTz = Math.floor(z / tileSize);
+    const maxTz = Math.floor((z + size - 1) / tileSize);
+    if (minTx === maxTx && minTz === maxTz) {
+      context.tiles.add(tileKey(minTx, minTz));
+      return;
+    }
     for (let tz = minTz; tz <= maxTz; tz++) {
       for (let tx = minTx; tx <= maxTx; tx++) context.tiles.add(tileKey(tx, tz));
     }
   }
 
   #emitLeaf(node, leaf, context) {
-    const { partition } = context;
+    const partition = context.partition;
+    const boxes = leaf.boxes;
+    const x = node.x;
+    const z = node.z;
     if (leaf.size === 1) {
-      for (const box of leaf.boxes) partition.assignColumn(node.x, node.z, box.minY, box.maxY, box.boxel);
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        partition.assignColumn(x, z, box.minY, box.maxY, box.boxel);
+      }
     } else {
-      for (const box of leaf.boxes) {
-        partition.assignVolume(
-          node.x, box.minY, node.z,
-          node.x + leaf.size, box.maxY, node.z + leaf.size,
-          box.boxel
-        );
+      const size = leaf.size;
+      if (boxes.length === 2 && boxes[0].minY === 0) {
+        partition.assignBoxLayers(x, z, size, boxes[0].maxY, boxes[1].maxY, boxes[0].boxel, boxes[1].boxel);
+      } else {
+        for (let i = 0; i < boxes.length; i++) {
+          const box = boxes[i];
+          partition.assignVolume(
+            x, box.minY, z,
+            x + size, box.maxY, z + size,
+            box.boxel
+          );
+        }
       }
     }
     node.leaf = leaf;
-    this.#markTiles(node.x, node.z, leaf.size, context);
+    this.#markTiles(x, z, leaf.size, context);
   }
 
   #clearLeaf(node, context) {
     const leaf = node.leaf;
     if (!leaf) return;
-    if (leaf.boxes.length > 0) {
-      const top = leaf.boxes[leaf.boxes.length - 1].maxY;
+    if (leaf.top > 0) {
       if (leaf.size === 1) {
-        context.partition.assignColumn(node.x, node.z, 0, top, null);
+        context.partition.assignColumn(node.x, node.z, 0, leaf.top, null);
       } else {
         context.partition.assignVolume(
           node.x, 0, node.z,
-          node.x + leaf.size, top, node.z + leaf.size,
+          node.x + leaf.size, leaf.top, node.z + leaf.size,
           null
         );
       }
@@ -245,40 +262,137 @@ export class TerrainChunk {
     this.#markTiles(node.x, node.z, leaf.size, context);
   }
 
+  /**
+   * Clear every leaf below `node.children` in one volume write, mark their
+   * tiles and drop the children. Returns true when a leaf was present.
+   */
+  #collapseChildren(node, context) {
+    let top = 0;
+    let any = false;
+    const stack = [];
+    for (const child of node.children) stack.push(child);
+    while (stack.length > 0) {
+      const current = stack.pop();
+      const leaf = current.leaf;
+      if (leaf) {
+        any = true;
+        if (leaf.top > top) top = leaf.top;
+        this.#markTiles(current.x, current.z, leaf.size, context);
+      }
+      if (current.children) {
+        for (const child of current.children) stack.push(child);
+      }
+    }
+    if (top > 0) {
+      const size = 1 << node.level;
+      context.partition.assignVolume(
+        node.x, 0, node.z,
+        node.x + size, top, node.z + size,
+        null
+      );
+    }
+    node.children = null;
+    return any;
+  }
+
   #removeSubtree(node, context) {
     if (node.leaf) this.#clearLeaf(node, context);
-    if (node.children) {
-      for (const child of node.children) this.#removeSubtree(child, context);
-      node.children = null;
-    }
+    if (node.children) this.#collapseChildren(node, context);
     node.applied = OUT_OF_VIEW;
+  }
+
+  /** Clear the thin volume between a new leaf top and the old terrain top. */
+  #clearAbove(x, z, size, fromY, toY, context) {
+    if (toY <= fromY) return;
+    context.partition.assignVolume(x, fromY, z, x + size, toY, z + size, null);
+  }
+
+  /**
+   * Replace a node's children with its own leaf. The new leaf overwrites the
+   * shared volume; only old material above its top is cleared.
+   */
+  #replaceChildrenWithLeaf(node, context) {
+    const oldLeaves = [];
+    const stack = [];
+    for (const child of node.children) stack.push(child);
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current.leaf) oldLeaves.push(current.leaf, current.x, current.z);
+      if (current.children) for (const child of current.children) stack.push(child);
+    }
+    node.children = null;
+    if (node.leaf === null) {
+      const leaf = node.level === 0 ? this.#planckLeaf(node.x, node.z) : this.#averagedLeaf(node);
+      this.#emitLeaf(node, leaf, context);
+    }
+    const top = node.leaf.top;
+    for (let i = 0; i < oldLeaves.length; i += 3) {
+      const oldLeaf = oldLeaves[i];
+      if (oldLeaf.top > top) {
+        this.#clearAbove(oldLeaves[i + 1], oldLeaves[i + 2], oldLeaf.size, top, oldLeaf.top, context);
+      }
+    }
+  }
+
+  /**
+   * After a leaf split into finer leaves, clear the old leaf material that
+   * the new leaves do not overwrite: the volume above each new leaf top and
+   * any footprint with no leaf at all (out of view).
+   */
+  #clearSplitResidual(node, oldTop, context) {
+    if (oldTop <= 0) return;
+    const stack = [];
+    for (const child of node.children) stack.push(child);
+    while (stack.length > 0) {
+      const current = stack.pop();
+      const leaf = current.leaf;
+      if (leaf) {
+        if (oldTop > leaf.top) {
+          this.#clearAbove(current.x, current.z, leaf.size, leaf.top, oldTop, context);
+        }
+        continue;
+      }
+      if (current.children) {
+        for (const child of current.children) stack.push(child);
+        continue;
+      }
+      const size = 1 << current.level;
+      context.partition.assignVolume(current.x, 0, current.z, current.x + size, oldTop, current.z + size, null);
+    }
   }
 
   #sync(node, context) {
     const size = 1 << node.level;
-    const nearDx = Math.max(node.x - context.focusX, 0, context.focusX - (node.x + size));
-    const nearDz = Math.max(node.z - context.focusZ, 0, context.focusZ - (node.z + size));
-    const near = Math.hypot(nearDx, nearDz);
-    if (near > context.viewDistance) {
+    const focusX = context.focusX;
+    const focusZ = context.focusZ;
+    const nearDx = Math.max(node.x - focusX, 0, focusX - (node.x + size));
+    const nearDz = Math.max(node.z - focusZ, 0, focusZ - (node.z + size));
+    const nearSquared = nearDx * nearDx + nearDz * nearDz;
+    const viewSquared = context.viewDistance === Infinity ? Infinity : context.viewDistance * context.viewDistance;
+    if (nearSquared > viewSquared) {
       if (node.leaf || node.children) this.#removeSubtree(node, context);
       node.applied = OUT_OF_VIEW;
       return;
     }
-    const farDx = Math.max(Math.abs(node.x - context.focusX), Math.abs(node.x + size - context.focusX));
-    const farDz = Math.max(Math.abs(node.z - context.focusZ), Math.abs(node.z + size - context.focusZ));
-    const far = Math.hypot(farDx, farDz);
-    const band = terrainLevelForDistance(near);
-    const farBand = terrainLevelForDistance(far);
-    const insideView = far <= context.viewDistance;
+    const farDx = Math.max(Math.abs(node.x - focusX), Math.abs(node.x + size - focusX));
+    const farDz = Math.max(Math.abs(node.z - focusZ), Math.abs(node.z + size - focusZ));
+    const farSquared = farDx * farDx + farDz * farDz;
+    let band = TERRAIN_MAX_LOD_LEVEL;
+    for (let i = 0; i < LOD_DISTANCE_SQUARED.length; i++) {
+      if (nearSquared <= LOD_DISTANCE_SQUARED[i]) { band = TERRAIN_LOD_LEVELS[i]; break; }
+    }
+    let farBand = TERRAIN_MAX_LOD_LEVEL;
+    for (let i = 0; i < LOD_DISTANCE_SQUARED.length; i++) {
+      if (farSquared <= LOD_DISTANCE_SQUARED[i]) { farBand = TERRAIN_LOD_LEVELS[i]; break; }
+    }
+    const insideView = farSquared <= viewSquared;
     const wholeBand = insideView && band === farBand;
     if (wholeBand && node.applied === band) return;
 
     if (node.level <= band) {
       if (node.children) {
-        for (const child of node.children) this.#removeSubtree(child, context);
-        node.children = null;
-      }
-      if (node.leaf === null) {
+        this.#replaceChildrenWithLeaf(node, context);
+      } else if (node.leaf === null) {
         const leaf = node.level === 0 ? this.#planckLeaf(node.x, node.z) : this.#averagedLeaf(node);
         this.#emitLeaf(node, leaf, context);
       }
@@ -286,7 +400,11 @@ export class TerrainChunk {
       return;
     }
 
-    if (node.leaf) this.#clearLeaf(node, context);
+    const oldLeaf = node.leaf;
+    if (oldLeaf) {
+      node.leaf = null;
+      this.#markTiles(node.x, node.z, oldLeaf.size, context);
+    }
     if (!node.children) {
       const half = size >> 1;
       const level = node.level - 1;
@@ -298,6 +416,7 @@ export class TerrainChunk {
       ];
     }
     for (const child of node.children) this.#sync(child, context);
+    if (oldLeaf) this.#clearSplitResidual(node, oldLeaf.top, context);
     node.applied = wholeBand ? band : MIXED_BAND;
   }
 }
