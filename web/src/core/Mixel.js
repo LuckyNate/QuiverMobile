@@ -1,20 +1,19 @@
 /**
- * Mixel — the largest contiguous rectangular prism of similar material,
- * a block of 3D pixels.
+ * Mixel — a contiguous rectangular prism of Boxels of the same material.
  *
- * Material is the Boxel colour. A Mixel has one integer Planck address
- * (its minimum corner), 3D integer extents in Plancks (width on X, height
- * on Y, length on Z) and a texture that carries the brightness of the
- * underlying Boxels, matched per boxel face. Its half-open box is
- * [x, x + width) x [y, y + height) x [z, z + length).
- * A Mixel is a record of volume, not a mesh: it has no faces or surface.
+ * A Mixel is made of many Boxels that share one PBR material (for now one
+ * colour). It has one Planck address (its minimum corner), that colour and
+ * x, y, z extents in Plancks: width on X, height on Y and length on Z.
+ * Its half-open box is [x, x + width) x [y, y + height) x [z, z + length).
+ * Mixels greedily take the largest volumes of the Boxel grid so the fewest
+ * Mixels are drawn. The smallest Mixel is a single leftover Boxel. A Mixel
+ * is a volume of colour, with no albedo texture and no triangle surface.
  */
 import { PLANCK_METRES, PLANCK_VOLUME_M3 } from './constants.js';
 import { CellAddress } from './CellAddress.js';
-import { MixelTexture } from './MixelTexture.js';
 
 export class Mixel {
-  constructor(address, width, height, length, colour, texture) {
+  constructor(address, width, height, length, colour) {
     if (!(address instanceof CellAddress) || address.level !== 0)
       throw new TypeError('Mixel address must be a Planck CellAddress');
     for (const extent of [width, height, length]) {
@@ -23,30 +22,22 @@ export class Mixel {
     }
     if (!Number.isInteger(colour) || colour < 0 || colour > 0xffffff)
       throw new RangeError('Mixel colour must be an integer in [0, 0xFFFFFF]');
-    if (!(texture instanceof MixelTexture))
-      throw new TypeError('Mixel texture must be a MixelTexture');
-    const step = texture.cellSize;
-    const covers = (extent, texels) => texels * step >= extent && (texels - 1) * step < extent;
-    if (!covers(width, texture.width) || !covers(height, texture.height) || !covers(length, texture.length))
-      throw new RangeError('Mixel texture must be the smallest grid that covers the Mixel extents');
     this.address = address;
     this.width = width;
     this.height = height;
     this.length = length;
     this.colour = colour;
-    this.texture = texture;
     Object.freeze(this);
   }
 
   /** Build a Mixel from half-open Planck bounds. */
-  static fromBounds(minX, minY, minZ, maxX, maxY, maxZ, colour, texture) {
+  static fromBounds(minX, minY, minZ, maxX, maxY, maxZ, colour) {
     return new Mixel(
       CellAddress.planck(minX, minY, minZ),
       maxX - minX,
       maxY - minY,
       maxZ - minZ,
-      colour,
-      texture
+      colour
     );
   }
 
@@ -80,25 +71,12 @@ export class Mixel {
       && z >= this.minZ && z < this.maxZ;
   }
 
-  /** Brightness of the underlying Boxel at one Planck inside this Mixel. */
-  brightnessAt(x, y, z) {
-    if (!this.contains(x, y, z)) throw new RangeError('Planck address is outside this Mixel');
-    const size = this.texture.cellSize;
-    const texel = (offset, count) => Math.min(count - 1, Math.floor(offset / size));
-    return this.texture.at(
-      texel(x - this.minX, this.texture.width),
-      texel(y - this.minY, this.texture.height),
-      texel(z - this.minZ, this.texture.length)
-    );
-  }
-
   equals(other) {
     return other instanceof Mixel
       && other.address.equals(this.address)
       && other.width === this.width
       && other.height === this.height
       && other.length === this.length
-      && other.colour === this.colour
-      && other.texture.equals(this.texture);
+      && other.colour === this.colour;
   }
 }

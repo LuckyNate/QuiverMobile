@@ -3,9 +3,9 @@
  * Boxels in the shared PlanckPartition.
  *
  * The ground is a heightfield of Boxels: every Planck column holds Boxels
- * from y = 0 up to its seeded height. The cover Boxels at the surface each
- * carry their own colour and brightness from the Biome, so the ground is a
- * field of 3D pixels, like the avatar.
+ * from y = 0 up to its seeded height. The cover Boxels at the surface take
+ * the cover colour from the Biome and the Boxels under them take the
+ * underground colour, so the ground is a field of 3D pixels, like the avatar.
  *
  * The octree level a footprint stops at comes from its nearest distance to
  * the LOD focus (the avatar):
@@ -19,16 +19,16 @@
  *
  * At level 0 a leaf covers one Planck column: its height is the exact
  * heightmap height and every cover Planck holds its own Boxel. A leaf that
- * stops at a coarser level averages the fine Boxels over its footprint into
- * one Boxel per layer: mean height snapped to the cell size, mean cover
- * brightness and the underground Boxel. Those averaged Boxels fill the
- * footprint as aligned octree cells of that level.
+ * stops at a coarser level averages the fine Boxels over its footprint:
+ * mean height snapped to the cell size, then the cover Boxel and the
+ * underground Boxel. Those averaged Boxels fill the footprint as aligned
+ * octree cells of that level.
  *
  * Each footprint node remembers the leaf it emitted, so a new focus only
  * rewrites the nodes whose band changed. Every written box marks its tile,
  * so mixing and drawing stay incremental.
  */
-import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
+import { Boxel } from '../core/Boxel.js';
 import { PLANCKS_PER_METRE } from '../core/constants.js';
 
 export const TERRAIN_LOD_DISTANCES = Object.freeze([1, 2, 5, 12, 24].map(metres => metres * PLANCKS_PER_METRE));
@@ -47,18 +47,15 @@ export function terrainLevelForDistance(distancePlancks) {
   return TERRAIN_MAX_LOD_LEVEL;
 }
 
-const clampBrightness = value => Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, Math.round(value)));
 const tileKey = (tx, tz) => `${tx},${tz}`;
 const boxels = new Map();
-const boxelKey = (colour, brightness) => colour * 256 + brightness;
 
-/** One shared immutable Boxel for a colour and brightness pair. */
-function boxelFor(colour, brightness) {
-  const key = boxelKey(colour, brightness);
-  let boxel = boxels.get(key);
+/** One shared immutable Boxel for a PBR colour. */
+function boxelFor(colour) {
+  let boxel = boxels.get(colour);
   if (!boxel) {
-    boxel = new Boxel(colour, brightness);
-    boxels.set(key, boxel);
+    boxel = new Boxel(colour);
+    boxels.set(colour, boxel);
   }
   return boxel;
 }
@@ -155,11 +152,11 @@ export class TerrainChunk {
       boxes.push({
         minY: 0,
         maxY: coverBottom,
-        boxel: boxelFor(biome.undergroundColour, biome.undergroundBrightness)
+        boxel: boxelFor(biome.undergroundColour)
       });
     }
     for (let y = coverBottom; y < top; y++) {
-      boxes.push({ minY: y, maxY: y + 1, boxel: biome.boxelAt(x, y, z, top, this.seed) });
+      boxes.push({ minY: y, maxY: y + 1, boxel: biome.boxelAt(x, y, z, top) });
     }
     return { size: 1, boxes };
   }
@@ -175,11 +172,8 @@ export class TerrainChunk {
     const xs = [node.x, node.x + far, node.x, node.x + far];
     const zs = [node.z, node.z, node.z + far, node.z + far];
     let topSum = 0;
-    let brightnessSum = 0;
     for (let corner = 0; corner < 4; corner++) {
-      const height = biome.heightAt(xs[corner], zs[corner], this.noise);
-      topSum += height;
-      brightnessSum += biome.boxelAt(xs[corner], Math.max(0, height - 1), zs[corner], height, this.seed).brightness;
+      topSum += biome.heightAt(xs[corner], zs[corner], this.noise);
     }
     const average = topSum / 4;
     const limit = biome.maxHeight - (biome.maxHeight % size);
@@ -194,13 +188,13 @@ export class TerrainChunk {
       boxes.push({
         minY: 0,
         maxY: coverBottom,
-        boxel: boxelFor(biome.undergroundColour, biome.undergroundBrightness)
+        boxel: boxelFor(biome.undergroundColour)
       });
     }
     boxes.push({
       minY: coverBottom,
       maxY: top,
-      boxel: boxelFor(biome.groundCoverColour, clampBrightness(brightnessSum / 4))
+      boxel: boxelFor(biome.groundCoverColour)
     });
     return { size, boxes };
   }

@@ -1,10 +1,12 @@
 /**
- * PlanckPartition — the volume-assignable Planck spatial partition.
+ * PlanckPartition — the octree fractal addressing space in Plancks.
  *
  * The partition is a map of fixed Spans, each one a fractal octal occupancy
- * grid rooted at level SPAN_BITS. Occupied Plancks hold a Boxel, their
- * filled volume; empty space holds none and is implicit. A Span exists
- * only while it holds assigned volume. All addresses are integers.
+ * grid rooted at level SPAN_BITS. A Planck is occupied when a Boxel fills
+ * it; an empty Planck holds none and is implicit. The Boxel is the unit of
+ * matter that fills the Planck, and MixelPacker merges Boxels of one
+ * material into Mixels. A Span exists only while it holds assigned volume.
+ * All addresses are integers.
  */
 import { SPAN_BITS, SPAN_PLANCKS } from './constants.js';
 import { CellAddress, packSpan } from './CellAddress.js';
@@ -126,9 +128,9 @@ export class PlanckPartition {
     return this.boxelAt(x, y, z) !== null;
   }
 
-  /** A Planck handle bound to this partition. */
+  /** The Planck at these coordinates: its address and occupied bit. */
   planck(x, y, z) {
-    return new Planck(this, x, y, z);
+    return new Planck(CellAddress.planck(x, y, z), this.isOccupied(x, y, z));
   }
 
   /** Visit every maximal uniform occupied cell in every Span. */

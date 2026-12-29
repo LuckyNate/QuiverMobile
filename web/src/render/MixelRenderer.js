@@ -1,12 +1,9 @@
 /**
- * MixelRenderer — draws Mixels as textured boxes in WebGL2.
+ * MixelRenderer — draws Mixels as solid-colour boxes in WebGL2.
  *
- * A Mixel is one box with its material colour and a 3D texture of the
- * underlying Boxel brightness, one texel per underlying cell. The fragment
- * shader samples that brightness for the Planck it draws and adds the
- * boxel face look: one tile per boxel face, with a groove on each tile
- * border and a soft sheen. The texture scales to the boxel faces, so a
- * large Mixel reads as a field of 3D pixels.
+ * A Mixel is one box with its address, x, y, z extents and one PBR colour.
+ * The renderer draws it as one box of that colour with simple light and sky
+ * shading. There is no albedo texture and no triangle surface per Mixel.
  */
 import { PLANCK_METRES } from '../core/constants.js';
 
@@ -18,61 +15,28 @@ uniform mat4 uViewProjection;
 uniform vec3 uOffset;
 uniform vec3 uSize;
 
-out vec3 vLocal;
 out vec3 vNormal;
 
 void main() {
-  vLocal = aPosition * uSize;
   vNormal = aNormal;
-  gl_Position = uViewProjection * vec4(uOffset + vLocal, 1.0);
+  gl_Position = uViewProjection * vec4(uOffset + aPosition * uSize, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
-precision highp sampler3D;
 
-in vec3 vLocal;
 in vec3 vNormal;
 
 uniform vec3 uLightDirection;
 uniform vec3 uColour;
-uniform vec3 uSizePlancks;
-uniform float uCellSize;
-uniform sampler3D uBrightness;
 
 out vec4 outColor;
 
-const float PLANCK_METRES = ${PLANCK_METRES};
-
 void main() {
   vec3 normal = normalize(vNormal);
-  vec3 absNormal = abs(normal);
-
-  // Integer Planck inside the Mixel, clamped to the prism on the far faces.
-  vec3 planck = clamp(floor(vLocal / PLANCK_METRES), vec3(0.0), uSizePlancks - 1.0);
-
-  // Brightness of the underlying Boxel that fills this Planck.
-  ivec3 cellDims = textureSize(uBrightness, 0);
-  ivec3 cell = ivec3(clamp(floor(planck / uCellSize), vec3(0.0), vec3(cellDims - ivec3(1))));
-  float brightness = texelFetch(uBrightness, cell, 0).r;
-
-  // Coordinates of this fragment on its boxel face, in Plancks.
-  vec2 faceMetres;
-  if (absNormal.x >= absNormal.y && absNormal.x >= absNormal.z) faceMetres = vLocal.zy;
-  else if (absNormal.y >= absNormal.z) faceMetres = vLocal.xz;
-  else faceMetres = vLocal.xy;
-  vec2 uv = fract(faceMetres / (PLANCK_METRES * uCellSize));
-
-  // Boxel face look: a groove at the boxel border and a soft sheen.
-  float border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  float groove = smoothstep(0.0, 0.14, border);
-  float sheen = 0.94 + 0.06 * (0.5 * (uv.x + 1.0 - uv.y));
-  float faceShade = mix(0.76, 1.0, groove) * sheen;
-
   float diffuse = max(dot(normal, uLightDirection), 0.0);
   float sky = 0.5 + 0.5 * normal.y;
-  vec3 pixel = uColour * brightness * faceShade;
-  vec3 lit = pixel * (0.30 + 0.24 * sky + 0.64 * diffuse);
+  vec3 lit = uColour * (0.35 + 0.25 * sky + 0.60 * diffuse);
   outColor = vec4(lit, 1.0);
 }`;
 
@@ -84,10 +48,7 @@ export class MixelRenderer {
     this.lightDirectionLocation = gl.getUniformLocation(this.program, 'uLightDirection');
     this.offsetLocation = gl.getUniformLocation(this.program, 'uOffset');
     this.sizeLocation = gl.getUniformLocation(this.program, 'uSize');
-    this.sizePlancksLocation = gl.getUniformLocation(this.program, 'uSizePlancks');
-    this.cellSizeLocation = gl.getUniformLocation(this.program, 'uCellSize');
     this.colourLocation = gl.getUniformLocation(this.program, 'uColour');
-    this.brightnessLocation = gl.getUniformLocation(this.program, 'uBrightness');
     this.vao = gl.createVertexArray();
     this.cubeBuffer = gl.createBuffer();
     this.terrainTiles = new Map();
@@ -129,44 +90,19 @@ export class MixelRenderer {
   }
 
   #createEntry(mixel) {
-    const gl = this.gl;
-    const texture = gl.createTexture();
-    const grid = mixel.texture;
-    gl.bindTexture(gl.TEXTURE_3D, texture);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, grid.width, grid.height, grid.length, 0, gl.RED, gl.UNSIGNED_BYTE, grid.brightness);
-    gl.bindTexture(gl.TEXTURE_3D, null);
     return {
       offset: [mixel.minX * PLANCK_METRES, mixel.minY * PLANCK_METRES, mixel.minZ * PLANCK_METRES],
       size: [mixel.width * PLANCK_METRES, mixel.height * PLANCK_METRES, mixel.length * PLANCK_METRES],
-      sizePlancks: [mixel.width, mixel.height, mixel.length],
-      cellSize: grid.cellSize,
       colour: [
         ((mixel.colour >> 16) & 0xff) / 255,
         ((mixel.colour >> 8) & 0xff) / 255,
         (mixel.colour & 0xff) / 255
-      ],
-      texture
+      ]
     };
-  }
-
-  #replaceEntries(target, mixels) {
-    const gl = this.gl;
-    for (const entry of target) gl.deleteTexture(entry.texture);
-    target.length = 0;
-    for (const mixel of mixels) target.push(this.#createEntry(mixel));
   }
 
   /** Replace the draw entries of one terrain tile; other tiles stay uploaded. */
   setTerrainTile(key, mixels) {
-    const gl = this.gl;
-    const previous = this.terrainTiles.get(key);
-    if (previous) for (const entry of previous) gl.deleteTexture(entry.texture);
     if (mixels.length === 0) {
       this.terrainTiles.delete(key);
       return;
@@ -178,18 +114,15 @@ export class MixelRenderer {
 
   /** Drop the draw entries of an unloaded terrain tile. */
   removeTerrainTile(key) {
-    const previous = this.terrainTiles.get(key);
-    if (!previous) return;
-    for (const entry of previous) this.gl.deleteTexture(entry.texture);
     this.terrainTiles.delete(key);
   }
 
   /** Drop every terrain tile entry. */
   clearTerrainTiles() {
-    for (const key of [...this.terrainTiles.keys()]) this.removeTerrainTile(key);
+    this.terrainTiles.clear();
   }
 
-  /** Upload one texture for every terrain Mixel to draw as a single group. */
+  /** Upload every terrain Mixel to draw as a single group. */
   setMixels(mixels) {
     this.clearTerrainTiles();
     if (mixels.length === 0) return;
@@ -198,9 +131,10 @@ export class MixelRenderer {
     this.terrainTiles.set('*', entries);
   }
 
-  /** Upload one texture for every moving actor Mixel to draw. */
+  /** Upload every moving actor Mixel to draw. */
   setDynamicMixels(mixels) {
-    this.#replaceEntries(this.dynamicEntries, mixels);
+    this.dynamicEntries.length = 0;
+    for (const mixel of mixels) this.dynamicEntries.push(this.#createEntry(mixel));
   }
 
   #drawEntries(entries) {
@@ -208,10 +142,7 @@ export class MixelRenderer {
     for (const entry of entries) {
       gl.uniform3fv(this.offsetLocation, entry.offset);
       gl.uniform3fv(this.sizeLocation, entry.size);
-      gl.uniform3fv(this.sizePlancksLocation, entry.sizePlancks);
-      gl.uniform1f(this.cellSizeLocation, entry.cellSize);
       gl.uniform3fv(this.colourLocation, entry.colour);
-      gl.bindTexture(gl.TEXTURE_3D, entry.texture);
       gl.drawArrays(gl.TRIANGLES, 0, 36);
     }
   }
@@ -230,11 +161,8 @@ export class MixelRenderer {
     gl.bindVertexArray(this.vao);
     gl.uniformMatrix4fv(this.viewProjectionLocation, false, camera.viewProjection(viewport.aspect));
     gl.uniform3f(this.lightDirectionLocation, 0.46, 0.81, 0.36);
-    gl.uniform1i(this.brightnessLocation, 0);
-    gl.activeTexture(gl.TEXTURE0);
     for (const entries of this.terrainTiles.values()) this.#drawEntries(entries);
     this.#drawEntries(this.dynamicEntries);
-    gl.bindTexture(gl.TEXTURE_3D, null);
     gl.bindVertexArray(null);
   }
 

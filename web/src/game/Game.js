@@ -47,10 +47,7 @@ export class Game {
       lacunarity: 2,
       groundCoverDepth: 1,
       groundCoverColour: 0x4f7a3c,
-      groundCoverBrightness: 240,
-      undergroundColour: 0x5b4636,
-      undergroundBrightness: 214,
-      brightnessVariance: 12
+      undergroundColour: 0x5b4636
     });
     this.streamer = new TerrainStreamer({
       partition: this.partition,

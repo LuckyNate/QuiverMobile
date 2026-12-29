@@ -9,23 +9,19 @@
  *   featureSize              Planck width of the main hills
  *   octaves, persistence, lacunarity   fractal noise detail
  *   groundCoverDepth         Planck thickness of the ground cover layer
- *   groundCoverColour, groundCoverBrightness   surface material
- *   undergroundColour, undergroundBrightness   material under the cover
- *   brightnessVariance       Boxel brightness spread around the cover base
+ *   groundCoverColour        PBR colour of the surface Boxels
+ *   undergroundColour        PBR colour of the Boxels under the cover
  *
  * Heights are a continuous seeded random heightmap in whole Plancks. Several
  * octaves of noise add landforms at smaller scales down to a few Plancks, so
  * the ground stays smooth and detailed.
  *
- * Every occupied Planck holds a Boxel, a 3D pixel with a colour and a
- * brightness. A cover Boxel on the surface takes the cover colour and its
- * own seeded brightness around groundCoverBrightness, so each pixel of the
- * ground has its own shade. The underground Boxels share the underground
- * colour and brightness. Later biomes extend this class and override
- * heightAt or boxelAt.
+ * Every occupied Planck holds a Boxel, a 3D pixel that is one cube of PBR
+ * colour. A cover Boxel on the surface takes groundCoverColour; a Boxel
+ * under the cover takes undergroundColour. Later biomes extend this class
+ * and override heightAt or boxelAt.
  */
-import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
-import { hashIntegers } from '../core/SeededRandom.js';
+import { Boxel } from '../core/Boxel.js';
 
 const DEFAULTS = Object.freeze({
   name: 'Biome',
@@ -39,24 +35,18 @@ const DEFAULTS = Object.freeze({
   lacunarity: 2,
   groundCoverDepth: 16,
   groundCoverColour: 0x4f7a3c,
-  groundCoverBrightness: 240,
-  undergroundColour: 0x5b4636,
-  undergroundBrightness: 214,
-  brightnessVariance: 6
+  undergroundColour: 0x5b4636
 });
 
 const inRange = (value, min, max) => typeof value === 'number' && value >= min && value <= max;
-const clampBrightness = value => Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, Math.round(value)));
 const boxels = new Map();
-const boxelKey = (colour, brightness) => colour * 256 + brightness;
 
-/** One shared immutable Boxel for a colour and brightness pair. */
-function boxelFor(colour, brightness) {
-  const key = boxelKey(colour, brightness);
-  let boxel = boxels.get(key);
+/** One shared immutable Boxel for a PBR colour. */
+function boxelFor(colour) {
+  let boxel = boxels.get(colour);
   if (!boxel) {
-    boxel = new Boxel(colour, brightness);
-    boxels.set(key, boxel);
+    boxel = new Boxel(colour);
+    boxels.set(colour, boxel);
   }
   return boxel;
 }
@@ -89,12 +79,6 @@ export class Biome {
       if (!Number.isInteger(p[key]) || p[key] < 0 || p[key] > 0xffffff)
         throw new RangeError(`Biome ${key} must be an integer in [0, 0xFFFFFF]`);
     }
-    for (const key of ['groundCoverBrightness', 'undergroundBrightness']) {
-      if (!Number.isInteger(p[key]) || p[key] < MIN_BRIGHTNESS || p[key] > MAX_BRIGHTNESS)
-        throw new RangeError(`Biome ${key} must be an integer in [${MIN_BRIGHTNESS}, ${MAX_BRIGHTNESS}]`);
-    }
-    if (!Number.isInteger(p.brightnessVariance) || p.brightnessVariance < 0 || p.brightnessVariance > 55)
-      throw new RangeError('Biome brightnessVariance must be an integer in [0, 55]');
     for (const key of Object.keys(DEFAULTS)) this[key] = p[key];
     this.#fractal = Object.freeze({
       octaves: p.octaves,
@@ -119,18 +103,11 @@ export class Biome {
 
   /**
    * Boxel of the Planck (x, y, z) in a terrain column whose top is height.
-   * A cover Boxel takes the ground cover colour and its own seeded brightness
-   * around groundCoverBrightness; underground Boxels share the underground
-   * colour and brightness.
+   * A cover Boxel takes groundCoverColour; a Boxel under the cover takes
+   * undergroundColour.
    */
-  boxelAt(x, y, z, height, seed = 0) {
-    if (y >= height - this.groundCoverDepth) {
-      const base = this.groundCoverBrightness;
-      if (this.brightnessVariance === 0) return boxelFor(this.groundCoverColour, base);
-      const roll = hashIntegers(seed, x, y, z) / 4294967296;
-      const offset = Math.round((roll * 2 - 1) * this.brightnessVariance);
-      return boxelFor(this.groundCoverColour, clampBrightness(base + offset));
-    }
-    return boxelFor(this.undergroundColour, this.undergroundBrightness);
+  boxelAt(x, y, z, height) {
+    if (y >= height - this.groundCoverDepth) return boxelFor(this.groundCoverColour);
+    return boxelFor(this.undergroundColour);
   }
 }

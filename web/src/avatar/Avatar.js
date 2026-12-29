@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { PLANCK_METRES } from '../core/constants.js';
-import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
+import { Boxel } from '../core/Boxel.js';
 import { PlanckPartition } from '../core/PlanckPartition.js';
 import { MixelPacker } from '../core/MixelPacker.js';
 
@@ -31,7 +31,6 @@ const STATES = ['idle', 'walk', 'run', 'jump'];
 const WALK_SPEED_THRESHOLD = 0.08;
 const RUN_SPEED_THRESHOLD = 4.1;
 const FOOT_OFFSET_PLANCKS = 0.25;
-const INTERIOR_BRIGHTNESS = 244;
 const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
 
@@ -59,13 +58,12 @@ function clothingGroup(name) {
   return null;
 }
 
-/** One shared immutable Boxel for a colour and brightness pair. */
-function boxelFor(colour, brightness) {
-  const key = colour * 256 + brightness;
-  let boxel = boxels.get(key);
+/** One shared immutable Boxel for a PBR colour. */
+function boxelFor(colour) {
+  let boxel = boxels.get(colour);
   if (!boxel) {
-    boxel = new Boxel(colour, brightness);
-    boxels.set(key, boxel);
+    boxel = new Boxel(colour);
+    boxels.set(colour, boxel);
   }
   return boxel;
 }
@@ -114,9 +112,7 @@ function triangleTouchesPlanck(vertices, ia, ib, ic, cx, cy, cz) {
   return true;
 }
 
-function brightnessForNormal() {
-  return INTERIOR_BRIGHTNESS;
-}
+
 
 export class Avatar {
   constructor(gltf, id, name = '') {
@@ -320,9 +316,6 @@ export class Avatar {
       const normalLength = Math.hypot(nx, ny, nz);
       if (!(normalLength > 1e-12)) continue;
       const area = 0.5 * normalLength;
-      const unx = nx / normalLength;
-      const uny = ny / normalLength;
-      const unz = nz / normalLength;
       const centreX = (ax + bx + cx) / 3;
       const centreY = (ay + by + cy) / 3;
       const centreZ = (az + bz + cz) / 3;
@@ -349,9 +342,7 @@ export class Avatar {
                 ix, iy, iz,
                 weights: new Float64Array(materialColours.length),
                 bestWeight: -1,
-                nx: 0, ny: 0, nz: 0,
-                material: 0,
-                brightness: 235
+                material: 0
               };
               surface.set(key, cell);
               if (ix < minIx) minIx = ix;
@@ -366,12 +357,7 @@ export class Avatar {
             const dz = pz - centreZ;
             const weight = area / (0.05 + dx * dx + dy * dy + dz * dz);
             cell.weights[material] += weight;
-            if (weight > cell.bestWeight) {
-              cell.bestWeight = weight;
-              cell.nx = unx;
-              cell.ny = uny;
-              cell.nz = unz;
-            }
+            if (weight > cell.bestWeight) cell.bestWeight = weight;
           }
         }
       }
@@ -390,7 +376,6 @@ export class Avatar {
         if (cell.weights[i] > cell.weights[material]) material = i;
       }
       cell.material = material;
-      cell.brightness = brightnessForNormal(cell.nx, cell.ny, cell.nz);
       surfaceCells.push(cell);
     }
 
@@ -438,7 +423,7 @@ export class Avatar {
       if (ix < minIx || ix > maxIx || iy < minIy || iy > maxIy || iz < minIz || iz > maxIz) return;
       const key = cellKey(ix, iy, iz);
       if (surface.has(key) || exterior.has(key) || interior.has(key)) return;
-      interior.set(key, { ix, iy, iz, material: cell.material, brightness: INTERIOR_BRIGHTNESS });
+      interior.set(key, { ix, iy, iz, material: cell.material });
       interiorQueue.push(key);
     };
     for (const cell of surfaceCells) {
@@ -454,7 +439,7 @@ export class Avatar {
         originX + cell.ix,
         originY + cell.iy,
         originZ + cell.iz,
-        boxelFor(materialColours[cell.material], cell.brightness)
+        boxelFor(materialColours[cell.material])
       );
     };
     for (const cell of surfaceCells) place(cell);
