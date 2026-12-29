@@ -16,7 +16,9 @@ import { Player } from './Player.js';
 const TERRAIN_SEED = 1337;
 const CHUNK_SIZE = 1024;
 const STREAM_RADIUS = 3;
-const LOD_STEP = 512;
+const LOD_STEP = 128;
+const TILE_SIZE = 512;
+const TERRAIN_PACK_BUDGET_MS = 10;
 const VIEW_DISTANCE = 64 / PLANCK_METRES;
 const CHUNK_METRES = CHUNK_SIZE * PLANCK_METRES;
 const START_X = 0.5;
@@ -37,15 +39,14 @@ export class Game {
     this.biome = new Biome({
       name: 'Meadow',
       minHeight: 64,
-      maxHeight: 128,
+      maxHeight: 160,
       elevation: 0.4,
-      relief: 0.6,
-      featureSize: 16384,
-      octaves: 3,
+      relief: 0.8,
+      featureSize: 8192,
+      octaves: 4,
       persistence: 0.5,
       lacunarity: 2,
-      heightStep: 32,
-      groundCoverDepth: 32,
+      groundCoverDepth: 16,
       groundCoverColour: 0x4f7a3c,
       groundCoverBrightness: 240,
       undergroundColour: 0x5b4636,
@@ -60,7 +61,8 @@ export class Game {
       chunkSize: CHUNK_SIZE,
       radius: STREAM_RADIUS,
       lodStep: LOD_STEP,
-      viewDistance: VIEW_DISTANCE
+      viewDistance: VIEW_DISTANCE,
+      tileSize: TILE_SIZE
     });
 
     this.player = new Player(this.partition);
@@ -87,7 +89,8 @@ export class Game {
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
     this.renderer = new VoxelRenderer(this.viewport.gl);
-    this.#rebuildTerrain();
+    this.pendingTerrainTiles = new Set(this.streamer.dirtyTiles);
+    this.#processTerrainTiles(Infinity);
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
@@ -167,8 +170,39 @@ export class Game {
     return { x: best.x, z: best.z };
   }
 
-  #rebuildTerrain() {
-    this.renderer.setMixels(new MixelPacker(this.partition).pack());
+  /** Repack and upload only the terrain tiles whose leaves changed. */
+  #processTerrainTiles(budgetMs) {
+    if (this.pendingTerrainTiles.size === 0) return;
+    const px = Math.floor(this.player.x / PLANCK_METRES);
+    const pz = Math.floor(this.player.z / PLANCK_METRES);
+    const start = performance.now();
+    while (this.pendingTerrainTiles.size > 0) {
+      let bestKey = null;
+      let bestDistance = Infinity;
+      for (const key of this.pendingTerrainTiles) {
+        const [tx, tz] = key.split(',').map(Number);
+        const dx = (tx + 0.5) * TILE_SIZE - px;
+        const dz = (tz + 0.5) * TILE_SIZE - pz;
+        const distance = dx * dx + dz * dz;
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestKey = key;
+        }
+      }
+      const [tx, tz] = bestKey.split(',').map(Number);
+      const minX = tx * TILE_SIZE;
+      const minZ = tz * TILE_SIZE;
+      const mixels = new MixelPacker(this.partition, {
+        bounds: {
+          minX, maxX: minX + TILE_SIZE,
+          minY: 0, maxY: this.biome.maxHeight,
+          minZ, maxZ: minZ + TILE_SIZE
+        }
+      }).pack();
+      this.renderer.setTerrainTile(bestKey, mixels);
+      this.pendingTerrainTiles.delete(bestKey);
+      if (performance.now() - start >= budgetMs) break;
+    }
   }
 
   /** Send the avatar's Mixels to the shared Mixel renderer. */
@@ -210,6 +244,7 @@ export class Game {
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.z, wrapAngle(this.camera.yaw + Math.PI));
     }
     this.#updateStreaming();
+    this.#processTerrainTiles(TERRAIN_PACK_BUDGET_MS);
 
     this.camera.update(this.#cameraTarget(), deltaSeconds, this.cameraBlocked);
     if (this.avatar) this.avatar.update(deltaSeconds, this.player);
@@ -227,12 +262,16 @@ export class Game {
     const lodZ = Math.floor(pz / LOD_STEP);
     if (chunkX === this.streamChunkX && chunkZ === this.streamChunkZ
       && lodX === this.streamLodX && lodZ === this.streamLodZ) return;
-    const result = this.streamer.update(px, pz);
+    this.streamer.update(px, pz);
     this.streamChunkX = chunkX;
     this.streamChunkZ = chunkZ;
     this.streamLodX = lodX;
     this.streamLodZ = lodZ;
-    if (result.changed) this.#rebuildTerrain();
+    for (const key of this.streamer.removedTiles) {
+      this.renderer.removeTerrainTile(key);
+      this.pendingTerrainTiles.delete(key);
+    }
+    for (const key of this.streamer.dirtyTiles) this.pendingTerrainTiles.add(key);
   }
 
   #readInput() {

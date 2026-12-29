@@ -101,4 +101,17 @@ export class OctreeCell {
     }
     for (const child of this.children) child.forEachUniformCell(visit);
   }
+
+  /** Visit occupied uniform cells below this node that intersect a Planck box. */
+  forEachUniformCellIn(bounds, visit) {
+    const address = this.address;
+    if (bounds.maxX <= address.minX || bounds.minX >= address.maxX
+      || bounds.maxY <= address.minY || bounds.minY >= address.maxY
+      || bounds.maxZ <= address.minZ || bounds.minZ >= address.maxZ) return;
+    if (this.children === null) {
+      if (this.boxel !== null) visit(this);
+      return;
+    }
+    for (const child of this.children) child.forEachUniformCellIn(bounds, visit);
+  }
 }

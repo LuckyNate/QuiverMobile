@@ -90,7 +90,7 @@ export class VoxelRenderer {
     this.brightnessLocation = gl.getUniformLocation(this.program, 'uBrightness');
     this.vao = gl.createVertexArray();
     this.cubeBuffer = gl.createBuffer();
-    this.entries = [];
+    this.terrainTiles = new Map();
     this.dynamicEntries = [];
     this.#setupGeometry();
   }
@@ -162,9 +162,40 @@ export class VoxelRenderer {
     for (const mixel of mixels) target.push(this.#createEntry(mixel));
   }
 
-  /** Upload one texture for every terrain Mixel to draw. */
+  /** Replace the draw entries of one terrain tile; other tiles stay uploaded. */
+  setTerrainTile(key, mixels) {
+    const gl = this.gl;
+    const previous = this.terrainTiles.get(key);
+    if (previous) for (const entry of previous) gl.deleteTexture(entry.texture);
+    if (mixels.length === 0) {
+      this.terrainTiles.delete(key);
+      return;
+    }
+    const entries = [];
+    for (const mixel of mixels) entries.push(this.#createEntry(mixel));
+    this.terrainTiles.set(key, entries);
+  }
+
+  /** Drop the draw entries of an unloaded terrain tile. */
+  removeTerrainTile(key) {
+    const previous = this.terrainTiles.get(key);
+    if (!previous) return;
+    for (const entry of previous) this.gl.deleteTexture(entry.texture);
+    this.terrainTiles.delete(key);
+  }
+
+  /** Drop every terrain tile entry. */
+  clearTerrainTiles() {
+    for (const key of [...this.terrainTiles.keys()]) this.removeTerrainTile(key);
+  }
+
+  /** Upload one texture for every terrain Mixel to draw as a single group. */
   setMixels(mixels) {
-    this.#replaceEntries(this.entries, mixels);
+    this.clearTerrainTiles();
+    if (mixels.length === 0) return;
+    const entries = [];
+    for (const mixel of mixels) entries.push(this.#createEntry(mixel));
+    this.terrainTiles.set('*', entries);
   }
 
   /** Upload one texture for every moving actor Mixel to draw. */
@@ -190,7 +221,7 @@ export class VoxelRenderer {
     const gl = this.gl;
     gl.clearColor(0.028, 0.042, 0.078, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (this.entries.length === 0 && this.dynamicEntries.length === 0) return;
+    if (this.terrainTiles.size === 0 && this.dynamicEntries.length === 0) return;
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
@@ -201,7 +232,7 @@ export class VoxelRenderer {
     gl.uniform3f(this.lightDirectionLocation, 0.46, 0.81, 0.36);
     gl.uniform1i(this.brightnessLocation, 0);
     gl.activeTexture(gl.TEXTURE0);
-    this.#drawEntries(this.entries);
+    for (const entries of this.terrainTiles.values()) this.#drawEntries(entries);
     this.#drawEntries(this.dynamicEntries);
     gl.bindTexture(gl.TEXTURE_3D, null);
     gl.bindVertexArray(null);

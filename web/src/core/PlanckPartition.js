@@ -87,4 +87,25 @@ export class PlanckPartition {
   forEachUniformCell(visit) {
     for (const root of this.spans.values()) root.forEachUniformCell(visit);
   }
+
+  /**
+   * Visit every occupied uniform cell in the Planck box [minX, maxX) x
+   * [minY, maxY) x [minZ, maxZ). Cells can extend past the box.
+   */
+  forEachUniformCellIn(minX, minY, minZ, maxX, maxY, maxZ, visit) {
+    for (const value of [minX, minY, minZ, maxX, maxY, maxZ]) {
+      if (!Number.isInteger(value)) throw new TypeError('Bounds must be integers');
+    }
+    if (minX >= maxX || minY >= maxY || minZ >= maxZ)
+      throw new RangeError('Bounds must be non-empty');
+    const bounds = { minX, minY, minZ, maxX, maxY, maxZ };
+    for (let sz = spanIndex(minZ); sz <= spanIndex(maxZ - 1); sz++) {
+      for (let sy = spanIndex(minY); sy <= spanIndex(maxY - 1); sy++) {
+        for (let sx = spanIndex(minX); sx <= spanIndex(maxX - 1); sx++) {
+          const root = this.spans.get(packSpan(sx, sy, sz));
+          if (root) root.forEachUniformCellIn(bounds, visit);
+        }
+      }
+    }
+  }
 }

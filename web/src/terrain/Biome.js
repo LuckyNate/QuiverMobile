@@ -8,18 +8,16 @@
  *   relief (0..1)            how much of the height range the noise spans
  *   featureSize              Planck width of the main hills
  *   octaves, persistence, lacunarity   fractal noise detail
- *   heightStep               Planck height of one terrain step
  *   groundCoverDepth         Planck thickness of the ground cover layer
  *   groundCoverColour, groundCoverBrightness   surface material
  *   undergroundColour, undergroundBrightness   material under the cover
  *   brightnessVariance       Boxel brightness spread around the base
  *   brightnessSize           Planck width of one brightness patch
  *
- * Heights are a continuous seeded random heightmap rounded to heightStep.
- * The terrain octree stops at a cell when that cell's Boxels average to one
- * Boxel, and every stopped cell takes the averaged colour and brightness of
- * the fine Boxels it covers. Later biomes extend this class and override
- * heightAt or boxelAt.
+ * Heights are a continuous seeded random heightmap in whole Plancks. There
+ * is no fixed height step: a terrain cell averages the fine heights under it
+ * and takes the octree cell size of the level where its octree stops. Later
+ * biomes extend this class and override heightAt or boxelAt.
  */
 import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
 import { hashIntegers } from '../core/SeededRandom.js';
@@ -27,14 +25,13 @@ import { hashIntegers } from '../core/SeededRandom.js';
 const DEFAULTS = Object.freeze({
   name: 'Biome',
   minHeight: 64,
-  maxHeight: 128,
+  maxHeight: 160,
   elevation: 0.4,
-  relief: 0.6,
+  relief: 0.8,
   featureSize: 8192,
-  octaves: 3,
+  octaves: 4,
   persistence: 0.5,
   lacunarity: 2,
-  heightStep: 16,
   groundCoverDepth: 16,
   groundCoverColour: 0x4f7a3c,
   groundCoverBrightness: 240,
@@ -52,16 +49,14 @@ export class Biome {
     const p = { ...DEFAULTS, ...parameters };
     if (typeof p.name !== 'string' || p.name.length === 0)
       throw new TypeError('Biome name must be a non-empty string');
-    if (!isPowerOfTwo(p.heightStep))
-      throw new RangeError('Biome heightStep must be a positive power of two');
     if (!isPowerOfTwo(p.brightnessSize))
       throw new RangeError('Biome brightnessSize must be a positive power of two');
     for (const key of ['minHeight', 'maxHeight', 'groundCoverDepth']) {
-      if (!Number.isInteger(p[key]) || p[key] < 0 || p[key] % p.heightStep !== 0)
-        throw new RangeError(`Biome ${key} must be a non-negative multiple of heightStep`);
+      if (!Number.isInteger(p[key]) || p[key] < 0)
+        throw new RangeError(`Biome ${key} must be a non-negative integer`);
     }
-    if (p.maxHeight < p.heightStep)
-      throw new RangeError('Biome maxHeight must be at least one heightStep');
+    if (p.maxHeight < 1)
+      throw new RangeError('Biome maxHeight must be at least one Planck');
     if (p.maxHeight < p.minHeight)
       throw new RangeError('Biome maxHeight must be at least minHeight');
     for (const key of ['elevation', 'relief', 'persistence']) {
@@ -87,9 +82,10 @@ export class Biome {
   }
 
   /**
-   * Top ground height in Plancks at (x, z). The seeded fractal noise shifts
-   * the elevation, relief scales it, and the result rounds to heightStep and
-   * clamps to [minHeight, maxHeight].
+   * Top ground height in whole Plancks at (x, z). The seeded fractal noise
+   * shifts the elevation, relief scales it, and the result clamps to
+   * [minHeight, maxHeight]. Terrain cells average and snap this height at
+   * their octree level.
    */
   heightAt(x, z, noise) {
     const n = noise.fractal(x / this.featureSize, z / this.featureSize, {
@@ -99,8 +95,8 @@ export class Biome {
     });
     const t = Math.min(1, Math.max(0, this.elevation + n * this.relief));
     const raw = this.minHeight + t * (this.maxHeight - this.minHeight);
-    const stepped = Math.round(raw / this.heightStep) * this.heightStep;
-    return Math.min(this.maxHeight, Math.max(this.minHeight, stepped));
+    const height = Math.round(raw);
+    return Math.min(this.maxHeight, Math.max(this.minHeight, height));
   }
 
   /** Boxel of the Planck (x, y, z) in a terrain column whose top is height. */

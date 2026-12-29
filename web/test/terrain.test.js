@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Boxel } from '../src/core/Boxel.js';
 import { MixelPacker } from '../src/core/MixelPacker.js';
 import { PlanckPartition } from '../src/core/PlanckPartition.js';
 import { SeededRandom, hashIntegers } from '../src/core/SeededRandom.js';
@@ -10,6 +11,7 @@ import { TerrainStreamer } from '../src/terrain/TerrainStreamer.js';
 import {
   TERRAIN_LOD_DISTANCES,
   TERRAIN_MAX_LOD_LEVEL,
+  TerrainChunk,
   terrainLevelForDistance
 } from '../src/terrain/TerrainChunk.js';
 
@@ -23,7 +25,6 @@ const MEADOW = {
   octaves: 3,
   persistence: 0.5,
   lacunarity: 2,
-  heightStep: 4,
   groundCoverDepth: 4,
   groundCoverColour: 0x4f7a3c,
   groundCoverBrightness: 240,
@@ -64,24 +65,27 @@ test('Noise2D is deterministic per seed and stays in [-1, 1]', () => {
   }
 });
 
-test('Biome builds a seeded heightmap inside its range on heightStep steps', () => {
+test('Biome builds a continuous seeded heightmap in whole Plancks without a fixed step', () => {
   const biome = new Biome(MEADOW);
   const noise = new Noise2D(5);
   const heights = new Set();
+  let off32 = 0;
   for (let z = -160; z <= 160; z += 4) {
     for (let x = -160; x <= 160; x += 4) {
       const height = biome.heightAt(x, z, noise);
       heights.add(height);
+      assert.equal(Number.isInteger(height), true);
       assert.equal(height >= biome.minHeight && height <= biome.maxHeight, true);
-      assert.equal(height % biome.heightStep, 0);
+      if (height % 32 !== 0) off32++;
     }
   }
   assert.equal(heights.size > 1, true);
+  assert.equal(off32 > 0, true);
   const flat = new Biome({ ...MEADOW, minHeight: 8, maxHeight: 8, elevation: 0.5, relief: 0 });
   assert.equal(flat.heightAt(123, -456, noise), 8);
-  assert.throws(() => new Biome({ ...MEADOW, minHeight: 30 }), RangeError);
-  assert.throws(() => new Biome({ ...MEADOW, maxHeight: 9 }), RangeError);
-  assert.throws(() => new Biome({ ...MEADOW, heightStep: 3 }), RangeError);
+  assert.throws(() => new Biome({ ...MEADOW, maxHeight: 0 }), RangeError);
+  assert.throws(() => new Biome({ ...MEADOW, minHeight: 40, maxHeight: 30 }), RangeError);
+  assert.throws(() => new Biome({ ...MEADOW, minHeight: 8.5 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, groundCoverColour: -1 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, groundCoverBrightness: 199 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, elevation: 1.5 }), RangeError);
@@ -139,23 +143,26 @@ test('TerrainStreamer streams heightmap chunks around a focus and unloads them',
   assert.deepEqual(streamer.update(0, 0), { loaded: 9, unloaded: 0, changed: true });
   assert.equal(streamer.chunkCount, 9);
   assert.deepEqual(streamer.bounds, { minX: -32, maxX: 64, minY: 0, maxY: 32, minZ: -32, maxZ: 64 });
-  const noise = new Noise2D(2026);
   let covered = 0;
   let underground = 0;
-  for (let z = -32; z < 64; z += biome.heightStep * 2) {
-    for (let x = -32; x < 64; x += biome.heightStep * 2) {
-      const height = biome.heightAt(x, z, noise);
+  const tops = new Set();
+  for (let z = -32; z < 64; z += 4) {
+    for (let x = -32; x < 64; x += 4) {
       assert.equal(partition.isOccupied(x, biome.maxHeight, z), false);
       assert.equal(partition.isOccupied(x, 0, z), true);
       assert.equal(partition.boxelAt(x, 0, z) !== null, true);
       if (partition.boxelAt(x, 0, z).colour === biome.groundCoverColour) covered++;
       if (partition.boxelAt(x, 0, z).colour === biome.undergroundColour) underground++;
-      if (height > biome.heightStep * 3)
-        assert.equal(partition.isOccupied(x, height - biome.heightStep * 3, z), true);
+      let top = biome.maxHeight;
+      while (top > 0 && !partition.isOccupied(x, top - 1, z)) top--;
+      assert.equal(top > 0, true);
+      tops.add(top);
     }
   }
   assert.equal(covered > 0 || underground > 0, true);
   assert.equal(underground > 0, true);
+  assert.equal(tops.size > 1, true);
+  assert.equal([...tops].some(top => top % 32 !== 0), true);
 
   const points = [];
   for (let z = -24; z < 64; z += 8) {
@@ -215,6 +222,45 @@ test('TerrainStreamer rebuilds terrain for a new LOD focus and is repeatable per
   }
   assert.equal(different > 0, true);
   assert.equal(movedDifferent > 0, true);
+});
+
+test('TerrainChunk updates only leaves whose LOD changed and reports their tiles', () => {
+  const partition = new PlanckPartition();
+  const biome = new Biome({ ...MEADOW, brightnessVariance: 6 });
+  const noise = new Noise2D(9);
+  const chunk = new TerrainChunk({
+    cx: 0, cz: 0, size: 512, biome, seed: 9, noise, tileSize: 64
+  });
+  const first = chunk.update(partition, { focusX: -250, focusZ: -250 });
+  assert.equal(first.size, 64);
+  assert.deepEqual([...chunk.update(partition, { focusX: -250, focusZ: -250 })], []);
+  let cellsNear = 0;
+  partition.forEachUniformCell(cell => {
+    if (cell.address.minX < 512) cellsNear++;
+  });
+  const second = chunk.update(partition, { focusX: -450, focusZ: -250 });
+  assert.equal(second.size > 0, true);
+  assert.equal(second.size < first.size, true);
+  let cellsFar = 0;
+  partition.forEachUniformCell(() => { cellsFar++; });
+  assert.equal(cellsFar <= cellsNear, true);
+  assert.deepEqual([...chunk.update(partition, { focusX: -450, focusZ: -250 })], []);
+});
+
+test('MixelPacker bounds pack one tile and clip cells that cross the tile edge', () => {
+  const partition = new PlanckPartition();
+  const grass = new Boxel(0x4f7a3c, 240);
+  partition.assignVolume(-16, 0, -16, 48, 16, 48, grass);
+  const bounds = { minX: 0, minY: 0, minZ: 0, maxX: 32, maxY: 16, maxZ: 32 };
+  const tile = new MixelPacker(partition, { bounds }).pack();
+  assert.equal(tile.length > 0, true);
+  let covered = 0;
+  for (const mixel of tile) {
+    assert.equal(mixel.minX >= 0 && mixel.maxX <= 32, true);
+    assert.equal(mixel.minZ >= 0 && mixel.maxZ <= 32, true);
+    covered += mixel.planckCount;
+  }
+  assert.equal(covered, 32 * 16 * 32);
 });
 
 test('MixelPacker packs streamed heightmap terrain into matching Mixels', () => {
