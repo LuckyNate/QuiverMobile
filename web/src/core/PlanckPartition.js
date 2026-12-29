@@ -13,6 +13,7 @@ import { Planck } from './Planck.js';
 import { Boxel } from './Boxel.js';
 
 const spanIndex = value => Math.floor(value / SPAN_PLANCKS);
+const SPAN_KEY_BIAS_OFFSET = 65536 * (1 + 131072 * (1 + 131072));
 
 export class PlanckPartition {
   constructor() {
@@ -28,19 +29,27 @@ export class PlanckPartition {
    * Planck changed its assigned boxel.
    */
   assignVolume(minX, minY, minZ, maxX, maxY, maxZ, boxel) {
-    for (const value of [minX, minY, minZ, maxX, maxY, maxZ]) {
-      if (!Number.isInteger(value)) throw new TypeError('Volume bounds must be integers');
-    }
+    if (!Number.isInteger(minX) || !Number.isInteger(minY) || !Number.isInteger(minZ)
+      || !Number.isInteger(maxX) || !Number.isInteger(maxY) || !Number.isInteger(maxZ))
+      throw new TypeError('Volume bounds must be integers');
     if (minX >= maxX || minY >= maxY || minZ >= maxZ)
       throw new RangeError('Volume bounds must be non-empty');
     if (boxel !== null && !(boxel instanceof Boxel))
       throw new TypeError('Volume assignment must be a Boxel or null');
 
     let changed = false;
-    for (let sz = spanIndex(minZ); sz <= spanIndex(maxZ - 1); sz++) {
-      for (let sy = spanIndex(minY); sy <= spanIndex(maxY - 1); sy++) {
-        for (let sx = spanIndex(minX); sx <= spanIndex(maxX - 1); sx++) {
-          const key = packSpan(sx, sy, sz);
+    const sz1 = spanIndex(maxZ - 1);
+    const sy1 = spanIndex(maxY - 1);
+    const sx1 = spanIndex(maxX - 1);
+    for (let sz = spanIndex(minZ); sz <= sz1; sz++) {
+      for (let sy = spanIndex(minY); sy <= sy1; sy++) {
+        for (let sx = spanIndex(minX); sx <= sx1; sx++) {
+          let key;
+          if (sx >= -65536 && sx < 65536 && sy >= -65536 && sy < 65536 && sz >= -65536 && sz < 65536) {
+            key = SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz);
+          } else {
+            key = packSpan(sx, sy, sz);
+          }
           let root = this.spans.get(key);
           if (!root) {
             if (boxel === null) continue;
@@ -63,14 +72,53 @@ export class PlanckPartition {
 
   /** Assign a Boxel (or null to clear) to one Planck. */
   assignPlanck(x, y, z, boxel) {
-    return this.assignVolume(x, y, z, x + 1, y + 1, z + 1, boxel);
+    return this.assignColumn(x, z, y, y + 1, boxel);
+  }
+
+  /**
+   * Assign boxel (or null to clear) to the one-Planck column [x, x+1) x
+   * [y0, y1) x [z, z+1). Returns true when any Planck changed its boxel.
+   */
+  assignColumn(x, z, y0, y1, boxel) {
+    if (!Number.isInteger(x) || !Number.isInteger(z) || !Number.isInteger(y0) || !Number.isInteger(y1))
+      throw new TypeError('Column bounds must be integers');
+    if (y0 >= y1) throw new RangeError('Column bounds must be non-empty');
+    if (boxel !== null && !(boxel instanceof Boxel))
+      throw new TypeError('Volume assignment must be a Boxel or null');
+    let changed = false;
+    const sx = spanIndex(x);
+    const sz = spanIndex(z);
+    const fast = sx >= -65536 && sx < 65536 && sz >= -65536 && sz < 65536;
+    const sy1 = spanIndex(y1 - 1);
+    for (let sy = spanIndex(y0); sy <= sy1; sy++) {
+      const key = fast && sy >= -65536 && sy < 65536
+        ? SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz)
+        : packSpan(sx, sy, sz);
+      let root = this.spans.get(key);
+      if (!root) {
+        if (boxel === null) continue;
+        root = new OctreeCell(new CellAddress(SPAN_BITS, sx, sy, sz));
+        this.spans.set(key, root);
+      }
+      const sy0 = Math.max(y0, sy * SPAN_PLANCKS);
+      const syEnd = Math.min(y1, (sy + 1) * SPAN_PLANCKS);
+      if (root.assignColumn(x, z, sy0, syEnd, boxel)) changed = true;
+      if (root.isUniform && root.isEmpty) this.spans.delete(key);
+    }
+    return changed;
   }
 
   /** The Boxel filling the Planck at these coordinates, or null when empty. */
   boxelAt(x, y, z) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z))
       throw new TypeError('Planck address must be integers');
-    const root = this.spans.get(packSpan(spanIndex(x), spanIndex(y), spanIndex(z)));
+    const sx = spanIndex(x);
+    const sy = spanIndex(y);
+    const sz = spanIndex(z);
+    const key = sx >= -65536 && sx < 65536 && sy >= -65536 && sy < 65536 && sz >= -65536 && sz < 65536
+      ? SPAN_KEY_BIAS_OFFSET + sx + 131072 * (sy + 131072 * sz)
+      : packSpan(sx, sy, sz);
+    const root = this.spans.get(key);
     return root ? root.boxelAt(x, y, z) : null;
   }
 

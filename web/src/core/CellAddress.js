@@ -24,11 +24,11 @@ const positiveMod = (value, divisor) => value - divisor * Math.floor(value / div
 
 /** Pack a Span coordinate triple into one safe integer. */
 export function packSpan(x, y, z) {
-  for (const value of [x, y, z]) {
-    if (!Number.isInteger(value)) throw new TypeError('Span coordinates must be integers');
-    if (value < -SPAN_KEY_BIAS || value >= SPAN_KEY_BIAS)
-      throw new RangeError('Span coordinate is outside the integer address range');
-  }
+  if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z))
+    throw new TypeError('Span coordinates must be integers');
+  if (x < -SPAN_KEY_BIAS || x >= SPAN_KEY_BIAS || y < -SPAN_KEY_BIAS || y >= SPAN_KEY_BIAS
+    || z < -SPAN_KEY_BIAS || z >= SPAN_KEY_BIAS)
+    throw new RangeError('Span coordinate is outside the integer address range');
   return (x + SPAN_KEY_BIAS)
     + SPAN_KEY_RADIX * ((y + SPAN_KEY_BIAS) + SPAN_KEY_RADIX * (z + SPAN_KEY_BIAS));
 }
@@ -44,7 +44,6 @@ export class CellAddress {
     this.y = y;
     this.z = z;
     this.size = 1 << level;
-    Object.freeze(this);
   }
 
   /** Address of the single Planck at integer world coordinates. */

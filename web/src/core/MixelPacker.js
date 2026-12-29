@@ -28,7 +28,6 @@ import { MixelTexture } from './MixelTexture.js';
 
 const MAX_TEXTURE_DIMENSION = 256;
 const MAX_TEXTURE_TEXELS = 1 << 18;
-const cellKey = (level, x, y, z) => `${level}:${x >> level},${y >> level},${z >> level}`;
 
 const disjoint = (node, size, box) => node.x >= box.maxX || node.x + size <= box.minX
   || node.y >= box.maxY || node.y + size <= box.minY
@@ -370,14 +369,41 @@ export class MixelPacker {
 
     const mixels = [];
     for (const group of groups.values()) {
-      const brightnessByCell = new Map();
+      const levels = [];
       let maxLevel = 0;
       const firstBrightness = group.cells[0].brightness;
       let sameBrightness = true;
       for (const cell of group.cells) {
-        brightnessByCell.set(cellKey(cell.level, cell.x, cell.y, cell.z), cell.brightness);
+        const level = cell.level;
+        let entry = levels[level];
+        if (!entry) {
+          entry = levels[level] = {
+            map: new Map(),
+            minX: Infinity, minY: Infinity, minZ: Infinity,
+            maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity
+          };
+        }
+        const qx = cell.x >> level;
+        const qy = cell.y >> level;
+        const qz = cell.z >> level;
+        if (qx < entry.minX) entry.minX = qx;
+        if (qx > entry.maxX) entry.maxX = qx;
+        if (qy < entry.minY) entry.minY = qy;
+        if (qy > entry.maxY) entry.maxY = qy;
+        if (qz < entry.minZ) entry.minZ = qz;
+        if (qz > entry.maxZ) entry.maxZ = qz;
         if (cell.brightness !== firstBrightness) sameBrightness = false;
-        maxLevel = Math.max(maxLevel, cell.level);
+        if (level > maxLevel) maxLevel = level;
+      }
+      for (const cell of group.cells) {
+        const level = cell.level;
+        const entry = levels[level];
+        const width = entry.maxX - entry.minX + 1;
+        const height = entry.maxY - entry.minY + 1;
+        const key = ((cell.x >> level) - entry.minX)
+          + width * (((cell.y >> level) - entry.minY)
+            + height * ((cell.z >> level) - entry.minZ));
+        entry.map.set(key, cell.brightness);
       }
       const uniformBrightness = sameBrightness ? firstBrightness : null;
       const remaining = new CellOctree(group.cells);
@@ -402,7 +428,7 @@ export class MixelPacker {
           prism.height,
           prism.length,
           group.colour,
-          this.#createTexture(finest, brightnessByCell, maxLevel, prism, uniformBrightness)
+          this.#createTexture(finest, levels, maxLevel, prism, uniformBrightness)
         ));
       }
     }
@@ -525,7 +551,7 @@ export class MixelPacker {
   }
 
   /** Texture of the underlying Boxel brightness for one prism. */
-  #createTexture(finest, brightnessByCell, maxLevel, prism, uniformBrightness = null) {
+  #createTexture(finest, levels, maxLevel, prism, uniformBrightness = null) {
     if (!Number.isFinite(finest)) throw new RangeError('Mixel prism has no underlying cells');
     let startLevel = finest;
     while (startLevel > 0) {
@@ -550,7 +576,7 @@ export class MixelPacker {
                 const x = prism.minX + tx * step;
                 const y = prism.minY + ty * step;
                 const z = prism.minZ + tz * step;
-                brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(brightnessByCell, x, y, z, startLevel, maxLevel);
+                brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(levels, x, y, z, startLevel, maxLevel);
               }
             }
           }
@@ -560,9 +586,19 @@ export class MixelPacker {
     }
   }
 
-  static #brightnessAt(brightnessByCell, x, y, z, finest, maxLevel) {
+  static #brightnessAt(levels, x, y, z, finest, maxLevel) {
     for (let level = finest; level <= maxLevel; level++) {
-      const brightness = brightnessByCell.get(cellKey(level, x, y, z));
+      const entry = levels[level];
+      if (!entry) continue;
+      const qx = (x >> level) - entry.minX;
+      if (qx < 0 || qx > entry.maxX - entry.minX) continue;
+      const qy = (y >> level) - entry.minY;
+      if (qy < 0 || qy > entry.maxY - entry.minY) continue;
+      const qz = (z >> level) - entry.minZ;
+      if (qz < 0 || qz > entry.maxZ - entry.minZ) continue;
+      const width = entry.maxX - entry.minX + 1;
+      const height = entry.maxY - entry.minY + 1;
+      const brightness = entry.map.get(qx + width * (qy + height * qz));
       if (brightness !== undefined) return brightness;
     }
     throw new RangeError('Mixel texture Planck is outside the underlying cells');

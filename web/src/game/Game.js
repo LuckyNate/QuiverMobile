@@ -39,19 +39,18 @@ export class Game {
       name: 'Meadow',
       minHeight: 24,
       maxHeight: 360,
-      elevation: 0.4,
-      relief: 0.85,
-      featureSize: 6144,
-      octaves: 5,
+      elevation: 0.5,
+      relief: 0.7,
+      featureSize: 4096,
+      octaves: 6,
       persistence: 0.5,
       lacunarity: 2,
-      groundCoverDepth: 360,
+      groundCoverDepth: 1,
       groundCoverColour: 0x4f7a3c,
       groundCoverBrightness: 240,
       undergroundColour: 0x5b4636,
       undergroundBrightness: 214,
-      brightnessVariance: 6,
-      brightnessSize: 128
+      brightnessVariance: 12
     });
     this.streamer = new TerrainStreamer({
       partition: this.partition,
