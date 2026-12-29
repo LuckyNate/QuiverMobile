@@ -3,28 +3,34 @@ import assert from 'node:assert/strict';
 import { MixelPacker } from '../src/core/MixelPacker.js';
 import { PlanckPartition } from '../src/core/PlanckPartition.js';
 import { SeededRandom, hashIntegers } from '../src/core/SeededRandom.js';
+import { PLANCKS_PER_METRE } from '../src/core/constants.js';
 import { Biome } from '../src/terrain/Biome.js';
 import { Noise2D } from '../src/terrain/Noise2D.js';
 import { TerrainStreamer } from '../src/terrain/TerrainStreamer.js';
+import {
+  TERRAIN_LOD_DISTANCES,
+  TERRAIN_MAX_LOD_LEVEL,
+  terrainLevelForDistance
+} from '../src/terrain/TerrainChunk.js';
 
 const MEADOW = {
   name: 'Meadow',
-  minHeight: 4,
-  maxHeight: 28,
+  minHeight: 8,
+  maxHeight: 32,
   elevation: 0.4,
   relief: 0.6,
-  featureSize: 80,
+  featureSize: 64,
   octaves: 3,
   persistence: 0.5,
   lacunarity: 2,
   heightStep: 4,
-  columnSize: 4,
   groundCoverDepth: 4,
   groundCoverColour: 0x4f7a3c,
   groundCoverBrightness: 240,
   undergroundColour: 0x5b4636,
   undergroundBrightness: 214,
-  brightnessVariance: 0
+  brightnessVariance: 0,
+  brightnessSize: 4
 };
 
 test('SeededRandom repeats the same sequence for one seed', () => {
@@ -58,32 +64,7 @@ test('Noise2D is deterministic per seed and stays in [-1, 1]', () => {
   }
 });
 
-test('Biome fills cover above underground with per-column Boxel brightness', () => {
-  const biome = new Biome(MEADOW);
-  const noise = new Noise2D(11);
-  const partition = new PlanckPartition();
-  const assign = (...args) => partition.assignVolume(...args);
-  biome.fillColumn(assign, 0, 0, 11, noise);
-  const height = biome.heightAt(0, 0, noise);
-  for (let y = 0; y < height; y++) {
-    const boxel = partition.boxelAt(1, y, 2);
-    const cover = y >= height - biome.groundCoverDepth;
-    assert.equal(boxel.colour, cover ? biome.groundCoverColour : biome.undergroundColour);
-    assert.equal(boxel.brightness, cover ? biome.groundCoverBrightness : biome.undergroundBrightness);
-    assert.equal(boxel.equals(partition.boxelAt(3, y, 3)), true);
-  }
-  assert.equal(partition.isOccupied(0, height, 0), false);
-
-  const varied = new Biome({ ...MEADOW, brightnessVariance: 6 });
-  const variedPartition = new PlanckPartition();
-  varied.fillColumn((...args) => variedPartition.assignVolume(...args), 0, 0, 11, noise);
-  const spot = variedPartition.boxelAt(2, height - 1, 2);
-  assert.equal(spot.colour, varied.groundCoverColour);
-  assert.equal(spot.brightness >= 234 && spot.brightness <= 246, true);
-  assert.equal(spot.equals(variedPartition.boxelAt(0, height - 1, 3)), true);
-});
-
-test('Biome keeps heights inside min and max and aligns them to heightStep', () => {
+test('Biome builds a seeded heightmap inside its range on heightStep steps', () => {
   const biome = new Biome(MEADOW);
   const noise = new Noise2D(5);
   const heights = new Set();
@@ -100,17 +81,48 @@ test('Biome keeps heights inside min and max and aligns them to heightStep', () 
   assert.equal(flat.heightAt(123, -456, noise), 8);
   assert.throws(() => new Biome({ ...MEADOW, minHeight: 30 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, maxHeight: 9 }), RangeError);
-  assert.throws(() => new Biome({ ...MEADOW, columnSize: 3 }), RangeError);
+  assert.throws(() => new Biome({ ...MEADOW, heightStep: 3 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, groundCoverColour: -1 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, groundCoverBrightness: 199 }), RangeError);
   assert.throws(() => new Biome({ ...MEADOW, elevation: 1.5 }), RangeError);
+});
+
+test('Biome boxels are cover above underground with seeded patch brightness', () => {
+  const biome = new Biome(MEADOW);
+  const noise = new Noise2D(11);
+  const height = biome.heightAt(10, 20, noise);
+  assert.equal(biome.boxelAt(10, height - 1, 20, height, 7).colour, biome.groundCoverColour);
+  assert.equal(biome.boxelAt(10, height - 1, 20, height, 7).brightness, biome.groundCoverBrightness);
+  assert.equal(biome.boxelAt(10, 0, 20, height, 7).colour, biome.undergroundColour);
+  assert.equal(biome.boxelAt(10, 0, 20, height, 7).brightness, biome.undergroundBrightness);
+  assert.equal(biome.boxelAt(0, height, 20, height, 7).colour, biome.groundCoverColour);
+
+  const varied = new Biome({ ...MEADOW, brightnessVariance: 6 });
+  const spot = varied.boxelAt(2, height - 1, 2, height, 7);
+  assert.equal(spot.colour, varied.groundCoverColour);
+  assert.equal(spot.brightness >= 234 && spot.brightness <= 246, true);
+  assert.equal(varied.boxelAt(3, height - 1, 2, height, 7).equals(spot), true);
+});
+
+test('Terrain lens bands map to octree depths zero through four', () => {
+  assert.deepEqual([...TERRAIN_LOD_DISTANCES], [8, 12, 16, 20].map(m => m * PLANCKS_PER_METRE));
+  assert.equal(terrainLevelForDistance(0), 0);
+  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE), 0);
+  assert.equal(terrainLevelForDistance(8 * PLANCKS_PER_METRE + 1), 1);
+  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE), 1);
+  assert.equal(terrainLevelForDistance(12 * PLANCKS_PER_METRE + 1), 2);
+  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE), 2);
+  assert.equal(terrainLevelForDistance(16 * PLANCKS_PER_METRE + 1), 3);
+  assert.equal(terrainLevelForDistance(20 * PLANCKS_PER_METRE), 3);
+  assert.equal(terrainLevelForDistance(20 * PLANCKS_PER_METRE + 1), TERRAIN_MAX_LOD_LEVEL);
+  assert.equal(terrainLevelForDistance(64 * PLANCKS_PER_METRE), 4);
 });
 
 test('Biome can be extended by overriding heightAt', () => {
   class PlateauBiome extends Biome {
     heightAt() { return this.maxHeight; }
   }
-  const biome = new PlateauBiome({ ...MEADOW, maxHeight: 12 });
+  const biome = new PlateauBiome({ ...MEADOW, minHeight: 8, maxHeight: 12 });
   assert.equal(biome.heightAt(40, -80, new Noise2D(1)), 12);
   const partition = new PlanckPartition();
   const streamer = new TerrainStreamer({ partition, biome, seed: 1, chunkSize: 16, radius: 0 });
@@ -120,27 +132,35 @@ test('Biome can be extended by overriding heightAt', () => {
   assert.equal(partition.isOccupied(0, 12, 0), false);
 });
 
-test('TerrainStreamer streams seeded chunks around a focus and unloads them', () => {
+test('TerrainStreamer streams heightmap chunks around a focus and unloads them', () => {
   const partition = new PlanckPartition();
-  const biome = new Biome(MEADOW);
-  const streamer = new TerrainStreamer({ partition, biome, seed: 2026, chunkSize: 16, radius: 1 });
+  const biome = new Biome({ ...MEADOW, brightnessVariance: 6 });
+  const streamer = new TerrainStreamer({ partition, biome, seed: 2026, chunkSize: 32, radius: 1 });
   assert.deepEqual(streamer.update(0, 0), { loaded: 9, unloaded: 0, changed: true });
   assert.equal(streamer.chunkCount, 9);
-  assert.deepEqual(streamer.bounds, { minX: -16, maxX: 32, minY: 0, maxY: 28, minZ: -16, maxZ: 32 });
+  assert.deepEqual(streamer.bounds, { minX: -32, maxX: 64, minY: 0, maxY: 32, minZ: -32, maxZ: 64 });
   const noise = new Noise2D(2026);
-  for (let z = -16; z < 32; z += 4) {
-    for (let x = -16; x < 32; x += 4) {
+  let covered = 0;
+  let underground = 0;
+  for (let z = -32; z < 64; z += biome.heightStep * 2) {
+    for (let x = -32; x < 64; x += biome.heightStep * 2) {
       const height = biome.heightAt(x, z, noise);
-      assert.equal(partition.isOccupied(x, height, z), false);
-      assert.equal(partition.boxelAt(x, height - 1, z).colour, biome.groundCoverColour);
-      const coverBottom = Math.max(0, height - biome.groundCoverDepth);
-      if (coverBottom > 0) assert.equal(partition.boxelAt(x, 0, z).colour, biome.undergroundColour);
+      assert.equal(partition.isOccupied(x, biome.maxHeight, z), false);
+      assert.equal(partition.isOccupied(x, 0, z), true);
+      assert.equal(partition.boxelAt(x, 0, z) !== null, true);
+      if (partition.boxelAt(x, 0, z).colour === biome.groundCoverColour) covered++;
+      if (partition.boxelAt(x, 0, z).colour === biome.undergroundColour) underground++;
+      if (height > biome.heightStep * 3)
+        assert.equal(partition.isOccupied(x, height - biome.heightStep * 3, z), true);
     }
   }
+  assert.equal(covered > 0 || underground > 0, true);
+  assert.equal(underground > 0, true);
+
   const points = [];
-  for (let z = -8; z < 32; z += 8) {
-    for (let x = -8; x < 32; x += 8) {
-      for (const y of [0, 4, 8, 12, 16, 20, 24]) points.push([x, y, z]);
+  for (let z = -24; z < 64; z += 8) {
+    for (let x = -24; x < 64; x += 8) {
+      for (let y = 0; y < 32; y += 4) points.push([x, y, z]);
     }
   }
   const snapshot = points.map(([x, y, z]) => {
@@ -148,12 +168,10 @@ test('TerrainStreamer streams seeded chunks around a focus and unloads them', ()
     return boxel ? [x, y, z, boxel.colour, boxel.brightness] : [x, y, z];
   });
   assert.deepEqual(streamer.update(0, 0), { loaded: 0, unloaded: 0, changed: false });
-  assert.deepEqual(streamer.update(16, 0), { loaded: 3, unloaded: 3, changed: true });
+  assert.equal(streamer.update(1600, 1600).loaded, 9);
   assert.equal(streamer.chunkCount, 9);
-  assert.equal(partition.boxelAt(-8, 0, 0), null);
-  assert.deepEqual(streamer.update(1600, 1600), { loaded: 9, unloaded: 9, changed: true });
-  assert.equal(partition.boxelAt(16, 0, 16), null);
-  assert.deepEqual(streamer.update(0, 0), { loaded: 9, unloaded: 9, changed: true });
+  assert.equal(partition.boxelAt(-24, 0, -24), null);
+  assert.equal(streamer.update(0, 0).loaded, 9);
   const again = points.map(([x, y, z]) => {
     const boxel = partition.boxelAt(x, y, z);
     return boxel ? [x, y, z, boxel.colour, boxel.brightness] : [x, y, z];
@@ -161,37 +179,48 @@ test('TerrainStreamer streams seeded chunks around a focus and unloads them', ()
   assert.deepEqual(again, snapshot);
 });
 
-test('TerrainStreamer gives repeatable terrain per seed and different terrain per seed', () => {
-  const build = seed => {
+test('TerrainStreamer rebuilds terrain for a new LOD focus and is repeatable per seed', () => {
+  const build = (seed, focusX, focusZ) => {
     const partition = new PlanckPartition();
     const biome = new Biome({ ...MEADOW, brightnessVariance: 6 });
-    const streamer = new TerrainStreamer({ partition, biome, seed, chunkSize: 16, radius: 1 });
-    streamer.update(0, 0);
-    return partition;
+    const streamer = new TerrainStreamer({
+      partition, biome, seed, chunkSize: 64, radius: 1, lodStep: 32
+    });
+    streamer.update(focusX, focusZ);
+    return { partition, streamer };
   };
-  const first = build(1);
-  const second = build(1);
-  const other = build(2);
+  const first = build(1, 0, 0);
+  const second = build(1, 0, 0);
+  const other = build(2, 0, 0);
+  const moved = build(1, 64, 0);
+  for (const [x, y, z] of [[0, 0, 0], [12, 8, 4], [30, 16, 20], [-20, 4, -10]]) {
+    const a = first.partition.boxelAt(x, y, z);
+    const b = second.partition.boxelAt(x, y, z);
+    assert.equal(a === null, b === null);
+    if (a) assert.equal(a.equals(b), true);
+  }
   let different = 0;
-  for (let z = -16; z < 32; z += 4) {
-    for (let x = -16; x < 32; x += 4) {
-      for (let y = 0; y < 28; y += 4) {
-        const a = first.boxelAt(x, y, z);
-        const b = second.boxelAt(x, y, z);
-        const c = other.boxelAt(x, y, z);
-        assert.equal(a === null, b === null);
-        if (a) assert.equal(a.equals(b), true);
-        if ((a === null) !== (c === null)) different++;
+  let movedDifferent = 0;
+  const differs = (a, b) => (a === null) !== (b === null) || (a !== null && !a.equals(b));
+  for (let y = 0; y <= 32; y += 4) {
+    for (let z = -32; z < 32; z += 4) {
+      for (let x = -32; x < 32; x += 4) {
+        const a = first.partition.boxelAt(x, y, z);
+        const c = other.partition.boxelAt(x, y, z);
+        const d = moved.partition.boxelAt(x, y, z);
+        if (differs(a, c)) different++;
+        if (differs(a, d)) movedDifferent++;
       }
     }
   }
   assert.equal(different > 0, true);
+  assert.equal(movedDifferent > 0, true);
 });
 
-test('MixelPacker packs streamed terrain into Mixels that match the boxels', () => {
+test('MixelPacker packs streamed heightmap terrain into matching Mixels', () => {
   const partition = new PlanckPartition();
   const biome = new Biome({ ...MEADOW, brightnessVariance: 6 });
-  const streamer = new TerrainStreamer({ partition, biome, seed: 7, chunkSize: 32, radius: 1 });
+  const streamer = new TerrainStreamer({ partition, biome, seed: 7, chunkSize: 64, radius: 0 });
   streamer.update(0, 0);
   const mixels = new MixelPacker(partition).pack();
   assert.equal(mixels.some(m => m.colour === biome.groundCoverColour), true);
@@ -208,12 +237,7 @@ test('MixelPacker packs streamed terrain into Mixels that match the boxels', () 
       assert.equal(boxel.brightness, mixel.brightnessAt(x, y, z));
     }
   }
-  const noise = new Noise2D(7);
   let occupied = 0;
-  for (let z = -32; z < 64; z += biome.columnSize) {
-    for (let x = -32; x < 64; x += biome.columnSize) {
-      occupied += biome.heightAt(x, z, noise) * biome.columnSize * biome.columnSize;
-    }
-  }
+  partition.forEachUniformCell(cell => { occupied += cell.address.size ** 3; });
   assert.equal(mixels.reduce((sum, mixel) => sum + mixel.planckCount, 0), occupied);
 });

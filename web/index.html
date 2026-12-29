@@ -10,23 +10,18 @@
     html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #070b14; }
     body { color: #f2f5f0; font-family: system-ui, -apple-system, sans-serif; overscroll-behavior: none; }
     #app canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    #hint { position: fixed; z-index: 2; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); padding: 7px 12px; border-radius: 8px; background: #0b1220b8; color: #b8c7dc; font: 12px/1.4 monospace; text-align: center; white-space: nowrap; pointer-events: none; }
-    .touch-only { display: none; }
-    .touch .touch-only { display: inline; }
-    .touch .desktop-only { display: none; }
-    .touch #hint { bottom: max(184px, calc(env(safe-area-inset-bottom) + 172px)); font-size: 11px; max-width: 86vw; white-space: normal; }
-    @media (max-width: 700px) { #hint { white-space: normal; max-width: 92vw; } }
+    #hint { position: fixed; z-index: 2; left: 50%; bottom: max(184px, calc(env(safe-area-inset-bottom) + 172px)); transform: translateX(-50%); padding: 7px 12px; border-radius: 8px; background: #0b1220b8; color: #b8c7dc; font: 11px/1.4 monospace; text-align: center; white-space: normal; max-width: 86vw; pointer-events: none; }
 
     #avatarButton { position: fixed; z-index: 5; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); padding: 9px 14px; border: 1px solid #d4efed40; border-radius: 9px; background: #102c30c8; color: #eaffef; font: 600 12px/1 system-ui, sans-serif; letter-spacing: 0.3px; cursor: pointer; backdrop-filter: blur(7px); touch-action: manipulation; }
     #avatarButton:hover { background: #1b464c; }
     #avatarButton[hidden] { display: none; }
 
-    #stick, #jump { position: fixed; z-index: 3; display: none; touch-action: none; user-select: none; -webkit-user-select: none; }
-    .touch #stick { display: block; bottom: max(42px, calc(env(safe-area-inset-bottom) + 28px)); left: max(20px, env(safe-area-inset-left)); width: 124px; height: 124px; border: 1.5px solid #d9f6f7a8; border-radius: 50%; background: #1a343b40; box-shadow: inset 0 0 20px #162e344a; }
-    .touch #stick::before { content: ''; position: absolute; inset: 28px; border: 1px solid #d9f6f73c; border-radius: 50%; }
-    .touch #knob { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border: 1px solid #efffffbe; background: #e2f5ee58; border-radius: 50%; pointer-events: none; }
-    .touch #jump { display: grid; place-items: center; right: max(22px, env(safe-area-inset-right)); bottom: max(51px, calc(env(safe-area-inset-bottom) + 37px)); width: 64px; height: 64px; border-radius: 50%; border: 1.5px solid #dff6f5c0; background: #17383d65; color: white; font-size: 12px; font-weight: 700; letter-spacing: 0.3px; cursor: pointer; }
-    .touch #jump:active { background: #2c5b63a8; }
+    #stick, #jump { position: fixed; z-index: 3; touch-action: none; user-select: none; -webkit-user-select: none; }
+    #stick { display: block; bottom: max(42px, calc(env(safe-area-inset-bottom) + 28px)); left: max(20px, env(safe-area-inset-left)); width: 124px; height: 124px; border: 1.5px solid #d9f6f7a8; border-radius: 50%; background: #1a343b40; box-shadow: inset 0 0 20px #162e344a; }
+    #stick::before { content: ''; position: absolute; inset: 28px; border: 1px solid #d9f6f73c; border-radius: 50%; }
+    #knob { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border: 1px solid #efffffbe; background: #e2f5ee58; border-radius: 50%; pointer-events: none; }
+    #jump { display: grid; place-items: center; right: max(22px, env(safe-area-inset-right)); bottom: max(51px, calc(env(safe-area-inset-bottom) + 37px)); width: 64px; height: 64px; border-radius: 50%; border: 1.5px solid #dff6f5c0; background: #17383d65; color: white; font-size: 12px; font-weight: 700; letter-spacing: 0.3px; cursor: pointer; }
+    #jump:active { background: #2c5b63a8; }
 
     input, button { font: inherit; color: inherit; }
     #avatarPicker { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: radial-gradient(circle at 50% 0%, #19333bea 0%, #0b1218fa 58%, #080c11fc 100%); touch-action: pan-y; }
@@ -69,7 +64,7 @@
 <body>
   <div id="app"></div>
   <button id="avatarButton" type="button" hidden>Avatar</button>
-  <div id="hint"><span class="desktop-only">WASD / arrows to move · drag to orbit · Space to jump · Shift to run · scroll to zoom</span><span class="touch-only">Left stick to move · drag the view to orbit</span></div>
+  <div id="hint">Left stick to move · drag the view to orbit</div>
   <div id="stick" aria-label="Movement joystick"><div id="knob"></div></div>
   <button id="jump" type="button" aria-label="Jump">JUMP</button>
   <section id="avatarPicker" aria-label="Choose a character">

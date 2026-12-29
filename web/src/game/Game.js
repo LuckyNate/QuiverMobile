@@ -7,7 +7,6 @@ import { PlanckPartition } from '../core/PlanckPartition.js';
 import { MixelPacker } from '../core/MixelPacker.js';
 import { AvatarPicker } from '../avatar/AvatarPicker.js';
 import { PerspectiveCamera } from '../render/Camera.js';
-import { CharacterRenderer } from '../render/CharacterRenderer.js';
 import { Viewport } from '../render/Viewport.js';
 import { VoxelRenderer } from '../render/VoxelRenderer.js';
 import { Biome } from '../terrain/Biome.js';
@@ -15,8 +14,10 @@ import { TerrainStreamer } from '../terrain/TerrainStreamer.js';
 import { Player } from './Player.js';
 
 const TERRAIN_SEED = 1337;
-const CHUNK_SIZE = 64;
-const STREAM_RADIUS = 2;
+const CHUNK_SIZE = 1024;
+const STREAM_RADIUS = 3;
+const LOD_STEP = 512;
+const VIEW_DISTANCE = 64 / PLANCK_METRES;
 const CHUNK_METRES = CHUNK_SIZE * PLANCK_METRES;
 const START_X = 0.5;
 const START_Z = 0.5;
@@ -25,7 +26,6 @@ const INITIAL_PITCH = 0.42;
 const INITIAL_DISTANCE = 5.2;
 const CAMERA_TARGET_HEIGHT = 1.3;
 const AVATAR_HIDE_DISTANCE = 0.85;
-const MOVEMENT_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ']);
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -36,29 +36,31 @@ export class Game {
     this.partition = new PlanckPartition();
     this.biome = new Biome({
       name: 'Meadow',
-      minHeight: 4,
-      maxHeight: 28,
+      minHeight: 64,
+      maxHeight: 128,
       elevation: 0.4,
       relief: 0.6,
-      featureSize: 80,
+      featureSize: 16384,
       octaves: 3,
       persistence: 0.5,
       lacunarity: 2,
-      heightStep: 4,
-      columnSize: 4,
-      groundCoverDepth: 4,
+      heightStep: 32,
+      groundCoverDepth: 32,
       groundCoverColour: 0x4f7a3c,
       groundCoverBrightness: 240,
       undergroundColour: 0x5b4636,
       undergroundBrightness: 214,
-      brightnessVariance: 6
+      brightnessVariance: 6,
+      brightnessSize: 32
     });
     this.streamer = new TerrainStreamer({
       partition: this.partition,
       biome: this.biome,
       seed: TERRAIN_SEED,
       chunkSize: CHUNK_SIZE,
-      radius: STREAM_RADIUS
+      radius: STREAM_RADIUS,
+      lodStep: LOD_STEP,
+      viewDistance: VIEW_DISTANCE
     });
 
     this.player = new Player(this.partition);
@@ -69,11 +71,15 @@ export class Game {
     this.spawnPoint = this.#chooseSpawn();
     this.streamChunkX = Math.floor(this.spawnPoint.x / CHUNK_METRES);
     this.streamChunkZ = Math.floor(this.spawnPoint.z / CHUNK_METRES);
+    this.streamLodX = Math.floor((this.spawnPoint.x / PLANCK_METRES) / LOD_STEP);
+    this.streamLodZ = Math.floor((this.spawnPoint.z / PLANCK_METRES) / LOD_STEP);
     if (this.streamChunkX !== 0 || this.streamChunkZ !== 0) {
       this.streamer.update(
         Math.floor(this.spawnPoint.x / PLANCK_METRES),
         Math.floor(this.spawnPoint.z / PLANCK_METRES)
       );
+      this.streamLodX = Math.floor((this.spawnPoint.x / PLANCK_METRES) / LOD_STEP);
+      this.streamLodZ = Math.floor((this.spawnPoint.z / PLANCK_METRES) / LOD_STEP);
     }
     this.player.spawn(this.spawnPoint.x, this.spawnPoint.z, wrapAngle(INITIAL_YAW + Math.PI));
 
@@ -81,7 +87,6 @@ export class Game {
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
     this.renderer = new VoxelRenderer(this.viewport.gl);
-    this.characterRenderer = new CharacterRenderer(this.viewport.gl);
     this.#rebuildTerrain();
 
     this.camera = new PerspectiveCamera({
@@ -91,7 +96,7 @@ export class Game {
       distance: INITIAL_DISTANCE,
       fovY: Math.PI / 3,
       near: 0.05,
-      far: 5000
+      far: 64
     });
     this.cameraBlocked = (x, y, z) => this.partition.isOccupied(
       Math.floor(x / PLANCK_METRES),
@@ -102,7 +107,6 @@ export class Game {
 
     this.avatar = null;
     this.inputEnabled = false;
-    this.keys = new Set();
     this.jumpQueued = false;
     this.stickPointer = null;
     this.stickX = 0;
@@ -138,34 +142,39 @@ export class Game {
     return [this.player.x, this.player.y + CAMERA_TARGET_HEIGHT, this.player.z];
   }
 
-  /** Nearest column centre with no higher neighbouring column walls. */
+  /** Nearest gentle heightmap point to the start position. */
   #chooseSpawn() {
-    const columnPlancks = this.biome.columnSize;
-    const columnMetres = columnPlancks * PLANCK_METRES;
-    const heightAt = (cx, cz) =>
-      this.biome.heightAt(cx * columnPlancks, cz * columnPlancks, this.streamer.noise) * PLANCK_METRES;
-    const radius = 8;
-    let best = { cx: Math.round(START_X / columnMetres - 0.5), cz: Math.round(START_Z / columnMetres - 0.5), score: Infinity };
-    for (let cz = -radius; cz <= radius; cz++) {
-      for (let cx = -radius; cx <= radius; cx++) {
-        const height = heightAt(cx, cz);
+    const noise = this.streamer.noise;
+    const startX = Math.floor(START_X / PLANCK_METRES);
+    const startZ = Math.floor(START_Z / PLANCK_METRES);
+    const step = 64;
+    const reach = 8;
+    let best = { x: START_X, z: START_Z, score: Infinity };
+    for (let dz = -reach; dz <= reach; dz++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const px = startX + dx * step;
+        const pz = startZ + dz * step;
+        const height = this.biome.heightAt(px, pz, noise);
         if (height <= 0) continue;
-        let higher = 0;
-        for (let dz = -1; dz <= 1; dz++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dz === 0) continue;
-            if (heightAt(cx + dx, cz + dz) > height + 1e-4) higher++;
-          }
-        }
-        const score = higher * 100 + Math.hypot((cx + 0.5) * columnMetres, (cz + 0.5) * columnMetres);
-        if (score < best.score) best = { cx, cz, score };
+        let slope = 0;
+        for (const [ox, oz] of [[step, 0], [-step, 0], [0, step], [0, -step]])
+          slope += Math.abs(this.biome.heightAt(px + ox, pz + oz, noise) - height);
+        const score = slope * 10 + Math.hypot(px - startX, pz - startZ) * 0.05;
+        if (score < best.score)
+          best = { x: (px + 0.5) * PLANCK_METRES, z: (pz + 0.5) * PLANCK_METRES, score };
       }
     }
-    return { x: (best.cx + 0.5) * columnMetres, z: (best.cz + 0.5) * columnMetres };
+    return { x: best.x, z: best.z };
   }
 
   #rebuildTerrain() {
     this.renderer.setMixels(new MixelPacker(this.partition).pack());
+  }
+
+  /** Send the avatar's Mixels to the shared Mixel renderer. */
+  #updateCharacterMixels() {
+    const visible = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
+    this.renderer.setDynamicMixels(visible ? this.avatar.mixels : []);
   }
 
   #selectAvatar(avatar) {
@@ -203,39 +212,32 @@ export class Game {
     this.#updateStreaming();
 
     this.camera.update(this.#cameraTarget(), deltaSeconds, this.cameraBlocked);
-    if (this.avatar) {
-      this.avatar.update(deltaSeconds, this.player);
-      this.renderer.render(this.camera, this.viewport);
-      if (this.camera.clearDistance >= AVATAR_HIDE_DISTANCE) {
-        this.characterRenderer.render(this.avatar, this.camera, this.viewport);
-      }
-    } else {
-      this.renderer.render(this.camera, this.viewport);
-    }
+    if (this.avatar) this.avatar.update(deltaSeconds, this.player);
+    this.#updateCharacterMixels();
+    this.renderer.render(this.camera, this.viewport);
     requestAnimationFrame(this.frame);
   }
 
   #updateStreaming() {
+    const px = Math.floor(this.player.x / PLANCK_METRES);
+    const pz = Math.floor(this.player.z / PLANCK_METRES);
     const chunkX = Math.floor(this.player.x / CHUNK_METRES);
     const chunkZ = Math.floor(this.player.z / CHUNK_METRES);
-    if (chunkX === this.streamChunkX && chunkZ === this.streamChunkZ) return;
-    const result = this.streamer.update(
-      Math.floor(this.player.x / PLANCK_METRES),
-      Math.floor(this.player.z / PLANCK_METRES)
-    );
+    const lodX = Math.floor(px / LOD_STEP);
+    const lodZ = Math.floor(pz / LOD_STEP);
+    if (chunkX === this.streamChunkX && chunkZ === this.streamChunkZ
+      && lodX === this.streamLodX && lodZ === this.streamLodZ) return;
+    const result = this.streamer.update(px, pz);
     this.streamChunkX = chunkX;
     this.streamChunkZ = chunkZ;
+    this.streamLodX = lodX;
+    this.streamLodZ = lodZ;
     if (result.changed) this.#rebuildTerrain();
   }
 
   #readInput() {
-    const keys = this.keys;
-    let moveX = this.stickX
-      + ((keys.has('d') || keys.has('arrowright')) ? 1 : 0)
-      - ((keys.has('a') || keys.has('arrowleft')) ? 1 : 0);
-    let moveZ = this.stickY
-      + ((keys.has('w') || keys.has('arrowup')) ? 1 : 0)
-      - ((keys.has('s') || keys.has('arrowdown')) ? 1 : 0);
+    let moveX = this.stickX;
+    let moveZ = this.stickY;
     let worldX = 0;
     let worldZ = 0;
     const magnitude = Math.hypot(moveX, moveZ);
@@ -251,13 +253,12 @@ export class Game {
     return {
       x: worldX,
       z: worldZ,
-      run: keys.has('shift'),
+      run: false,
       jump: this.jumpQueued
     };
   }
 
   #clearInput() {
-    this.keys.clear();
     this.jumpQueued = false;
     this.#resetStick();
     this.lookPointer = null;
@@ -287,23 +288,11 @@ export class Game {
   }
 
   #bindInput() {
-    window.addEventListener('keydown', event => {
-      if (!this.inputEnabled) return;
-      const key = event.key.toLowerCase();
-      if (MOVEMENT_KEYS.has(key)) event.preventDefault();
-      this.keys.add(key);
-      if (key === ' ' && !event.repeat) this.jumpQueued = true;
-    });
-    window.addEventListener('keyup', event => this.keys.delete(event.key.toLowerCase()));
     window.addEventListener('blur', () => this.#clearInput());
-
-    const touch = globalThis.matchMedia?.('(pointer: coarse)').matches
-      || (globalThis.navigator?.maxTouchPoints ?? 0) > 0;
-    if (touch) document.body.classList.add('touch');
 
     const stick = document.getElementById('stick');
     stick.addEventListener('pointerdown', event => {
-      if (!this.inputEnabled) return;
+      if (!this.inputEnabled || event.pointerType !== 'touch') return;
       event.preventDefault();
       this.stickPointer = event.pointerId;
       stick.setPointerCapture(event.pointerId);
@@ -320,14 +309,14 @@ export class Game {
     }
 
     document.getElementById('jump').addEventListener('pointerdown', event => {
-      if (!this.inputEnabled) return;
+      if (!this.inputEnabled || event.pointerType !== 'touch') return;
       event.preventDefault();
       this.jumpQueued = true;
     });
 
     const canvas = this.canvas;
     canvas.addEventListener('pointerdown', event => {
-      if (!this.inputEnabled || this.lookPointer !== null || event.button > 0) return;
+      if (!this.inputEnabled || this.lookPointer !== null || event.pointerType !== 'touch') return;
       this.lookPointer = event.pointerId;
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
@@ -349,11 +338,6 @@ export class Game {
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
       canvas.addEventListener(type, stopLook);
     }
-    canvas.addEventListener('wheel', event => {
-      if (!this.inputEnabled) return;
-      event.preventDefault();
-      this.camera.dolly(Math.exp(event.deltaY * 0.001));
-    }, { passive: false });
 
     this.avatarButton.addEventListener('click', () => {
       if (!this.picker.isOpen) this.picker.open();

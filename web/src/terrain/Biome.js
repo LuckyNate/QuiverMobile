@@ -1,5 +1,5 @@
 /**
- * Biome — the base recipe for a terrain biome.
+ * Biome — the seeded heightmap recipe for a terrain biome.
  *
  * Every parameter is a plain property, so biomes are quick to iterate:
  *   name                     label of the biome
@@ -8,38 +8,40 @@
  *   relief (0..1)            how much of the height range the noise spans
  *   featureSize              Planck width of the main hills
  *   octaves, persistence, lacunarity   fractal noise detail
- *   heightStep, columnSize   Planck grid of the ground: height step and post width
+ *   heightStep               Planck height of one terrain step
  *   groundCoverDepth         Planck thickness of the ground cover layer
  *   groundCoverColour, groundCoverBrightness   surface material
  *   undergroundColour, undergroundBrightness   material under the cover
- *   brightnessVariance       per-column Boxel brightness spread around the base
+ *   brightnessVariance       Boxel brightness spread around the base
+ *   brightnessSize           Planck width of one brightness patch
  *
- * Heights and depths are multiples of heightStep, and heightStep and
- * columnSize are powers of two, so terrain lands on octree cell borders and
- * packs well into Mixels. Later biomes extend this class and override
- * heightAt, boxelAt or fillColumn.
+ * Heights are a continuous seeded random heightmap rounded to heightStep.
+ * The terrain octree stops at a cell when that cell's Boxels average to one
+ * Boxel, and every stopped cell takes the averaged colour and brightness of
+ * the fine Boxels it covers. Later biomes extend this class and override
+ * heightAt or boxelAt.
  */
 import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
 import { hashIntegers } from '../core/SeededRandom.js';
 
 const DEFAULTS = Object.freeze({
   name: 'Biome',
-  minHeight: 4,
-  maxHeight: 28,
+  minHeight: 64,
+  maxHeight: 128,
   elevation: 0.4,
   relief: 0.6,
-  featureSize: 80,
+  featureSize: 8192,
   octaves: 3,
   persistence: 0.5,
   lacunarity: 2,
-  heightStep: 4,
-  columnSize: 4,
-  groundCoverDepth: 4,
+  heightStep: 16,
+  groundCoverDepth: 16,
   groundCoverColour: 0x4f7a3c,
   groundCoverBrightness: 240,
   undergroundColour: 0x5b4636,
   undergroundBrightness: 214,
-  brightnessVariance: 8
+  brightnessVariance: 6,
+  brightnessSize: 16
 });
 
 const isPowerOfTwo = value => Number.isInteger(value) && value > 0 && (value & (value - 1)) === 0;
@@ -52,8 +54,8 @@ export class Biome {
       throw new TypeError('Biome name must be a non-empty string');
     if (!isPowerOfTwo(p.heightStep))
       throw new RangeError('Biome heightStep must be a positive power of two');
-    if (!isPowerOfTwo(p.columnSize))
-      throw new RangeError('Biome columnSize must be a positive power of two');
+    if (!isPowerOfTwo(p.brightnessSize))
+      throw new RangeError('Biome brightnessSize must be a positive power of two');
     for (const key of ['minHeight', 'maxHeight', 'groundCoverDepth']) {
       if (!Number.isInteger(p[key]) || p[key] < 0 || p[key] % p.heightStep !== 0)
         throw new RangeError(`Biome ${key} must be a non-negative multiple of heightStep`);
@@ -62,8 +64,6 @@ export class Biome {
       throw new RangeError('Biome maxHeight must be at least one heightStep');
     if (p.maxHeight < p.minHeight)
       throw new RangeError('Biome maxHeight must be at least minHeight');
-    if (p.groundCoverDepth < p.heightStep)
-      throw new RangeError('Biome groundCoverDepth must be at least one heightStep');
     for (const key of ['elevation', 'relief', 'persistence']) {
       if (!inRange(p[key], 0, 1)) throw new RangeError(`Biome ${key} must be in [0, 1]`);
     }
@@ -87,8 +87,8 @@ export class Biome {
   }
 
   /**
-   * Top ground height in Plancks at (x, z). The noise value shifts the
-   * elevation, relief scales it, and the result snaps to heightStep and
+   * Top ground height in Plancks at (x, z). The seeded fractal noise shifts
+   * the elevation, relief scales it, and the result rounds to heightStep and
    * clamps to [minHeight, maxHeight].
    */
   heightAt(x, z, noise) {
@@ -103,7 +103,7 @@ export class Biome {
     return Math.min(this.maxHeight, Math.max(this.minHeight, stepped));
   }
 
-  /** Boxel of the Planck (x, y, z) in a column whose top ground height is height. */
+  /** Boxel of the Planck (x, y, z) in a terrain column whose top is height. */
   boxelAt(x, y, z, height, seed = 0) {
     const cover = y >= height - this.groundCoverDepth;
     const colour = cover ? this.groundCoverColour : this.undergroundColour;
@@ -111,26 +111,12 @@ export class Biome {
     return new Boxel(colour, this.#brightness(base, x, z, cover ? 1 : 0, seed));
   }
 
-  /**
-   * Fill the terrain column post at (x, z), columnSize Plancks wide.
-   * `assign(minX, minY, minZ, maxX, maxY, maxZ, boxel)` writes one Boxel box.
-   */
-  fillColumn(assign, x, z, seed, noise) {
-    const height = this.heightAt(x, z, noise);
-    if (height <= 0) return;
-    const size = this.columnSize;
-    const coverBottom = Math.max(0, height - this.groundCoverDepth);
-    if (coverBottom > 0)
-      assign(x, 0, z, x + size, coverBottom, z + size, this.boxelAt(x, 0, z, height, seed));
-    assign(x, coverBottom, z, x + size, height, z + size, this.boxelAt(x, height - 1, z, height, seed));
-  }
-
-  /** Seeded brightness of one column post: base plus a spread around it. */
+  /** Seeded brightness of one brightness patch: base plus a spread around it. */
   #brightness(base, x, z, layer, seed) {
     if (this.brightnessVariance === 0) return base;
-    const postX = Math.floor(x / this.columnSize);
-    const postZ = Math.floor(z / this.columnSize);
-    const roll = hashIntegers(seed, postX, postZ, layer) / 4294967296;
+    const patchX = Math.floor(x / this.brightnessSize);
+    const patchZ = Math.floor(z / this.brightnessSize);
+    const roll = hashIntegers(seed, patchX, patchZ, layer) / 4294967296;
     const offset = Math.round((roll * 2 - 1) * this.brightnessVariance);
     return Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, base + offset));
   }

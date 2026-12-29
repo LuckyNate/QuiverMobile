@@ -103,13 +103,13 @@ class CellOctree {
     }
   }
 
-  /** Finest full cube; ties break on y, then z, then x. */
+  /** Largest remaining full cube; ties break on y, then z, then x. */
   pickSeed() {
     let best = null;
     const visit = node => {
       if (!node) return;
       if (node.full) {
-        if (best === null || node.level < best.level
+        if (best === null || node.level > best.level
           || (node.level === best.level && (node.y < best.y
             || (node.y === best.y && (node.z < best.z || (node.z === best.z && node.x < best.x)))))) best = node;
         return;
@@ -279,7 +279,7 @@ export class MixelPacker {
     };
   }
 
-  /** Grow the prism one step at a time while a full slab is covered. */
+  /** Grow the prism by the largest covered slab until no face can grow. */
   #grow(prism, step, remaining) {
     const slab = (minX, minY, minZ, width, height, length) => ({
       minX,
@@ -289,35 +289,49 @@ export class MixelPacker {
       maxY: minY + height,
       maxZ: minZ + length
     });
-    const covered = box => remaining.isCovered(box);
     let grown = true;
     while (grown) {
       grown = false;
-      while (covered(slab(prism.minX + prism.width, prism.minY, prism.minZ, step, prism.height, prism.length))) {
-        prism.width += step;
-        grown = true;
+      let best = null;
+      const consider = (box, gain, apply) => {
+        if (gain <= (best ? best.gain : -1)) return;
+        if (!remaining.isCovered(box)) return;
+        best = { gain, apply };
+      };
+      for (let amount = step; amount >= 1; amount = amount === 1 ? 0 : Math.max(1, amount >> 1)) {
+        consider(
+          slab(prism.minX + prism.width, prism.minY, prism.minZ, amount, prism.height, prism.length),
+          amount * prism.height * prism.length,
+          () => { prism.width += amount; }
+        );
+        consider(
+          slab(prism.minX - amount, prism.minY, prism.minZ, amount, prism.height, prism.length),
+          amount * prism.height * prism.length,
+          () => { prism.minX -= amount; prism.width += amount; }
+        );
+        consider(
+          slab(prism.minX, prism.minY, prism.minZ + prism.length, prism.width, prism.height, amount),
+          amount * prism.width * prism.height,
+          () => { prism.length += amount; }
+        );
+        consider(
+          slab(prism.minX, prism.minY, prism.minZ - amount, prism.width, prism.height, amount),
+          amount * prism.width * prism.height,
+          () => { prism.minZ -= amount; prism.length += amount; }
+        );
+        consider(
+          slab(prism.minX, prism.minY + prism.height, prism.minZ, prism.width, amount, prism.length),
+          amount * prism.width * prism.length,
+          () => { prism.height += amount; }
+        );
+        consider(
+          slab(prism.minX, prism.minY - amount, prism.minZ, prism.width, amount, prism.length),
+          amount * prism.width * prism.length,
+          () => { prism.minY -= amount; prism.height += amount; }
+        );
       }
-      while (covered(slab(prism.minX - step, prism.minY, prism.minZ, step, prism.height, prism.length))) {
-        prism.minX -= step;
-        prism.width += step;
-        grown = true;
-      }
-      while (covered(slab(prism.minX, prism.minY, prism.minZ + prism.length, prism.width, prism.height, step))) {
-        prism.length += step;
-        grown = true;
-      }
-      while (covered(slab(prism.minX, prism.minY, prism.minZ - step, prism.width, prism.height, step))) {
-        prism.minZ -= step;
-        prism.length += step;
-        grown = true;
-      }
-      while (covered(slab(prism.minX, prism.minY + prism.height, prism.minZ, prism.width, step, prism.length))) {
-        prism.height += step;
-        grown = true;
-      }
-      while (covered(slab(prism.minX, prism.minY - step, prism.minZ, prism.width, step, prism.length))) {
-        prism.minY -= step;
-        prism.height += step;
+      if (best) {
+        best.apply();
         grown = true;
       }
     }
@@ -332,7 +346,13 @@ export class MixelPacker {
       if (disjoint(cell, size, box)) continue;
       finest = Math.min(finest, cell.level);
     }
-    for (let level = finest; ; level++) {
+    let startLevel = finest;
+    while (startLevel > 0) {
+      const step = 2 ** startLevel;
+      if (prism.minX % step === 0 && prism.minY % step === 0 && prism.minZ % step === 0) break;
+      startLevel--;
+    }
+    for (let level = startLevel; ; level++) {
       const step = 2 ** level;
       const width = Math.ceil(prism.width / step);
       const height = Math.ceil(prism.height / step);
@@ -346,7 +366,7 @@ export class MixelPacker {
               const x = prism.minX + tx * step;
               const y = prism.minY + ty * step;
               const z = prism.minZ + tz * step;
-              brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(brightnessByCell, x, y, z, finest, maxLevel);
+              brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(brightnessByCell, x, y, z, startLevel, maxLevel);
             }
           }
         }

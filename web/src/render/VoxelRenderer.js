@@ -61,7 +61,7 @@ void main() {
   if (absNormal.x >= absNormal.y && absNormal.x >= absNormal.z) faceMetres = vLocal.zy;
   else if (absNormal.y >= absNormal.z) faceMetres = vLocal.xz;
   else faceMetres = vLocal.xy;
-  vec2 uv = fract(faceMetres / PLANCK_METRES);
+  vec2 uv = fract(faceMetres / (PLANCK_METRES * uCellSize));
 
   // Boxel face look: a groove at the boxel border and a soft sheen.
   float border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
@@ -91,6 +91,7 @@ export class VoxelRenderer {
     this.vao = gl.createVertexArray();
     this.cubeBuffer = gl.createBuffer();
     this.entries = [];
+    this.dynamicEntries = [];
     this.#setupGeometry();
   }
 
@@ -154,11 +155,34 @@ export class VoxelRenderer {
     };
   }
 
-  /** Upload one texture for every Mixel to draw. */
-  setMixels(mixels) {
+  #replaceEntries(target, mixels) {
     const gl = this.gl;
-    for (const entry of this.entries) gl.deleteTexture(entry.texture);
-    this.entries = mixels.map(mixel => this.#createEntry(mixel));
+    for (const entry of target) gl.deleteTexture(entry.texture);
+    target.length = 0;
+    for (const mixel of mixels) target.push(this.#createEntry(mixel));
+  }
+
+  /** Upload one texture for every terrain Mixel to draw. */
+  setMixels(mixels) {
+    this.#replaceEntries(this.entries, mixels);
+  }
+
+  /** Upload one texture for every moving actor Mixel to draw. */
+  setDynamicMixels(mixels) {
+    this.#replaceEntries(this.dynamicEntries, mixels);
+  }
+
+  #drawEntries(entries) {
+    const gl = this.gl;
+    for (const entry of entries) {
+      gl.uniform3fv(this.offsetLocation, entry.offset);
+      gl.uniform3fv(this.sizeLocation, entry.size);
+      gl.uniform3fv(this.sizePlancksLocation, entry.sizePlancks);
+      gl.uniform1f(this.cellSizeLocation, entry.cellSize);
+      gl.uniform3fv(this.colourLocation, entry.colour);
+      gl.bindTexture(gl.TEXTURE_3D, entry.texture);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+    }
   }
 
   /** Draw one frame for the camera and viewport. */
@@ -166,7 +190,7 @@ export class VoxelRenderer {
     const gl = this.gl;
     gl.clearColor(0.028, 0.042, 0.078, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (this.entries.length === 0) return;
+    if (this.entries.length === 0 && this.dynamicEntries.length === 0) return;
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
@@ -177,15 +201,8 @@ export class VoxelRenderer {
     gl.uniform3f(this.lightDirectionLocation, 0.46, 0.81, 0.36);
     gl.uniform1i(this.brightnessLocation, 0);
     gl.activeTexture(gl.TEXTURE0);
-    for (const entry of this.entries) {
-      gl.uniform3fv(this.offsetLocation, entry.offset);
-      gl.uniform3fv(this.sizeLocation, entry.size);
-      gl.uniform3fv(this.sizePlancksLocation, entry.sizePlancks);
-      gl.uniform1f(this.cellSizeLocation, entry.cellSize);
-      gl.uniform3fv(this.colourLocation, entry.colour);
-      gl.bindTexture(gl.TEXTURE_3D, entry.texture);
-      gl.drawArrays(gl.TRIANGLES, 0, 36);
-    }
+    this.#drawEntries(this.entries);
+    this.#drawEntries(this.dynamicEntries);
     gl.bindTexture(gl.TEXTURE_3D, null);
     gl.bindVertexArray(null);
   }

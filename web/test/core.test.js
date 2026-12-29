@@ -142,14 +142,14 @@ test('PlanckPartition assigns boxels across spans and through Planck handles', (
   assert.equal(partition.isOccupied(0, 0, 0), false);
 });
 
-test('Planck scale is 4 Plancks per metre', () => {
-  assert.equal(PLANCKS_PER_METRE, 4);
-  assert.equal(PLANCK_METRES, 0.25);
-  assert.equal(PLANCK_VOLUME_M3, 0.25 ** 3);
-  assert.equal(SPAN_METRES, 256);
-  assert.equal(Planck.EDGE_METRES, 0.25);
+test('Planck scale is 50 Plancks per metre', () => {
+  assert.equal(PLANCKS_PER_METRE, 50);
+  assert.equal(PLANCK_METRES, 0.02);
+  assert.equal(PLANCK_VOLUME_M3, 0.02 ** 3);
+  assert.equal(SPAN_METRES, 20.48);
+  assert.equal(Planck.EDGE_METRES, 0.02);
   const planck = new PlanckPartition().planck(1, 0, 0);
-  assert.equal(planck.centreMetres.x, 0.375);
+  assert.equal(planck.centreMetres.x, 0.03);
 });
 
 test('MixelTexture keeps Boxel brightness per underlying cell', () => {
