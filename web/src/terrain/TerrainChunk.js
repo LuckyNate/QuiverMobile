@@ -6,36 +6,37 @@
  * Planck octree. The octree level a leaf stops at comes from its nearest
  * distance to the LOD focus (the avatar):
  *
- *   0 to 8 m        level 3   16 cm cells  (8 Plancks)
- *   8 to 12 m       level 4   32 cm cells  (16 Plancks)
- *   12 m and beyond level 5   64 cm cells  (32 Plancks)
+ *   0 to 1 m      level 0   2 cm cells   (1 Planck)
+ *   1 to 2 m      level 1   4 cm cells   (2 Plancks)
+ *   2 to 5 m      level 2   8 cm cells   (4 Plancks)
+ *   5 to 12 m     level 3   16 cm cells  (8 Plancks)
+ *   12 to 24 m    level 4   32 cm cells  (16 Plancks)
+ *   24 m and more level 5   64 cm cells  (32 Plancks)
  *
- * The shared grid is cubic, so a leaf's column is aligned to its own cell:
- * its sides and top are multiples of the cell size, which lets the partition
- * collapse the column into whole octree cubes instead of millions of slivers.
- * A node larger than its band cell splits unless the whole footprint is flat
- * at the band's precision with matching Boxels, in which case it stops early
- * without losing any detail. A node at its band cell averages the fine heights
- * and layer brightness under its footprint and snaps its top to its own cell
- * size. Every band follows the heightmap as the avatar moves; there is no
- * fixed height step.
+ * The shared grid is cubic, so a leaf's column is aligned to its own cell.
+ * A leaf averages the heightmap under its footprint and snaps its top to its
+ * cell size. Fine cells near the avatar match the Planck boxel resolution of
+ * the avatar; each band further out doubles the cell size.
  *
- * Each leaf remembers the Boxel boxes it wrote to the partition. On a new
- * focus only nodes whose band changed are synced, and only leaves whose boxes
- * actually changed are cleared and rewritten. The chunk reports the tiles of
- * those changed leaves so packing and drawing stay incremental.
+ * When a biome has one ground layer (groundCoverDepth at least maxHeight),
+ * LOD changes only rewrite the thin slab where the surface height changed,
+ * with the same Boxel. The deep ground and collapsed octree cells stay
+ * untouched. Biomes with separate cover and underground layers use the
+ * general path that clears and rewrites leaf columns.
+ *
+ * Each leaf remembers its boxes and the chunk reports the tiles of changed
+ * leaves, so mixing and drawing stay incremental.
  */
 import { Boxel, MAX_BRIGHTNESS, MIN_BRIGHTNESS } from '../core/Boxel.js';
 import { PLANCKS_PER_METRE } from '../core/constants.js';
 
-export const TERRAIN_LOD_DISTANCES = Object.freeze([8, 12, 16, 20].map(metres => metres * PLANCKS_PER_METRE));
+export const TERRAIN_LOD_DISTANCES = Object.freeze([1, 2, 5, 12, 24].map(metres => metres * PLANCKS_PER_METRE));
 /** Octree cell level used by each distance band, near to far. */
-export const TERRAIN_LOD_LEVELS = Object.freeze([3, 4, 5, 5, 5]);
+export const TERRAIN_LOD_LEVELS = Object.freeze([0, 1, 2, 3, 4, 5]);
 export const TERRAIN_MAX_LOD_LEVEL = TERRAIN_LOD_LEVELS[TERRAIN_LOD_LEVELS.length - 1];
 
 const OUT_OF_VIEW = -2;
 const MIXED_BAND = -1;
-const LEAF_SAMPLES = 5;
 
 /** Largest Boxel level allowed at a horizontal distance in Plancks. */
 export function terrainLevelForDistance(distancePlancks) {
@@ -45,7 +46,6 @@ export function terrainLevelForDistance(distancePlancks) {
   return TERRAIN_MAX_LOD_LEVEL;
 }
 
-const clampHeight = (height, biome) => Math.min(biome.maxHeight, Math.max(0, height));
 const clampBrightness = value => Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, Math.round(value)));
 const tileKey = (tx, tz) => `${tx},${tz}`;
 
@@ -65,6 +65,7 @@ class TerrainNode {
     this.bandLeaf = null;
     this.flatBand = null;
     this.flatLeaf = null;
+    this.solidLeaf = null;
   }
 }
 
@@ -93,6 +94,7 @@ export class TerrainChunk {
     this.minZ = cz * size;
     this.level = Math.log2(size);
     this.root = null;
+    this.solid = biome.groundCoverDepth >= biome.maxHeight && biome.brightnessSize >= 32;
   }
 
   get maxX() { return this.minX + this.size; }
@@ -113,18 +115,16 @@ export class TerrainChunk {
 
   /**
    * Bring this chunk to the LOD focus. The focus is the avatar position in
-   * Plancks, so every band is centred on the avatar. Only leaves whose Boxel
-   * boxes changed are cleared and rewritten in the partition. Returns the set
-   * of tile keys that hold a changed leaf.
+   * Plancks, so every band is centred on the avatar. Returns the set of tile
+   * keys that hold a changed leaf.
    */
   update(partition, { focusX, focusZ, viewDistance = Infinity } = {}) {
     if (!Number.isFinite(focusX) || !Number.isFinite(focusZ))
       throw new TypeError('Terrain focus must be finite numbers');
-    if (this.root === null) {
-      this.root = new TerrainNode(this.minX, this.minZ, this.level);
-    }
+    if (this.root === null) this.root = new TerrainNode(this.minX, this.minZ, this.level);
     const context = { partition, focusX, focusZ, viewDistance, tiles: new Set() };
-    this.#sync(this.root, context);
+    if (this.solid) this.#syncSolid(this.root, context, null, null);
+    else this.#sync(this.root, context);
     return context.tiles;
   }
 
@@ -140,11 +140,169 @@ export class TerrainChunk {
     return new Set(this.tileKeys);
   }
 
+  /** Mean top height of a footprint snapped to its own cell size. */
+  #averageTop(x, z, size) {
+    const biome = this.biome;
+    const noise = this.noise;
+    let sum;
+    if (size === 1) {
+      sum = biome.heightAt(x, z, noise);
+    } else {
+      const last = size - 1;
+      sum = biome.heightAt(x, z, noise) + biome.heightAt(x + last, z, noise)
+        + biome.heightAt(x, z + last, noise) + biome.heightAt(x + last, z + last, noise);
+    }
+    const average = size === 1 ? sum : sum / 4;
+    const snapped = Math.round(average / size) * size;
+    if (snapped > biome.maxHeight) return Math.max(0, biome.maxHeight);
+    return Math.min(biome.maxHeight, Math.max(0, snapped));
+  }
+
+  #markTiles(x, z, size, context) {
+    const minTx = Math.floor(x / this.tileSize);
+    const maxTx = Math.floor((x + size - 1) / this.tileSize);
+    const minTz = Math.floor(z / this.tileSize);
+    const maxTz = Math.floor((z + size - 1) / this.tileSize);
+    for (let tz = minTz; tz <= maxTz; tz++) {
+      for (let tx = minTx; tx <= maxTx; tx++) context.tiles.add(tileKey(tx, tz));
+    }
+  }
+
+  // ---- Single-layer solid terrain: top-difference updates ----
+
+  #solidLeaf(node) {
+    if (node.solidLeaf !== null) return node.solidLeaf;
+    const size = 1 << node.level;
+    const top = this.#averageTop(node.x, node.z, size);
+    const brightness = clampBrightness(this.biome.layerBrightness(node.x, node.z, true, this.seed));
+    const boxel = new Boxel(this.biome.groundCoverColour, brightness);
+    node.solidLeaf = { x: node.x, z: node.z, size, top, boxel };
+    return node.solidLeaf;
+  }
+
+  #changeTop(oldTop, oldBoxel, newTop, newBoxel, x, z, size, context) {
+    const sameBoxel = oldBoxel !== null && newBoxel !== null && oldBoxel.equals(newBoxel);
+    if (oldTop === newTop && (oldTop === 0 || sameBoxel)) return false;
+    const partition = context.partition;
+    if (sameBoxel) {
+      if (newTop > oldTop) {
+        partition.assignVolume(x, oldTop, z, x + size, newTop, z + size, newBoxel);
+      } else {
+        partition.assignVolume(x, newTop, z, x + size, oldTop, z + size, null);
+      }
+    } else {
+      if (oldTop > 0) partition.assignVolume(x, 0, z, x + size, oldTop, z + size, null);
+      if (newTop > 0) partition.assignVolume(x, 0, z, x + size, newTop, z + size, newBoxel);
+    }
+    this.#markTiles(x, z, size, context);
+    return true;
+  }
+
+  #flattenSolid(node, leaf, context) {
+    let changed = false;
+    if (node.leaf) {
+      const old = node.leaf;
+      node.leaf = null;
+      if (this.#changeTop(old.top, old.boxel, leaf.top, leaf.boxel, old.x, old.z, old.size, context)) changed = true;
+    }
+    if (node.children) {
+      for (const child of node.children) {
+        if (this.#flattenSolid(child, leaf, context)) changed = true;
+      }
+      node.children = null;
+    }
+    return changed;
+  }
+
+  #emitSolidLeaf(node, leaf, context, inheritedTop, inheritedBoxel) {
+    let changed = false;
+    if (node.children) {
+      changed = this.#flattenSolid(node, leaf, context);
+    } else if (node.leaf) {
+      const old = node.leaf;
+      changed = this.#changeTop(old.top, old.boxel, leaf.top, leaf.boxel, leaf.x, leaf.z, leaf.size, context);
+    } else if (inheritedTop !== null) {
+      changed = this.#changeTop(inheritedTop, inheritedBoxel, leaf.top, leaf.boxel, leaf.x, leaf.z, leaf.size, context);
+    } else {
+      changed = this.#changeTop(0, null, leaf.top, leaf.boxel, leaf.x, leaf.z, leaf.size, context);
+    }
+    node.leaf = leaf;
+    if (changed) this.#markTiles(leaf.x, leaf.z, leaf.size, context);
+  }
+
+  #removeSolid(node, context) {
+    if (node.leaf) {
+      const leaf = node.leaf;
+      if (leaf.top > 0) {
+        context.partition.assignVolume(leaf.x, 0, leaf.z, leaf.x + leaf.size, leaf.top, leaf.z + leaf.size, null);
+        this.#markTiles(leaf.x, leaf.z, leaf.size, context);
+      }
+      node.leaf = null;
+    }
+    if (node.children) {
+      for (const child of node.children) this.#removeSolid(child, context);
+      node.children = null;
+    }
+    node.applied = OUT_OF_VIEW;
+  }
+
+  #syncSolid(node, context, inheritedTop, inheritedBoxel) {
+    const size = 1 << node.level;
+    const nearDx = Math.max(node.x - context.focusX, 0, context.focusX - (node.x + size));
+    const nearDz = Math.max(node.z - context.focusZ, 0, context.focusZ - (node.z + size));
+    const near = Math.hypot(nearDx, nearDz);
+    if (near > context.viewDistance) {
+      if (node.leaf || node.children) this.#removeSolid(node, context);
+      node.applied = OUT_OF_VIEW;
+      return;
+    }
+    const farDx = Math.max(Math.abs(node.x - context.focusX), Math.abs(node.x + size - context.focusX));
+    const farDz = Math.max(Math.abs(node.z - context.focusZ), Math.abs(node.z + size - context.focusZ));
+    const far = Math.hypot(farDx, farDz);
+    const band = terrainLevelForDistance(near);
+    const farBand = terrainLevelForDistance(far);
+    const insideView = far <= context.viewDistance;
+    const wholeBand = insideView && band === farBand;
+    if (wholeBand && node.applied === band) return;
+
+    if (node.level <= band) {
+      const leaf = this.#solidLeaf(node);
+      this.#emitSolidLeaf(node, leaf, context, inheritedTop, inheritedBoxel);
+      node.applied = wholeBand ? band : MIXED_BAND;
+      return;
+    }
+
+    let childInheritedTop = inheritedTop;
+    let childInheritedBoxel = inheritedBoxel;
+    if (node.leaf) {
+      const old = node.leaf;
+      node.leaf = null;
+      childInheritedTop = old.top;
+      childInheritedBoxel = old.boxel;
+    }
+    if (!node.children) {
+      const half = size >> 1;
+      const level = node.level - 1;
+      node.children = [
+        new TerrainNode(node.x, node.z, level),
+        new TerrainNode(node.x + half, node.z, level),
+        new TerrainNode(node.x, node.z + half, level),
+        new TerrainNode(node.x + half, node.z + half, level)
+      ];
+    }
+    for (const child of node.children) {
+      this.#syncSolid(child, context, childInheritedTop, childInheritedBoxel);
+    }
+    node.applied = wholeBand ? band : MIXED_BAND;
+  }
+
+  // ---- General two-layer terrain: cover over underground ----
+
   /** Cover thickness aligned to the stopped cell size. */
   #alignedCoverDepth(cellSize) {
     const depth = this.biome.groundCoverDepth;
     if (depth <= 0) return 0;
-    return Math.max(cellSize, Math.round(depth / cellSize) * cellSize);
+    return cellSize;
   }
 
   /**
@@ -185,39 +343,8 @@ export class TerrainChunk {
   }
 
   /**
-   * Mean top height of a footprint at its own cell size: every fine column
-   * for small cells, a spread grid for the widest band cells.
-   */
-  #averageTop(x, z, size) {
-    const biome = this.biome;
-    const noise = this.noise;
-    let sum = 0;
-    let count = 0;
-    if (size <= 8) {
-      for (let dz = 0; dz < size; dz++) {
-        for (let dx = 0; dx < size; dx++) {
-          sum += biome.heightAt(x + dx, z + dz, noise);
-          count++;
-        }
-      }
-    } else {
-      for (let iz = 0; iz < LEAF_SAMPLES; iz++) {
-        const px = x + Math.round((iz * (size - 1)) / (LEAF_SAMPLES - 1));
-        for (let ix = 0; ix < LEAF_SAMPLES; ix++) {
-          const pz = z + Math.round((ix * (size - 1)) / (LEAF_SAMPLES - 1));
-          sum += biome.heightAt(px, pz, noise);
-          count++;
-        }
-      }
-    }
-    const snapped = Math.round(sum / count / size) * size;
-    if (snapped > biome.maxHeight) return Math.max(0, biome.maxHeight);
-    return Math.max(0, snapped);
-  }
-
-  /**
-   * Leaf for a node at or below its band size: average the fine heights and
-   * layer brightness into one cover Boxel and one underground Boxel.
+   * Leaf for a node at or below its band size: average the heights and layer
+   * brightness into one cover Boxel and one underground Boxel.
    */
   #bandLeaf(node) {
     if (node.bandLeaf !== null) return node.bandLeaf;
@@ -247,10 +374,8 @@ export class TerrainChunk {
 
   /**
    * Leaf for a node larger than its band cell, or null when the footprint
-   * would lose detail. It only merges the node when every band-precision
-   * height sample lands on the same top and each used layer has one Boxel
-   * brightness across its brightness patches, so the boxes match what the
-   * finer band cells would write.
+   * would lose detail. It only merges when every height sample rounds to the
+   * same top, the top is aligned to the node, and each layer has one Boxel.
    */
   #flatLeaf(node, band) {
     if (node.flatBand === band) return node.flatLeaf;

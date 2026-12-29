@@ -43,6 +43,7 @@ export class CellAddress {
     this.x = x;
     this.y = y;
     this.z = z;
+    this.size = 1 << level;
     Object.freeze(this);
   }
 
@@ -58,9 +59,6 @@ export class CellAddress {
       throw new RangeError('Planck address is not aligned to the cell level');
     return new CellAddress(level, x / size, y / size, z / size);
   }
-
-  /** Cell edge length in Plancks. */
-  get size() { return 2 ** this.level; }
 
   get minX() { return this.x * this.size; }
   get minY() { return this.y * this.size; }

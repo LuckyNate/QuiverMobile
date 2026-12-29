@@ -372,10 +372,14 @@ export class MixelPacker {
     for (const group of groups.values()) {
       const brightnessByCell = new Map();
       let maxLevel = 0;
+      const firstBrightness = group.cells[0].brightness;
+      let sameBrightness = true;
       for (const cell of group.cells) {
         brightnessByCell.set(cellKey(cell.level, cell.x, cell.y, cell.z), cell.brightness);
+        if (cell.brightness !== firstBrightness) sameBrightness = false;
         maxLevel = Math.max(maxLevel, cell.level);
       }
+      const uniformBrightness = sameBrightness ? firstBrightness : null;
       const remaining = new CellOctree(group.cells);
       while (!remaining.empty) {
         const seed = remaining.pickSeed();
@@ -398,7 +402,7 @@ export class MixelPacker {
           prism.height,
           prism.length,
           group.colour,
-          this.#createTexture(finest, brightnessByCell, maxLevel, prism)
+          this.#createTexture(finest, brightnessByCell, maxLevel, prism, uniformBrightness)
         ));
       }
     }
@@ -521,7 +525,7 @@ export class MixelPacker {
   }
 
   /** Texture of the underlying Boxel brightness for one prism. */
-  #createTexture(finest, brightnessByCell, maxLevel, prism) {
+  #createTexture(finest, brightnessByCell, maxLevel, prism, uniformBrightness = null) {
     if (!Number.isFinite(finest)) throw new RangeError('Mixel prism has no underlying cells');
     let startLevel = finest;
     while (startLevel > 0) {
@@ -537,13 +541,17 @@ export class MixelPacker {
       if (width <= MAX_TEXTURE_DIMENSION && height <= MAX_TEXTURE_DIMENSION
         && length <= MAX_TEXTURE_DIMENSION && width * height * length <= MAX_TEXTURE_TEXELS) {
         const brightness = new Uint8Array(width * height * length);
-        for (let ty = 0; ty < height; ty++) {
-          for (let tz = 0; tz < length; tz++) {
-            for (let tx = 0; tx < width; tx++) {
-              const x = prism.minX + tx * step;
-              const y = prism.minY + ty * step;
-              const z = prism.minZ + tz * step;
-              brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(brightnessByCell, x, y, z, startLevel, maxLevel);
+        if (uniformBrightness !== null) {
+          brightness.fill(uniformBrightness);
+        } else {
+          for (let ty = 0; ty < height; ty++) {
+            for (let tz = 0; tz < length; tz++) {
+              for (let tx = 0; tx < width; tx++) {
+                const x = prism.minX + tx * step;
+                const y = prism.minY + ty * step;
+                const z = prism.minZ + tz * step;
+                brightness[tx + width * (ty + height * tz)] = MixelPacker.#brightnessAt(brightnessByCell, x, y, z, startLevel, maxLevel);
+              }
             }
           }
         }

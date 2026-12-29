@@ -45,7 +45,7 @@ export class Game {
       octaves: 5,
       persistence: 0.5,
       lacunarity: 2,
-      groundCoverDepth: 16,
+      groundCoverDepth: 360,
       groundCoverColour: 0x4f7a3c,
       groundCoverBrightness: 240,
       undergroundColour: 0x5b4636,
