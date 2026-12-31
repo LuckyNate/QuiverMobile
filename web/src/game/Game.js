@@ -52,7 +52,7 @@ export class Game {
       near: 0.05,
       far: 72
     });
-    this.cameraBlocked = (x, y, z) => this.world.solidAt(x, y, z);
+    this.cameraBlocked = (x, y, z) => this.world.terrainSolidAt(x, y, z);
     this.camera.update(this.#cameraTarget(), 0, this.cameraBlocked);
 
     this.avatar = null;
@@ -134,6 +134,15 @@ export class Game {
       : { x: 0, z: 0, run: false, jump: false };
     this.player.control(deltaSeconds, input);
 
+    // Walking physics runs only on the chunks the avatar box intersects.
+    const body = this.player.body;
+    const moveX = Math.abs(body.vx) * deltaSeconds;
+    const moveZ = Math.abs(body.vz) * deltaSeconds;
+    this.world.setPhysicsBox(
+      body.x - body.hx - moveX, body.z - body.hz - moveZ,
+      body.x + body.hx + moveX, body.z + body.hz + moveZ
+    );
+
     const stepStarted = performance.now();
     const events = this.physics.step(deltaSeconds);
     const stepElapsed = performance.now() - stepStarted;
@@ -170,7 +179,7 @@ export class Game {
   #updateHud(showAvatar) {
     if (!this.hud) return;
     const drawn = this.renderer.drawnStatic + (showAvatar ? this.avatar.boxels.length : 0);
-    this.hud.textContent = `chunks ${this.world.loadedCount}/9 · ${this.world.pendingChunkCount} loading`
+    this.hud.textContent = `chunks ${this.world.loadedCount}/9 · ${this.world.physicsChunks.size} physics · ${this.world.pendingChunkCount} loading`
       + `\ndrawn ${drawn.toLocaleString()} · ${this.renderer.drawnBlocks} nodes · far ${this.renderer.drawnFar}`
       + `\nlod ${this.world.lodBuilt} built · ${this.world.lodQueued} queued`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
