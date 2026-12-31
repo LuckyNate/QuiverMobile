@@ -55,7 +55,7 @@ export class Game {
       far: 72
     });
     this.cameraBlocked = (x, y, z) => this.world.terrainSolidAt(x, y, z);
-    this.camera.update(this.#cameraTarget(), 60, this.cameraBlocked);
+    this.camera.update(this.#cameraTarget(), 0, this.cameraBlocked);
 
     this.avatar = null;
     this.inputEnabled = false;
