@@ -22,7 +22,8 @@
  *    A second small shader draws a quad over the avatar's screen rectangle;
  *    its ray walks the volume cells (DDA) and the first occupied cell is the
  *    surface, drawn as a sharp full-resolution 1 cm splat at the centre of
- *    that cell, blended on top of the terrain.
+ *    that cell, blended on top of the terrain. Model objects (glb volumes)
+ *    are drawn the same way between terrain and avatar.
  *
  * All look knobs still live in SplatLook.js.
  */
@@ -30,6 +31,7 @@ import { BOXEL_METRES } from '../base/constants.js';
 import { heightAt, surfaceColourAt, brightnessAt } from '../world/Heightfield.js';
 import { CHUNK_CELLS } from '../world/StreamingWorld.js';
 import { splatLook } from './SplatLook.js';
+import { SplatObjects } from './SplatObjects.js';
 
 const HAZE = [0.56, 0.68, 0.77];
 /** Live drawing chunks per side and total layers (one layer per chunk). */
@@ -115,6 +117,7 @@ export class BoxelRenderer {
     this.avatarProgram = this.#createProgram(AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER);
     this.avatarUniforms = {};
     for (const name of AVATAR_UNIFORM_NAMES) this.avatarUniforms[name] = gl.getUniformLocation(this.avatarProgram, name);
+    this.objects = new SplatObjects(gl);
     this.vao = gl.createVertexArray();
     this.world = null;
     this.focus = [0, 0, 0];
@@ -224,6 +227,11 @@ export class BoxelRenderer {
   /** Set the avatar 1 cm voxel volume to draw, or null to hide it. */
   setAvatarVolume(volume) {
     this.avatarVolume = volume && volume.count > 0 ? volume : null;
+  }
+
+  /** Set the static model objects (GLB voxel volumes) drawn on the terrain. */
+  setObjects(volumes = []) {
+    this.objects.setVolumes(volumes);
   }
 
   /** Upload the live chunks of the 5 x 5 window whose layer changed. */
@@ -421,6 +429,10 @@ export class BoxelRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
+    // The terrain writes its hit depth so model objects hide behind hills.
+    gl.depthMask(true);
+    gl.clearDepth(1.0);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
 
     const world = this.world;
     if (world) {
@@ -486,8 +498,15 @@ export class BoxelRenderer {
     gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
     gl.uniform1f(u.uFocusSpread, Math.max(0, look.focusSpread));
 
+    // LEQUAL so the sky (depth 1.0) still draws over the cleared depth buffer.
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.DEPTH_TEST);
+
+    this.objects.draw(canvas, matrix, invMatrix, eye, pixelScale, screenScale, look);
 
     if (volume) {
       const rect = this.#avatarRect(matrix, volume);
