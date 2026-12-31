@@ -12,10 +12,11 @@
  * are simply absent from the live map; the player is always inside a live
  * chunk because the chunk they walk into was loaded as a neighbour first.
  *
- * Walking physics and the camera read the ground through isSolidCell /
- * solidAt: a cell is full when it lies in the top GROUND_DEPTH boxels of its
- * column. The lookup needs no per-cell occupancy pages, and it works across
- * chunk borders because it uses world cell coordinates.
+ * Walking physics reads the ground through isSolidCell / solidAt: a cell is
+ * solid only when it lies in the top GROUND_DEPTH boxels of its column AND
+ * its chunk is one the avatar bounding box currently intersects (set by
+ * setPhysicsBox, 1, 2 or 4 chunks, never more). The 9 live chunks are there
+ * for preload and drawing; physics only touches the chunks under the avatar.
  *
  * Everything outside the live chunks, out to 64 m, is drawn by the renderer
  * directly from the heightfield as coarse averaged splats. No chunks, no
@@ -126,6 +127,9 @@ export class StreamingWorld {
     this.chunks = new Map();
     this.cache = new Map();
     this.jobs = [];
+    // Chunks the avatar bounding box currently intersects: the only chunks
+    // that take part in walking physics. 1, 2 or 4 chunks, never more.
+    this.physicsChunks = new Set();
     this.focusX = 0;
     this.focusZ = 0;
     this.pcX = null;
@@ -171,8 +175,28 @@ export class StreamingWorld {
     return heightAt(ix, iz);
   }
 
-  /** True when a solid boxel fills this world cell. */
+  /**
+   * Choose the chunks that take part in walking physics: every chunk the
+   * avatar bounding box intersects, and no other. Call before a physics step
+   * with the box the body sweeps this step (minX..maxX, minZ..maxZ in metres).
+   */
+  setPhysicsBox(minX, minZ, maxX, maxZ) {
+    const eps = 1e-9;
+    const minCx = Math.floor(minX / CHUNK_METRES);
+    const maxCx = Math.floor((maxX - eps) / CHUNK_METRES);
+    const minCz = Math.floor(minZ / CHUNK_METRES);
+    const maxCz = Math.floor((maxZ - eps) / CHUNK_METRES);
+    this.physicsChunks.clear();
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) this.physicsChunks.add(chunkKey(cx, cz));
+    }
+  }
+
+  /** True when a solid boxel fills this world cell, in a physics chunk. */
   isSolidCell(ix, iy, iz) {
+    const cx = Math.floor(ix / CHUNK_CELLS);
+    const cz = Math.floor(iz / CHUNK_CELLS);
+    if (!this.physicsChunks.has(chunkKey(cx, cz))) return false;
     const top = this.heightAtCell(ix, iz);
     return iy < top && iy >= top - GROUND_DEPTH;
   }
@@ -182,9 +206,16 @@ export class StreamingWorld {
     return this.heightAtCell(cellOfMetres(x), cellOfMetres(z)) * BOXEL_METRES;
   }
 
-  /** True when a solid boxel fills the world position. */
+  /** True when a solid boxel fills the world position, in a physics chunk. */
   solidAt(x, y, z) {
     return this.isSolidCell(cellOfMetres(x), cellOfMetres(y), cellOfMetres(z));
+  }
+
+  /** Solid ground anywhere (live chunk or heightfield); used for camera pull-in. */
+  terrainSolidAt(x, y, z) {
+    const top = this.heightAtCell(cellOfMetres(x), cellOfMetres(z));
+    const iy = cellOfMetres(y);
+    return iy < top && iy >= top - GROUND_DEPTH;
   }
 
   /** The live 3 x 3 chunk square in world cells. */
