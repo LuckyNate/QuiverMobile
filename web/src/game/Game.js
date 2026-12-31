@@ -24,7 +24,7 @@ export class Game {
     if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be an HTML element');
     this.root = root;
 
-    // Base layer: binary occupancy on the grid, plus physics.
+    // Base layer: binary occupancy on the fixed-address grid, plus physics.
     this.world = new IslandWorld();
     this.store = this.world.store;
     this.physics = new PhysicsWorld(this.store);
@@ -248,10 +248,10 @@ export class Game {
 
     const stick = document.getElementById('stick');
     stick.addEventListener('pointerdown', event => {
-      if (!this.inputEnabled || event.pointerType !== 'touch') return;
+      if (!this.inputEnabled || this.stickPointer !== null) return;
       event.preventDefault();
       this.stickPointer = event.pointerId;
-      stick.setPointerCapture(event.pointerId);
+      try { stick.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
       this.#updateStick(event);
     });
     stick.addEventListener('pointermove', event => {
