@@ -103,8 +103,8 @@ out float vBlur;
 
 void main() {
   // aSize is the splat footprint in boxels: a leaf column is 1, an averaged
-  // quadtree node is its width in columns.
-  float cellSize = uBoxel * max(aSize, 1.0);
+  // quadtree node is its width in columns, an avatar 1 cm dot is 0.5.
+  float cellSize = uBoxel * max(aSize, 0.25);
   vec3 pos = aPosition;
   float shade = 1.0;
   if (uFace > -0.5) {
@@ -282,24 +282,29 @@ export class BoxelRenderer {
     this.farSamples = 0;
   }
 
-  /** Replace the moving boxel list (avatar), in world cell coordinates. */
+  /**
+   * Replace the moving boxel list (avatar). Coordinates are in 1 cm cells;
+   * cellSize is 1 (1 cm splat) or 2 (2 cm core boxel spanning two cells).
+   */
   setDynamicBoxels(boxels) {
     const count = boxels.length;
     if (this.dynamicData.length < count * FLOATS) {
       this.dynamicData = new Float32Array(Math.max(count * FLOATS, this.dynamicData.length * 2));
     }
     const data = this.dynamicData;
+    const halfBoxel = BOXEL_METRES / 2;
     for (let i = 0; i < count; i++) {
       const boxel = boxels[i];
       const at = i * FLOATS;
-      data[at] = (boxel.x + 0.5) * BOXEL_METRES;
-      data[at + 1] = (boxel.y + 0.5) * BOXEL_METRES;
-      data[at + 2] = (boxel.z + 0.5) * BOXEL_METRES;
+      const cell = boxel.cellSize || 1;
+      data[at] = (boxel.x + cell * 0.5) * halfBoxel;
+      data[at + 1] = (boxel.y + cell * 0.5) * halfBoxel;
+      data[at + 2] = (boxel.z + cell * 0.5) * halfBoxel;
       data[at + 3] = ((boxel.colour >> 16) & 255) / 255;
       data[at + 4] = ((boxel.colour >> 8) & 255) / 255;
       data[at + 5] = (boxel.colour & 255) / 255;
       data[at + 6] = boxel.brightness;
-      data[at + 7] = 1;
+      data[at + 7] = cell * 0.5;
       data[at + 8] = 0;
     }
     this.dynamicCount = count;
