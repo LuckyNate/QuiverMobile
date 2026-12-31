@@ -1,5 +1,5 @@
 /**
- * Game — the app shell: builds the fixed boxel island, drives the
+ * Game — the app shell: builds the streaming terrain world, drives the
  * third-person avatar and camera, steps the physics and renders the point
  * field once per frame.
  */
@@ -8,7 +8,7 @@ import { AvatarPicker } from '../avatar/AvatarPicker.js';
 import { PerspectiveCamera } from '../render/Camera.js';
 import { Viewport } from '../render/Viewport.js';
 import { BoxelRenderer } from '../render/BoxelRenderer.js';
-import { IslandWorld } from '../world/IslandWorld.js';
+import { StreamingWorld } from '../world/StreamingWorld.js';
 import { Player } from './Player.js';
 
 const INITIAL_YAW = 0.55;
@@ -24,8 +24,8 @@ export class Game {
     if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be an HTML element');
     this.root = root;
 
-    // Base layer: binary occupancy on the fixed-address grid, plus physics.
-    this.world = new IslandWorld();
+    // Base layer: terrain world, walking physics, player body.
+    this.world = new StreamingWorld();
     this.store = this.world.store;
     this.physics = new PhysicsWorld(this.store);
     this.player = new Player(this.physics);
@@ -41,7 +41,7 @@ export class Game {
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
     this.renderer = new BoxelRenderer(this.viewport.gl);
-    this.renderer.setLodSource(this.world.lod);
+    this.renderer.setWorld(this.world);
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
@@ -50,7 +50,7 @@ export class Game {
       distance: INITIAL_DISTANCE,
       fovY: Math.PI / 3,
       near: 0.05,
-      far: 64
+      far: 72
     });
     this.cameraBlocked = (x, y, z) => this.world.solidAt(x, y, z);
     this.camera.update(this.#cameraTarget(), 0, this.cameraBlocked);
@@ -127,6 +127,8 @@ export class Game {
     }
 
     if (!this.inputEnabled) this.jumpQueued = false;
+    // Stream the 3 x 3 chunk grid around the player and pump the LOD queues.
+    this.world.update(this.player.x, this.player.z, 10);
     const input = this.inputEnabled
       ? this.#readInput()
       : { x: 0, z: 0, run: false, jump: false };
@@ -168,9 +170,9 @@ export class Game {
   #updateHud(showAvatar) {
     if (!this.hud) return;
     const drawn = this.renderer.drawnStatic + (showAvatar ? this.avatar.boxels.length : 0);
-    this.hud.textContent = `boxels ${this.store.fullCount.toLocaleString()}`
-      + `\ndrawn ${drawn.toLocaleString()} · ${this.renderer.drawnBlocks} nodes`
-      + `\nlod ${this.world.lod.expanded} built · ${this.world.lod.pending} queued`
+    this.hud.textContent = `chunks ${this.world.loadedCount}/9 · ${this.world.pendingChunkCount} loading`
+      + `\ndrawn ${drawn.toLocaleString()} · ${this.renderer.drawnBlocks} nodes · far ${this.renderer.drawnFar}`
+      + `\nlod ${this.world.lodBuilt} built · ${this.world.lodQueued} queued`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
       + `\n${Math.round(this.fps)} fps`;
   }
