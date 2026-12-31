@@ -13,6 +13,12 @@
  * minSize, maxSize: screen px clamps for the dot
  * lodSize:  target screen size (CSS px) of a quadtree node; bigger nodes are
  *           split into their four children, smaller ones draw as one splat
+ * farBlur:  extra splat size in the far field; 1 = far nodes may grow to 2x
+ *           lodSize at hazeFar, so distant terrain is fewer, bigger splats
+ * hazeNear, hazeFar: distance in metres where aerial haze starts and ends;
+ *           at hazeFar the ground colour is the haze (sky) colour
+ * blur:     continuous splat blur strength for far splats, 0..1; far splats
+ *           get lower alpha and a tighter spread so they merge smoothly
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
  * softness: 0 = hard edge, 1 = full falloff
  * blend:    'mix' (normal) or 'add' (glow)
@@ -26,6 +32,10 @@ export const SPLAT_LOOK = {
   minSize: 3,
   maxSize: 36,
   lodSize: 6,
+  farBlur: 1,
+  hazeNear: 20,
+  hazeFar: 64,
+  blur: 1,
   falloff: 'bell',
   softness: 1,
   blend: 'mix',
@@ -58,6 +68,10 @@ export function applySplatLook(query) {
   splatLook.minSize = toNumber(params.get('minSize'), splatLook.minSize);
   splatLook.maxSize = toNumber(params.get('maxSize'), splatLook.maxSize);
   splatLook.lodSize = toNumber(params.get('lodSize'), splatLook.lodSize);
+  splatLook.farBlur = Math.max(0, toNumber(params.get('farBlur'), splatLook.farBlur));
+  splatLook.hazeNear = Math.max(0, toNumber(params.get('hazeNear'), splatLook.hazeNear));
+  splatLook.hazeFar = Math.max(1, toNumber(params.get('hazeFar'), splatLook.hazeFar));
+  splatLook.blur = Math.max(0, Math.min(1, toNumber(params.get('blur'), splatLook.blur)));
   if (params.has('falloff')) {
     const falloff = params.get('falloff');
     if (['bell', 'fade', 'flat'].includes(falloff)) splatLook.falloff = falloff;
