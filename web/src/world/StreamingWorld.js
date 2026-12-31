@@ -1,23 +1,35 @@
 /**
  * StreamingWorld — endless heightfield terrain that follows the player.
  *
- * The world keeps a 3 x 3 grid of live chunks (9 chunks) centred on the
+ * The world keeps a 5 x 5 grid of live chunks (25 chunks) centred on the
  * chunk that holds the player. One chunk is 8 m by 8 m (400 x 400 cells).
  * When the player walks across a chunk border, the chunks behind go to a
  * small cache and the missing chunks ahead are built from the heightfield
- * one per frame.
+ * one per frame. The inner 3 x 3 chunks are built before play starts; the
+ * outer ring builds in frame time.
  *
  * Each live chunk holds its 2 cm column data (height, colour, brightness)
- * for the renderer, which uploads the live chunks as one texture atlas.
+ * for the renderer, which uploads each live chunk into its own atlas layer.
  * Chunks not yet built are simply absent from the live map; the player is
  * always inside a live chunk because the chunk they walk into was loaded as
  * a neighbour first.
  *
+ * The ring just outside the 5 x 5 window is prefetched into the cache, so
+ * the chunks that enter the window next are usually ready before they are
+ * seen. The loop that loads the socket while the avatar picker is open
+ * gives the prefetch a head start.
+ *
  * Walking physics reads the ground through isSolidCell / solidAt: a cell is
  * solid only when it lies in the top GROUND_DEPTH boxels of its column AND
  * its chunk is one the avatar bounding box currently intersects (set by
- * setPhysicsBox, 1, 2 or 4 chunks, never more). The 9 live chunks are there
- * for preload and drawing; physics only touches the chunks under the avatar.
+ * setPhysicsBox, 1, 2 or 4 chunks, never more). Physics only touches the
+ * chunks under the avatar.
+ *
+ * The drawing window is wider than the physics preload on purpose: the
+ * renderer fades sharp detail into the blurred far grid within 14 m of the
+ * avatar, and the 5 x 5 window always reaches at least 16 m in every
+ * direction, so that fade never touches the window edge and cannot jump
+ * when chunks load.
  *
  * Everything outside the live chunks, out to 64 m, is drawn by the renderer
  * directly from the heightfield as coarse averaged splats. No chunks, no
@@ -35,11 +47,16 @@ import {
 
 export const CHUNK_CELLS = 400;
 export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
-export const CHUNK_RADIUS = 1;
+/** Live drawing chunks around the player's chunk: 5 x 5 (reaches 16 m+). */
+export const CHUNK_RADIUS = 2;
 export const CHUNK_SPAN = CHUNK_RADIUS * 2 + 1;
+/** Chunks built before play starts: the inner 3 x 3. */
+export const START_RADIUS = 1;
+/** Ring just outside the drawing window, built ahead into the cache. */
+export const PREFETCH_RADIUS = 3;
 export const GROUND_DEPTH = 4;
 export const VIEW_METRES = 64;
-export const CACHE_LIMIT = 12;
+export const CACHE_LIMIT = 40;
 export const FAR_SAMPLE_LIMIT = 80000;
 
 export const EARTH_R = ((EARTH_COLOUR >> 16) & 255) / 255;
@@ -126,6 +143,11 @@ export class StreamingWorld {
     this.focusZ = 0;
     this.pcX = null;
     this.pcZ = null;
+    this.windowKeys = new Set();
+    this.velX = 0;
+    this.velZ = 0;
+    this.aimX = 0;
+    this.aimZ = 0;
     this.store = {
       isFull: (ix, iy, iz) => this.isSolidCell(ix, iy, iz),
       fullCount: 0
@@ -133,13 +155,21 @@ export class StreamingWorld {
     this.spawn = this.#chooseSpawn();
     this.focusX = this.spawn.x;
     this.focusZ = this.spawn.z;
+    this.aimX = this.spawn.x;
+    this.aimZ = this.spawn.z;
     this.#planChunks(this.spawn.x, this.spawn.z);
-    // Build the first 9 chunks before play starts.
-    while (this.jobs.length > 0) {
-      const job = this.jobs[0];
+    // Build the inner 3 x 3 chunks before play starts; the outer ring of
+    // the 5 x 5 drawing window builds in frame time once play starts.
+    const inner = [];
+    const outer = [];
+    for (const job of this.jobs) {
+      if (Math.abs(job.cx - this.pcX) <= START_RADIUS && Math.abs(job.cz - this.pcZ) <= START_RADIUS) inner.push(job);
+      else outer.push(job);
+    }
+    this.jobs = outer;
+    for (const job of inner) {
       stepChunkJob(job, Infinity);
       this.chunks.set(chunkKey(job.cx, job.cz), finishChunkJob(job));
-      this.jobs.shift();
     }
     this.buildMs = performance.now() - started;
   }
@@ -210,7 +240,7 @@ export class StreamingWorld {
     return iy < top && iy >= top - GROUND_DEPTH;
   }
 
-  /** The live 3 x 3 chunk square in world cells. */
+  /** The live 5 x 5 chunk square in world cells. */
   liveBoundsCells() {
     const minCx = Math.floor(this.focusX / CHUNK_METRES) - CHUNK_RADIUS;
     const minCz = Math.floor(this.focusZ / CHUNK_METRES) - CHUNK_RADIUS;
@@ -234,50 +264,116 @@ export class StreamingWorld {
         wanted.add(chunkKey(pcx + dx, pcz + dz));
       }
     }
+    // The ring just outside the window is built ahead into the cache, so
+    // the chunks that enter the window next are ready before they are seen.
+    const prefetch = [];
+    for (let dz = -PREFETCH_RADIUS; dz <= PREFETCH_RADIUS; dz++) {
+      for (let dx = -PREFETCH_RADIUS; dx <= PREFETCH_RADIUS; dx++) {
+        const key = chunkKey(pcx + dx, pcz + dz);
+        if (!wanted.has(key)) prefetch.push(key);
+      }
+    }
+    this.windowKeys = wanted;
+    // Window chunks leave for the cache; cached chunks that are neither in
+    // the window nor in the prefetch ring are dropped.
     for (const [key, chunk] of [...this.chunks]) {
       if (wanted.has(key)) continue;
       this.chunks.delete(key);
       this.cache.set(key, chunk);
-      while (this.cache.size > CACHE_LIMIT) {
-        const oldest = this.cache.keys().next().value;
-        this.cache.delete(oldest);
-      }
     }
-    // Drop queued jobs that left the wanted grid.
-    this.jobs = this.jobs.filter(job => wanted.has(chunkKey(job.cx, job.cz)));
+    for (const key of [...this.cache.keys()]) {
+      if (!wanted.has(key) && !prefetch.includes(key)) this.cache.delete(key);
+    }
+    while (this.cache.size > CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value;
+      this.cache.delete(oldest);
+    }
+    // Keep jobs for chunks that are still wanted (window or prefetch ring),
+    // one job per chunk.
+    const keep = key => wanted.has(key) || prefetch.includes(key);
+    const queued = new Set();
+    this.jobs = this.jobs.filter(job => {
+      const key = chunkKey(job.cx, job.cz);
+      if (!keep(key) || queued.has(key)) return false;
+      queued.add(key);
+      return true;
+    });
+    // Window chunks first: take them from the cache, or queue their build.
     const missing = [];
     for (const key of wanted) {
-      if (this.chunks.has(key)) continue;
-      if (this.jobs.some(job => chunkKey(job.cx, job.cz) === key)) continue;
-      missing.push(key);
+      if (this.chunks.has(key) || queued.has(key)) continue;
+      const cached = this.cache.get(key);
+      if (cached) {
+        this.cache.delete(key);
+        this.chunks.set(key, cached);
+      } else {
+        missing.push(key);
+      }
     }
-    // Nearest missing chunk first: the player's own chunk, then its sides.
     missing.sort((a, b) => {
       const [ax, az] = a.split(',').map(Number);
       const [bx, bz] = b.split(',').map(Number);
       return (Math.abs(ax - pcx) + Math.abs(az - pcz)) - (Math.abs(bx - pcx) + Math.abs(bz - pcz));
     });
     for (const key of missing) {
-      const cached = this.cache.get(key);
-      if (cached) {
-        this.cache.delete(key);
-        this.chunks.set(key, cached);
-      } else {
-        const [cx, cz] = key.split(',').map(Number);
-        this.jobs.push(createChunkJob(cx, cz));
-      }
+      const [cx, cz] = key.split(',').map(Number);
+      this.jobs.push(createChunkJob(cx, cz));
     }
+    // Then the prefetch ring, one job per chunk that is not built yet.
+    for (const key of prefetch) {
+      if (this.chunks.has(key) || this.cache.has(key) || queued.has(key)) continue;
+      const [cx, cz] = key.split(',').map(Number);
+      this.jobs.push(createChunkJob(cx, cz));
+    }
+    this.#sortJobs();
+  }
+
+  /** Window jobs first, then prefetch chunks nearest to the look-ahead point. */
+  #sortJobs() {
+    const pcx = this.pcX;
+    const pcz = this.pcZ;
+    const wanted = this.windowKeys;
+    const aimX = this.aimX;
+    const aimZ = this.aimZ;
+    this.jobs.sort((a, b) => {
+      const aw = wanted.has(chunkKey(a.cx, a.cz)) ? 0 : 1;
+      const bw = wanted.has(chunkKey(b.cx, b.cz)) ? 0 : 1;
+      if (aw !== bw) return aw - bw;
+      if (aw === 0) {
+        return ((a.cx - pcx) ** 2 + (a.cz - pcz) ** 2) - ((b.cx - pcx) ** 2 + (b.cz - pcz) ** 2);
+      }
+      const ax = (a.cx + 0.5) * CHUNK_METRES - aimX;
+      const az = (a.cz + 0.5) * CHUNK_METRES - aimZ;
+      const bx = (b.cx + 0.5) * CHUNK_METRES - aimX;
+      const bz = (b.cz + 0.5) * CHUNK_METRES - aimZ;
+      return (ax * ax + az * az) - (bx * bx + bz * bz);
+    });
   }
 
   /**
    * Per-frame streaming work. Called once per frame before drawing: plan the
-   * 3 x 3 chunk grid around (x, z) and advance the missing chunk builds
+   * 5 x 5 chunk grid around (x, z) and advance the missing chunk builds
    * within budgetMs (one build takes several frames).
    */
   update(x, z, budgetMs = 6) {
+    // Smooth the per-frame movement to aim the prefetch ring ahead.
+    const stepX = x - this.focusX;
+    const stepZ = z - this.focusZ;
+    if (stepX * stepX + stepZ * stepZ < 4) {
+      this.velX = this.velX * 0.9 + stepX * 0.1;
+      this.velZ = this.velZ * 0.9 + stepZ * 0.1;
+    } else {
+      this.velX = 0;
+      this.velZ = 0;
+    }
+    const speed = Math.hypot(this.velX, this.velZ);
+    const reach = speed > 0.004 ? Math.min(16, speed * 60) / speed : 0;
+    this.aimX = x + this.velX * reach;
+    this.aimZ = z + this.velZ * reach;
     this.focusX = x;
     this.focusZ = z;
     this.#planChunks(x, z);
+    this.#sortJobs();
     const started = performance.now();
     let finished = 0;
     // The chunk under the player must exist now: finish its job in one go.
@@ -291,7 +387,8 @@ export class StreamingWorld {
         finished++;
       }
     }
-    // Build ahead chunks within the frame budget, one job at a time.
+    // Build within the frame budget, one job at a time. Window chunks go
+    // into the live map; prefetched ring chunks go into the cache.
     const buildUntil = started + budgetMs;
     while (this.jobs.length > 0) {
       const remaining = buildUntil - performance.now();
@@ -299,7 +396,17 @@ export class StreamingWorld {
       const job = this.jobs[0];
       const done = stepChunkJob(job, remaining);
       if (done) {
-        this.chunks.set(chunkKey(job.cx, job.cz), finishChunkJob(job));
+        const key = chunkKey(job.cx, job.cz);
+        const chunk = finishChunkJob(job);
+        if (this.windowKeys.has(key)) {
+          this.chunks.set(key, chunk);
+        } else {
+          this.cache.set(key, chunk);
+          while (this.cache.size > CACHE_LIMIT) {
+            const oldest = this.cache.keys().next().value;
+            this.cache.delete(oldest);
+          }
+        }
         this.jobs.shift();
         finished++;
       } else {
@@ -309,11 +416,18 @@ export class StreamingWorld {
     return { finished };
   }
 
-  /** Number of chunks still being built. */
-  get pendingChunkCount() { return this.jobs.length; }
+  /** Number of drawing-window chunks not built yet. */
+  get pendingChunkCount() {
+    let missing = 0;
+    for (const key of this.windowKeys) if (!this.chunks.has(key)) missing++;
+    return missing;
+  }
 
   /** Number of live chunks. */
   get loadedCount() { return this.chunks.size; }
+
+  /** Number of chunks in the live drawing window (25). */
+  get windowChunkCount() { return CHUNK_SPAN * CHUNK_SPAN; }
 
   /** Highest ground in a world cell region, in boxels (used by far splats). */
   sampleFar(x0, z0, size) {
