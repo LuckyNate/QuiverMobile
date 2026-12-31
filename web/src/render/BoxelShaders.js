@@ -77,16 +77,6 @@ float liveHeight(int ix, int iz) {
   return texelFetch(uAtlasHeight, ivec3(local, chunkLayer(chunk.x, chunk.y)), 0).r * 255.0;
 }
 
-// 4 x 4 ordered dither threshold in [0, 1) for a screen pixel.
-float bayer2(vec2 a) {
-  a = floor(a);
-  return fract(a.x * 0.5 + a.y * a.y * 0.75);
-}
-
-float bayer4(vec2 a) {
-  return bayer2(0.5 * a) * 0.25 + bayer2(a);
-}
-
 // 0 = live detail (focus), 1 = far blurred grid. It depends only on the
 // distance from the avatar, so the blend stays still in the world and
 // never jumps when chunks load.
@@ -195,13 +185,11 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
     float liveTop = textureLod(uAtlasHeight, vec3(uv, float(layer)), lod).r * 255.0;
     if (liveTop >= 0.5) {
       vec4 nodeColour = textureLod(uAtlasColour, vec3(uv, float(layer)), lod);
-      // Ordered dither the colour source: live focus detail vs far blur.
-      float threshold = bayer4(gl_FragCoord.xy);
-      if (farMix < threshold) {
-        avgCol = nodeColour.rgb;
-        avgBr = nodeColour.a;
-      }
-      // Both dither choices draw the dot at the same blended height, so
+      // Fade the live colour into the blurred far colour with distance: the
+      // live detail melts away smoothly with no dither dots left behind.
+      avgCol = mix(nodeColour.rgb, avgCol, farMix);
+      avgBr = mix(nodeColour.a, avgBr, farMix);
+      // Both colours draw the dot at the same blended height, so
       // dots cannot drift apart and leave gaps.
       avgTop = mix(liveTop, farTop, farMix);
     }
