@@ -3,9 +3,9 @@
  *
  * The drawing buffer is RENDER_SCALE times the CSS size (times the device
  * pixel ratio); CSS stretches the canvas back to full size. Fewer buffer
- * pixels means fewer dot fragments to fill each frame.
+ * pixels means fewer pixels for the splat shader to shade each frame.
  */
-const RENDER_SCALE = 0.75;
+const RENDER_SCALE = 0.65;
 
 export class Viewport {
   constructor(canvas) {
