@@ -14,7 +14,9 @@
  * Only the thin slab the leading face sweeps through is visited, one ray at
  * a time, so the cost follows the distance moved, not the body volume.
  * A grounded body may step up a small ledge: if a horizontal move is blocked,
- * the smallest lift that clears the ledge is tried first.
+ * the smallest lift that clears the ledge is tried first. On the way down a
+ * planted body probes below by its step height and snaps onto the floor, so
+ * small drops keep it grounded.
  */
 import { BOXEL_METRES } from './constants.js';
 
@@ -40,6 +42,7 @@ export class PhysicsWorld {
     this.store = store;
     this.bodies = [];
     this.stats = { coarse: 0, exact: 0, bumps: 0 };
+    this.scratch = [];
   }
 
   addBody(body) {
@@ -70,6 +73,14 @@ export class PhysicsWorld {
       if (hitY) {
         if (falling) body.onGround = true;
         body.vy = 0;
+      } else if (wasPlanted && body.vy <= 0 && body.stepHeight > 0) {
+        // Stick to the ground on the way down: if the floor is within a step
+        // height below, snap onto it instead of hopping off every 2 cm drop.
+        this.scratch.length = 0;
+        if (this.#sweep(body, 1, -body.stepHeight, this.scratch, true)) {
+          body.vy = 0;
+          body.onGround = true;
+        }
       }
     }
     return events;
