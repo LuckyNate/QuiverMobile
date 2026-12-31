@@ -4,14 +4,55 @@
  * A boxel is a 3D pixel: address, colour, brightness. It is not a mesh, so
  * the renderer draws points, not boxes: one 2 cm point per boxel, round and
  * soft-edged, sized by its distance so it reads as a cube-sized dot. The
- * whole island is one static draw call from one flat list; the moving avatar
- * is a second dynamic draw call. There are no mixels, no LOD and no per-box
- * objects.
+ * The whole island is one static draw call from one flat list; the moving
+ * avatar is a second dynamic draw call. The static list is split into blocks;
+ * each frame only the blocks inside the camera view are drawn. There are no
+ * mixels, no LOD and no per-box objects.
  */
 import { BOXEL_METRES } from '../base/constants.js';
 
 const FLOATS = 7;
 const SKY = [0.036, 0.058, 0.102];
+const CULL_MARGIN = 0.06;
+
+/** Six clip planes (a, b, c, d) from a column-major view-projection matrix. */
+function frustumPlanes(m) {
+  const out = new Float32Array(24);
+  const row = (r, c) => m[c * 4 + r];
+  const plane = (i, r, c, sign) => {
+    const a = row(3, 0) + sign * row(r, 0);
+    const b = row(3, 1) + sign * row(r, 1);
+    const c2 = row(3, 2) + sign * row(r, 2);
+    const d = row(3, 3) + sign * row(r, 3);
+    const length = Math.hypot(a, b, c2) || 1;
+    out[i] = a / length;
+    out[i + 1] = b / length;
+    out[i + 2] = c2 / length;
+    out[i + 3] = d / length;
+  };
+  plane(0, 0, 0, 1);   // left
+  plane(4, 0, 0, -1);  // right
+  plane(8, 1, 0, 1);   // bottom
+  plane(12, 1, 0, -1); // top
+  plane(16, 2, 0, 1);  // near
+  plane(20, 2, 0, -1); // far
+  return out;
+}
+
+/** True when the box lies fully outside at least one clip plane. */
+function boxOutside(planes, minX, minY, minZ, maxX, maxY, maxZ) {
+  for (let i = 0; i < 24; i += 4) {
+    const nx = planes[i];
+    const ny = planes[i + 1];
+    const nz = planes[i + 2];
+    const d = planes[i + 3];
+    const x = nx >= 0 ? maxX : minX;
+    const y = ny >= 0 ? maxY : minY;
+    const z = nz >= 0 ? maxZ : minZ;
+    if (nx * x + ny * y + nz * z + d < 0) return true;
+  }
+  return false;
+}
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec3 aPosition;
@@ -33,7 +74,7 @@ void main() {
   vec4 clip = uViewProjection * vec4(aPosition, 1.0);
   gl_Position = clip;
   float dist = max(clip.w, 0.01);
-  gl_PointSize = clamp(uPixelScale * uBoxel * 3.0 / dist, 4.0, uMaxPoint);
+  gl_PointSize = clamp(uPixelScale * uBoxel * 3.0 / dist, 3.0, uMaxPoint);
   vColour = aColour;
   vBrightness = aBrightness;
   vFog = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 0.7);
@@ -77,6 +118,9 @@ export class BoxelRenderer {
     this.dynamicVao = this.#createVao(this.dynamicBuffer);
     this.staticCount = 0;
     this.dynamicCount = 0;
+    this.staticChunks = null;
+    this.drawnStatic = 0;
+    this.drawnBlocks = 0;
     this.dynamicData = new Float32Array(FLOATS * 8192);
   }
 
@@ -117,12 +161,13 @@ export class BoxelRenderer {
     return vao;
   }
 
-  /** Upload the whole static point list once. */
-  setStaticParticles({ data, count }) {
+  /** Upload the whole static point list once, with optional culling blocks. */
+  setStaticParticles({ data, count, chunks = null }) {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.staticBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     this.staticCount = count;
+    this.staticChunks = chunks && chunks.length > 0 ? chunks : null;
   }
 
   /** Replace the moving boxel list (avatar), in world cell coordinates. */
@@ -162,17 +207,38 @@ export class BoxelRenderer {
 
     gl.useProgram(this.program);
     const u = this.uniforms;
-    gl.uniformMatrix4fv(u.viewProjection, false, camera.viewProjection(viewport.aspect));
+    const matrix = camera.viewProjection(viewport.aspect);
+    gl.uniformMatrix4fv(u.viewProjection, false, matrix);
     gl.uniform1f(u.pixelScale, canvas.height / (2 * Math.tan(camera.fovY / 2)));
     gl.uniform1f(u.boxel, BOXEL_METRES);
-    gl.uniform1f(u.maxPoint, 36 * viewport.pixelRatio);
+    // Point sizes are in buffer pixels; keep the on-screen cap at 36 px.
+    gl.uniform1f(u.maxPoint, 36 * viewport.pixelRatio * viewport.renderScale);
     gl.uniform1f(u.fogNear, 11);
     gl.uniform1f(u.fogFar, 25);
     gl.uniform3f(u.sky, SKY[0], SKY[1], SKY[2]);
 
+    this.drawnStatic = 0;
+    this.drawnBlocks = 0;
     if (this.staticCount > 0) {
       gl.bindVertexArray(this.staticVao);
-      gl.drawArrays(gl.POINTS, 0, this.staticCount);
+      if (this.staticChunks) {
+        const planes = frustumPlanes(matrix);
+        const margin = CULL_MARGIN;
+        for (const chunk of this.staticChunks) {
+          if (boxOutside(
+            planes,
+            chunk.minX - margin, chunk.minY - margin, chunk.minZ - margin,
+            chunk.maxX + margin, chunk.maxY + margin, chunk.maxZ + margin
+          )) continue;
+          gl.drawArrays(gl.POINTS, chunk.first, chunk.count);
+          this.drawnStatic += chunk.count;
+          this.drawnBlocks++;
+        }
+      } else {
+        gl.drawArrays(gl.POINTS, 0, this.staticCount);
+        this.drawnStatic = this.staticCount;
+        this.drawnBlocks = 1;
+      }
     }
     if (this.dynamicCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicBuffer);
