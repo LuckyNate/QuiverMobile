@@ -8,12 +8,12 @@
  * each pixel and computes the same splat field the point renderer used to
  * build on the CPU:
  *
- *  - Terrain: the ray marches over the heightfield. Inside the 9 live
- *    streamed chunks the heights and colours come from the chunk atlas
+ *  - Terrain: the ray marches over the heightfield. Inside the 25 live
+ *    streamed chunks (5 x 5 window) the heights and colours come from the chunk atlas
  *    textures (exact cells, with mip levels for the splat size averages).
  *    Outside them a coarse far height and colour texture guides the march.
- *    Near the avatar the live detail is drawn; it dithers into the blurred
- *    far grid with distance and is fully blurred at the preload border.
+ *    Near the avatar the live detail is drawn; by distance from the avatar
+ *    it dithers into the blurred far grid, well inside the drawing window.
  *    At the hit the shader picks the quadtree splat size (lodSize, farBlur),
  *    draws the bell dot, and applies the blur radiating from the avatar and
  *    the aerial haze. No CPU splat list, no sorting, no point sprites.
@@ -32,463 +32,19 @@ import { CHUNK_CELLS } from '../world/StreamingWorld.js';
 import { splatLook } from './SplatLook.js';
 
 const HAZE = [0.56, 0.68, 0.77];
-const ATLAS_CELLS = CHUNK_CELLS * 3;
+/** Live drawing chunks per side and total layers (one layer per chunk). */
+const ATLAS_RING = 5;
+const ATLAS_LAYERS = ATLAS_RING * ATLAS_RING;
+/** Mip levels of one 400 x 400 chunk layer: 400, 200, 100, 50, 25, 12, 6, 3, 1. */
+const ATLAS_MIP_LEVELS = 9;
+const ATLAS_MIP_SIZES = [400, 200, 100, 50, 25, 12, 6, 3, 1];
 const FAR_TEX = 128;
 /** Far height texture: one texel per 2 m (100 world cells). */
 const FAR_STEP_CELLS = 100;
 
-const VERTEX_SHADER = `#version 300 es
-precision highp float;
-void main() {
-  // One full-screen triangle from the vertex id (no vertex buffer).
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}`;
-
-const FRAGMENT_SHADER = `#version 300 es
-precision highp float;
-precision highp int;
-
-out vec4 outColor;
-
-uniform mat4 uInvViewProjection;
-uniform mat4 uViewProjection;
-uniform vec3 uEye;
-uniform vec3 uFocus;
-uniform vec2 uResolution;
-uniform float uPixelScale;
-uniform float uBoxel;
-uniform vec3 uHaze;
-
-uniform vec4 uLiveRect;          // live cells x0, z0, x1, z1
-uniform highp sampler2D uAtlasHeight; // R8: height in boxels
-uniform highp sampler2D uAtlasColour; // RGBA8: rgb colour, a brightness
-uniform highp sampler2D uFarHeight;   // R8: height in boxels, coarse grid
-uniform highp sampler2D uFarColour;   // RGBA8: far surface rgb + brightness
-uniform vec4 uFarRect;                // x0 cell, z0 cell, span cells, 0
-
-uniform float uTargetNear;
-uniform float uFarBlur;
-uniform float uBlurStart;
-uniform float uBlurEnd;
-uniform float uBlurAmount;
-uniform float uSpread;
-uniform float uMode;       // 0 = fixed px, 1 = projected size
-uniform float uFixedSize;
-uniform float uMinPoint;
-uniform float uMaxPoint;
-uniform float uFalloff;    // 0 = bell, 1 = fade, 2 = flat
-uniform float uSoftness;
-uniform float uHazeNear;
-uniform float uHazeFar;
-uniform float uAddBlend;
-uniform float uFocusEdge;    // metres inside the preload border: fully blurred
-uniform float uFocusSpread;  // extra dot size at full focus (0 = none)
-
-const vec3 EARTH = vec3(0.356863, 0.274510, 0.211765);
-const float BELL_EDGE = 0.01831564;
-
-// ---- Cell data helpers -----------------------------------------------------
-
-bool inLiveCell(int ix, int iz) {
-  return float(ix) >= uLiveRect.x && float(ix) < uLiveRect.z
-      && float(iz) >= uLiveRect.y && float(iz) < uLiveRect.w;
-}
-
-float liveHeight(int ix, int iz) {
-  ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
-  return texelFetch(uAtlasHeight, p, 0).r * 255.0;
-}
-
-// 4 x 4 ordered dither threshold in [0, 1) for a screen pixel.
-float bayer2(vec2 a) {
-  a = floor(a);
-  return fract(a.x * 0.5 + a.y * a.y * 0.75);
-}
-
-float bayer4(vec2 a) {
-  return bayer2(0.5 * a) * 0.25 + bayer2(a);
-}
-
-// 0 = live preload detail (focus), 1 = far blurred grid. The whole preload
-// stays in focus; only the last uFocusEdge metres before its border dither
-// into the far blur, which then carries on outside the preload. Terrain
-// fades from blur into focus as it comes inward, never snapping.
-float focusMix(vec2 pos) {
-  float dx = min(pos.x - uLiveRect.x * uBoxel, uLiveRect.z * uBoxel - pos.x);
-  float dz = min(pos.y - uLiveRect.y * uBoxel, uLiveRect.w * uBoxel - pos.y);
-  float edgeDist = min(dx, dz);
-  return 1.0 - smoothstep(0.0, uFocusEdge, edgeDist);
-}
-
-// Height in metres and colour of a world cell, blended from the exact live
-// cell toward the coarse far grid by farMix.
-void cellInfo(int ix, int iz, float farMix, out float top, out vec3 col, out float bright) {
-  vec2 uv = (vec2(float(ix), float(iz)) - uFarRect.xy) / uFarRect.z;
-  uv = clamp(uv, 0.0, 1.0);
-  top = texture(uFarHeight, uv).r * 255.0;
-  vec4 c = texture(uFarColour, uv);
-  col = c.rgb;
-  bright = c.a;
-  if (farMix < 0.999 && inLiveCell(ix, iz)) {
-    ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
-    float h = texelFetch(uAtlasHeight, p, 0).r * 255.0;
-    if (h > 0.5) {
-      vec4 live = texelFetch(uAtlasColour, p, 0);
-      top = mix(h, top, farMix);
-      col = mix(live.rgb, col, farMix);
-      bright = mix(live.a, bright, farMix);
-    }
-  }
-}
-
-// Fast height in metres for the march: live atlas height near the avatar,
-// fading into the far grid before the preload border.
-float marchHeight(vec2 pos) {
-  vec2 cellf = floor(pos / uBoxel);
-  int ix = int(cellf.x);
-  int iz = int(cellf.y);
-  float blend = focusMix(pos);
-  vec2 uv = (cellf - uFarRect.xy) / uFarRect.z;
-  float farH = (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
-    ? 28.0 * uBoxel
-    : texture(uFarHeight, uv).r * 255.0 * uBoxel;
-  if (blend >= 0.999 || !inLiveCell(ix, iz)) return farH;
-  float h = liveHeight(ix, iz);
-  if (h <= 0.5) return farH;
-  return mix(h * uBoxel, farH, blend);
-}
-
-float splatDensity(float r2) {
-  if (r2 > 1.0) return 0.0;
-  float density = 1.0;
-  if (uFalloff < 0.5) {
-    density = clamp((exp(-4.0 * r2) - BELL_EDGE) / (1.0 - BELL_EDGE), 0.0, 1.0);
-  } else if (uFalloff < 1.5) {
-    density = 1.0 - r2;
-  }
-  density = mix(1.0, density, uSoftness);
-  return clamp(density * 1.35, 0.0, 1.0);
-}
-
-// Terrain uses one splat per screen pixel instead of the old stack of
-// overlapping splats, so the centre of each dot must stay opaque.
-float terrainDensity(float r2) {
-  float density = splatDensity(r2);
-  if (r2 <= 1.0 && uFalloff < 0.5 && uSoftness > 0.5) {
-    density = clamp(density * 1.5, 0.0, 1.0);
-  }
-  return density;
-}
-
-float splatRadius(float footprintMetres, float spreadMix, float dist) {
-  float diameter = uMode < 0.5
-    ? uFixedSize
-    : uPixelScale * footprintMetres * spreadMix / max(dist, 0.01);
-  diameter = clamp(diameter, uMinPoint, uMaxPoint);
-  return max(0.5 * diameter, 0.25);
-}
-
-// One terrain splat level: the K x K cell node (power of two) that holds the
-// hit cell, drawn as its averaged colour dot. Returns the density at this
-// pixel and writes the fogged surface colour to lit.
-float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool sideWall, float fog, float farMix, out vec3 lit) {
-  lit = vec3(0.0);
-  float x0c = floor(float(ix) / K) * K;
-  float z0c = floor(float(iz) / K) * K;
-  float cxW = (x0c + K * 0.5) * uBoxel;
-  float czW = (z0c + K * 0.5) * uBoxel;
-  float nodeCellX = x0c + K * 0.5;
-  float nodeCellZ = z0c + K * 0.5;
-  float lod = log2(K);
-  // Far node average (blurred grid), always sampled so the drawn dot height
-  // can follow the same focus blend as the ray march.
-  vec2 fuv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
-  fuv = clamp(fuv, 0.0, 1.0);
-  float farTop = texture(uFarHeight, fuv).r * 255.0;
-  vec4 farColour = texture(uFarColour, fuv);
-  vec3 avgCol = farColour.rgb;
-  float avgBr = farColour.a;
-  float avgTop = farTop;
-  if (inLiveCell(ix, iz)) {
-    vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
-    float liveTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
-    if (liveTop >= 0.5) {
-      vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
-      // Ordered dither the colour source: live focus detail vs far blur.
-      float threshold = bayer4(gl_FragCoord.xy);
-      if (farMix < threshold) {
-        avgCol = nodeColour.rgb;
-        avgBr = nodeColour.a;
-      }
-      // Both dither choices draw the dot at the same blended height, so
-      // dots cannot drift apart and leave gaps.
-      avgTop = mix(liveTop, farTop, farMix);
-    }
-  }
-  float centreY = sideWall
-    ? (floor(p.y / uBoxel) + 0.5) * uBoxel
-    : (avgTop - 0.5) * uBoxel;
-  vec4 clip = uViewProjection * vec4(cxW, centreY, czW, 1.0);
-  if (clip.w <= 0.001) return 0.0;
-  vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
-  vec2 delta = gl_FragCoord.xy - screen;
-  float spreadMix = mix(uSpread, uSpread * 0.9, blur);
-  // Focused splats are bigger so the close ground stays closed.
-  spreadMix *= 1.0 + uFocusSpread * (1.0 - farMix);
-  float radius = splatRadius(K * uBoxel, spreadMix, dist);
-  float r2 = dot(delta, delta) / (radius * radius);
-  float density = terrainDensity(r2);
-  density *= 1.0 - uBlurAmount * blur;
-  vec3 surface = sideWall ? EARTH : avgCol * avgBr;
-  lit = mix(surface, uHaze, fog);
-  return density;
-}
-
-void main() {
-  vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
-  vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
-  vec4 farClip = uInvViewProjection * vec4(ndc, 1.0, 1.0);
-  vec3 rayA = nearClip.xyz / nearClip.w;
-  vec3 rayB = farClip.xyz / farClip.w;
-  vec3 dir = normalize(rayB - rayA);
-  vec3 eye = uEye;
-  vec3 colour = uHaze;
-
-  // ---- Terrain -------------------------------------------------------------
-  float tTerrain = -1.0;
-  int hitIx = 0;
-  int hitIz = 0;
-  float tEnter = 0.02;
-  float tExit = uHazeFar + 2.0;
-  if (abs(dir.y) > 1e-5) {
-    float tA = (0.06 - eye.y) / dir.y;
-    float tB = (2.02 - eye.y) / dir.y;
-    tEnter = max(tEnter, min(tA, tB));
-    tExit = min(tExit, max(tA, tB));
-  } else if (eye.y < 0.06 || eye.y > 2.02) {
-    tEnter = tExit + 1.0;
-  }
-  if (tExit > tEnter) {
-    float t = tEnter;
-    float tPrev = tEnter;
-    bool hit = false;
-    float down = max(-dir.y, 0.2);
-    for (int i = 0; i < 128; i++) {
-      if (t > tExit) break;
-      vec3 p = eye + dir * t;
-      float h = marchHeight(p.xz);
-      if (p.y <= h) {
-        hit = true;
-        break;
-      }
-      tPrev = t;
-      // Step toward the ground by a safe part of the gap below the ray.
-      float step = (p.y - h) * 0.42 / down;
-      t += clamp(step, max(0.02, t * 0.015), max(0.05, t * 0.15));
-    }
-    if (hit) {
-      float lo = tPrev;
-      float hi = t;
-      for (int i = 0; i < 3; i++) {
-        float mid = 0.5 * (lo + hi);
-        vec3 p = eye + dir * mid;
-        if (p.y <= marchHeight(p.xz)) hi = mid;
-        else lo = mid;
-      }
-      tTerrain = hi;
-      vec3 p = eye + dir * tTerrain;
-      hitIx = int(floor(p.x / uBoxel));
-      hitIz = int(floor(p.z / uBoxel));
-
-      float dist = tTerrain;
-      float adist = length(p - uFocus);
-      float farMix = focusMix(p.xz);
-      float blurRamp = clamp((adist - uBlurStart) / max(1.0, uBlurEnd - uBlurStart), 0.0, 1.0);
-      float target = uTargetNear * (1.0 + uFarBlur * min(1.0, adist / max(1.0, uBlurEnd)));
-
-      // Continuous splat level: the power-of-two node size (cells) that fits
-      // the target screen size at this distance, as a smooth number.
-      float unit = max(0.0001, uPixelScale * uBoxel);
-      float want = 1.0;
-      for (int i = 0; i < 4; i++) {
-        float edge = max(0.2, dist - want * uBoxel * 0.375);
-        want = clamp(target * edge / unit, 1.0, 512.0);
-      }
-      float level = clamp(log2(want), 0.0, 9.0);
-      float kLo = floor(level);
-      float kHi = min(kLo + 1.0, 9.0);
-      float w = level - kLo;
-
-      // Cliff side: the ray entered the hit column below its top surface
-      // (through the side wall). That face is earth, like the side boxels
-      // under a higher column.
-      float topHere;
-      vec3 colHere;
-      float brHere;
-      cellInfo(hitIx, hitIz, farMix, topHere, colHere, brHere);
-      // Far hits come from the smooth far height grid, so give them a
-      // slightly larger margin to avoid false earth colour on gentle slopes.
-      float sideDepth = inLiveCell(hitIx, hitIz) && farMix < 0.5 ? 4.0 : 5.0;
-      bool sideWall = p.y < (topHere - sideDepth) * uBoxel - 0.001;
-      float fog = clamp((dist - uHazeNear) / max(1.0, uHazeFar - uHazeNear), 0.0, 1.0);
-
-      // Cumulative blur: each merged splat level adds to the blur of the
-      // levels below it, on top of the distance ramp.
-      float blurLo = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kLo);
-      vec3 litLo;
-      float densLo = terrainLevel(pow(2.0, kLo), hitIx, hitIz, p, dist, blurLo, sideWall, fog, farMix, litLo);
-      float densHi = 0.0;
-      vec3 litHi = vec3(0.0);
-      if (w > 0.001) {
-        float blurHi = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kHi);
-        densHi = terrainLevel(pow(2.0, kHi), hitIx, hitIz, p, dist, blurHi, sideWall, fog, farMix, litHi);
-      }
-      // Cross-fade the two levels: the finer dots fade out and the blurred,
-      // merged dots fade in. The blur builds up with distance with no ring.
-      float a = densLo * (1.0 - w);
-      float b = densHi * w;
-      float density = a + b;
-      if (density > 0.0001) {
-        vec3 lit = (litLo * a + litHi * b) / density;
-        colour = uAddBlend > 0.5 ? uHaze + lit * density : mix(uHaze, lit, density);
-      }
-    }
-  }
-
-  outColor = vec4(colour, 1.0);
-}`;
-
-/**
- * Avatar pass: a quad over the avatar's screen rectangle draws the 1 cm
- * voxel body with its own small shader, so the terrain shader stays light
- * and the avatar sits on top with normal alpha blending.
- */
-const AVATAR_VERTEX_SHADER = `#version 300 es
-precision highp float;
-uniform vec4 uRect; // ndc x0, y0, x1, y1
-void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(uRect.xy + p * (uRect.zw - uRect.xy), 0.0, 1.0);
-}`;
-
-const AVATAR_FRAGMENT_SHADER = `#version 300 es
-precision highp float;
-precision highp int;
-
-out vec4 outColor;
-
-uniform mat4 uInvViewProjection;
-uniform mat4 uViewProjection;
-uniform vec3 uEye;
-uniform vec2 uResolution;
-uniform float uPixelScale;
-uniform float uSpread;
-uniform float uMode;
-uniform float uFixedSize;
-uniform float uMinPoint;
-uniform float uMaxPoint;
-uniform float uFalloff;
-uniform float uSoftness;
-uniform highp sampler3D uAvatar; // RGBA8: colour + cell size (1 cm cells)
-uniform vec3 uAvatarOrigin;      // volume origin in 1 cm cells
-uniform vec3 uAvatarDims;
-
-const float BELL_EDGE = 0.01831564;
-
-float splatDensity(float r2) {
-  if (r2 > 1.0) return 0.0;
-  float density = 1.0;
-  if (uFalloff < 0.5) {
-    density = clamp((exp(-4.0 * r2) - BELL_EDGE) / (1.0 - BELL_EDGE), 0.0, 1.0);
-  } else if (uFalloff < 1.5) {
-    density = 1.0 - r2;
-  }
-  density = mix(1.0, density, uSoftness);
-  return clamp(density * 1.35, 0.0, 1.0);
-}
-
-void main() {
-  vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
-  vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
-  vec4 farClip = uInvViewProjection * vec4(ndc, 1.0, 1.0);
-  vec3 dir = normalize(farClip.xyz / farClip.w - nearClip.xyz / nearClip.w);
-  vec3 oc = uEye * 100.0;
-  vec3 dc = dir * 100.0;
-  vec3 invDc = vec3(
-    abs(dc.x) > 1e-6 ? 1.0 / dc.x : 1e20,
-    abs(dc.y) > 1e-6 ? 1.0 / dc.y : 1e20,
-    abs(dc.z) > 1e-6 ? 1.0 / dc.z : 1e20
-  );
-  vec3 ta = (uAvatarOrigin - oc) * invDc;
-  vec3 tb = (uAvatarOrigin + uAvatarDims - oc) * invDc;
-  vec3 tminv = min(ta, tb);
-  vec3 tmaxv = max(ta, tb);
-  float tA0 = max(max(tminv.x, tminv.y), max(tminv.z, 0.02));
-  float tA1 = min(min(tmaxv.x, tmaxv.y), tmaxv.z);
-  if (tA1 > tA0 && tA0 < 1e6) {
-    ivec3 originI = ivec3(uAvatarOrigin);
-    ivec3 dimsI = ivec3(uAvatarDims);
-    float t = tA0 + 1e-4;
-    vec3 pos = oc + dc * t;
-    ivec3 cell = clamp(ivec3(floor(pos)), originI, originI + dimsI - ivec3(1));
-    ivec3 stepI = ivec3(dc.x > 0.0 ? 1 : -1, dc.y > 0.0 ? 1 : -1, dc.z > 0.0 ? 1 : -1);
-    vec3 tDelta = vec3(
-      abs(dc.x) > 1e-6 ? abs(1.0 / dc.x) : 1e20,
-      abs(dc.y) > 1e-6 ? abs(1.0 / dc.y) : 1e20,
-      abs(dc.z) > 1e-6 ? abs(1.0 / dc.z) : 1e20
-    );
-    vec3 tMax = vec3(
-      abs(dc.x) > 1e-6 ? ((dc.x > 0.0 ? float(cell.x + 1) : float(cell.x)) - oc.x) * invDc.x : 1e20,
-      abs(dc.y) > 1e-6 ? ((dc.y > 0.0 ? float(cell.y + 1) : float(cell.y)) - oc.y) * invDc.y : 1e20,
-      abs(dc.z) > 1e-6 ? ((dc.z > 0.0 ? float(cell.z + 1) : float(cell.z)) - oc.z) * invDc.z : 1e20
-    );
-    for (int i = 0; i < 256; i++) {
-      if (t > tA1) break;
-      ivec3 local = cell - originI;
-      if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, dimsI))) break;
-      vec4 vox = texelFetch(uAvatar, local, 0);
-      int a255 = int(floor(vox.a * 255.0 + 0.5));
-      if (a255 > 0) {
-        float cellSize = a255 > 1 ? 2.0 : 1.0;
-        vec3 centreM = (vec3(cell) + cellSize * 0.5) * 0.01;
-        vec4 clip = uViewProjection * vec4(centreM, 1.0);
-        if (clip.w > 0.001) {
-          vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
-          vec2 delta = gl_FragCoord.xy - screen;
-          float diameter = uMode < 0.5
-            ? uFixedSize
-            : uPixelScale * (cellSize * 0.01) * uSpread / max(t, 0.01);
-          diameter = clamp(diameter, uMinPoint, uMaxPoint);
-          float radius = max(0.5 * diameter, 0.25);
-          float r2 = dot(delta, delta) / (radius * radius);
-          // One cell per ray instead of overlapping splats: boost so the
-          // 1 cm shell reads as solid as before.
-          float density = clamp(splatDensity(r2) * 2.2, 0.0, 1.0);
-          if (density > 0.0) {
-            outColor = vec4(vox.rgb, density);
-            return;
-          }
-        }
-        break;
-      }
-      if (tMax.x < tMax.y && tMax.x < tMax.z) {
-        t = tMax.x;
-        tMax.x += tDelta.x;
-        cell.x += stepI.x;
-      } else if (tMax.y < tMax.z) {
-        t = tMax.y;
-        tMax.y += tDelta.y;
-        cell.y += stepI.y;
-      } else {
-        t = tMax.z;
-        tMax.z += tDelta.z;
-        cell.z += stepI.z;
-      }
-    }
-  }
-  discard;
-}`;
+import {
+  VERTEX_SHADER, FRAGMENT_SHADER, AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER
+} from './BoxelShaders.js';
 
 /** Inverse of a column-major 4 x 4 matrix. */
 function invert4(m) {
@@ -539,7 +95,7 @@ const UNIFORM_NAMES = [
   'uFarHeight', 'uFarColour', 'uFarRect',
   'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
   'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
-  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusEdge', 'uFocusSpread'
+  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusSpread'
 ];
 
 const AVATAR_UNIFORM_NAMES = [
@@ -562,10 +118,11 @@ export class BoxelRenderer {
     this.focus = [0, 0, 0];
     this.avatarVolume = null;
 
-    // Live chunk atlas: 3 x 3 chunks of 400 x 400 cells.
-    this.atlasHeight = this.#createTexture2D(gl.R8, gl.RED, ATLAS_CELLS, ATLAS_CELLS, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
-    this.atlasColour = this.#createTexture2D(gl.RGBA8, gl.RGBA, ATLAS_CELLS, ATLAS_CELLS, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Live chunk atlas: 25 layers of 400 x 400 cells (5 x 5 chunks around
+    // the player). Each chunk owns one layer, so a new chunk uploads only
+    // its own layer and nothing moves or snaps when the window shifts.
+    this.atlasHeight = this.#createTextureArray(gl.R8, ATLAS_MIP_LEVELS);
+    this.atlasColour = this.#createTextureArray(gl.RGBA8, ATLAS_MIP_LEVELS);
     // Far height texture (coarse grid covering the view around the focus).
     this.farHeight = this.#createTexture2D(gl.R8, gl.RED, FAR_TEX, FAR_TEX, gl.LINEAR, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
@@ -583,14 +140,14 @@ export class BoxelRenderer {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
     this.avatarDims = [0, 0, 0];
 
-    this.atlasX0 = null;
-    this.atlasZ0 = null;
-    this.atlasKeys = '';
-    this.atlasUploaded = new Set();
+    // Layer index -> chunk key currently stored in that layer ('' = empty).
+    this.atlasLayers = new Array(ATLAS_LAYERS).fill('');
     this.chunkHeightStage = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
     this.chunkColourStage = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS * 4);
-    this.atlasZeroHeight = new Uint8Array(ATLAS_CELLS * ATLAS_CELLS);
-    this.atlasZeroColour = new Uint8Array(ATLAS_CELLS * ATLAS_CELLS * 4);
+    this.atlasZeroHeight = ATLAS_MIP_SIZES.map(s => new Uint8Array(s * s));
+    this.atlasZeroColour = ATLAS_MIP_SIZES.map(s => new Uint8Array(s * s * 4));
+    this.atlasMipHeight = ATLAS_MIP_SIZES.map(s => new Uint8Array(s * s));
+    this.atlasMipColour = ATLAS_MIP_SIZES.map(s => new Uint8Array(s * s * 4));
 
     this.farX0 = 0;
     this.farZ0 = 0;
@@ -634,6 +191,19 @@ export class BoxelRenderer {
     return texture;
   }
 
+  /** One array texture layer per live chunk, with its own mip chain. */
+  #createTextureArray(internalFormat, levels) {
+    const gl = this.gl;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, internalFormat, CHUNK_CELLS, CHUNK_CELLS, ATLAS_LAYERS);
+    return texture;
+  }
+
   /** Set the blurred-from point (avatar position in metres). */
   setFocus(x, y, z) {
     this.focus[0] = x;
@@ -644,10 +214,7 @@ export class BoxelRenderer {
   /** Give the renderer the streaming world (live chunks and heightfield). */
   setWorld(world) {
     this.world = world;
-    this.atlasX0 = null;
-    this.atlasZ0 = null;
-    this.atlasKeys = '';
-    this.atlasUploaded.clear();
+    this.atlasLayers.fill('');
     this.farCentreX = null;
     this.farCentreZ = null;
   }
@@ -657,53 +224,104 @@ export class BoxelRenderer {
     this.avatarVolume = volume && volume.count > 0 ? volume : null;
   }
 
-  /** Upload any live chunks that are new since the last frame. */
+  /** Upload the live chunks of the 5 x 5 window whose layer changed. */
   #uploadAtlas(world) {
-    const gl = this.gl;
     const live = world.liveBoundsCells();
-    const keys = [...world.chunks.keys()].sort().join('|');
-    const keysChanged = keys !== this.atlasKeys;
-    const originChanged = live.x0 !== this.atlasX0 || live.z0 !== this.atlasZ0;
-    if (!keysChanged && !originChanged) return;
-    this.atlasKeys = keys;
-    if (originChanged) {
-      this.atlasX0 = live.x0;
-      this.atlasZ0 = live.z0;
-      this.atlasUploaded.clear();
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ATLAS_CELLS, ATLAS_CELLS, gl.RED, gl.UNSIGNED_BYTE, this.atlasZeroHeight);
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ATLAS_CELLS, ATLAS_CELLS, gl.RGBA, gl.UNSIGNED_BYTE, this.atlasZeroColour);
+    const cx0 = Math.floor(live.x0 / CHUNK_CELLS);
+    const cz0 = Math.floor(live.z0 / CHUNK_CELLS);
+    for (let dz = 0; dz < ATLAS_RING; dz++) {
+      for (let dx = 0; dx < ATLAS_RING; dx++) {
+        const cx = cx0 + dx;
+        const cz = cz0 + dz;
+        const layer = (((cz % ATLAS_RING) + ATLAS_RING) % ATLAS_RING) * ATLAS_RING
+          + (((cx % ATLAS_RING) + ATLAS_RING) % ATLAS_RING);
+        const key = `${cx},${cz}`;
+        const chunk = world.chunks.get(key);
+        if (!chunk) {
+          // Chunk not built yet: clear its layer so live samples fall back
+          // to the far grid.
+          if (this.atlasLayers[layer] !== '') {
+            this.#clearLayer(this.atlasHeight, this.atlasZeroHeight, this.gl.RED, layer);
+            this.#clearLayer(this.atlasColour, this.atlasZeroColour, this.gl.RGBA, layer);
+            this.atlasLayers[layer] = '';
+          }
+          continue;
+        }
+        if (this.atlasLayers[layer] === key) continue;
+        this.atlasLayers[layer] = key;
+        this.#uploadChunkLayer(chunk, layer);
+      }
     }
+  }
+
+  /** Upload one chunk into one layer with its own box-filtered mip chain. */
+  #uploadChunkLayer(chunk, layer) {
+    const gl = this.gl;
     const area = CHUNK_CELLS * CHUNK_CELLS;
     const heightStage = this.chunkHeightStage;
     const colourStage = this.chunkColourStage;
-    for (const [key, chunk] of world.chunks) {
-      if (this.atlasUploaded.has(key)) continue;
-      const lx = chunk.ox - this.atlasX0;
-      const lz = chunk.oz - this.atlasZ0;
-      if (lx < 0 || lz < 0 || lx + CHUNK_CELLS > ATLAS_CELLS || lz + CHUNK_CELLS > ATLAS_CELLS) continue;
-      const height = chunk.height;
-      const r = chunk.colourR, g = chunk.colourG, b = chunk.colourB, bright = chunk.brightness;
-      for (let i = 0; i < area; i++) {
-        heightStage[i] = height[i] > 0 ? (height[i] > 255 ? 255 : height[i]) : 0;
-        const at = i * 4;
-        colourStage[at] = r[i];
-        colourStage[at + 1] = g[i];
-        colourStage[at + 2] = b[i];
-        colourStage[at + 3] = bright[i];
-      }
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, lx, lz, CHUNK_CELLS, CHUNK_CELLS, gl.RED, gl.UNSIGNED_BYTE, heightStage);
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, lx, lz, CHUNK_CELLS, CHUNK_CELLS, gl.RGBA, gl.UNSIGNED_BYTE, colourStage);
-      this.atlasUploaded.add(key);
+    const height = chunk.height;
+    const r = chunk.colourR, g = chunk.colourG, b = chunk.colourB, bright = chunk.brightness;
+    for (let i = 0; i < area; i++) {
+      heightStage[i] = height[i] > 0 ? (height[i] > 255 ? 255 : height[i]) : 0;
+      const at = i * 4;
+      colourStage[at] = r[i];
+      colourStage[at + 1] = g[i];
+      colourStage[at + 2] = b[i];
+      colourStage[at + 3] = bright[i];
     }
-    // Mip levels give the S x S node averages for the splat shader.
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasHeight);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, CHUNK_CELLS, CHUNK_CELLS, 1, gl.RED, gl.UNSIGNED_BYTE, heightStage);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasColour);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, CHUNK_CELLS, CHUNK_CELLS, 1, gl.RGBA, gl.UNSIGNED_BYTE, colourStage);
+    // Mip levels give the K x K cell averages for the splat node sizes.
+    let srcH = heightStage;
+    let srcC = colourStage;
+    let prevW = CHUNK_CELLS;
+    let prevH = CHUNK_CELLS;
+    for (let level = 1; level < ATLAS_MIP_LEVELS; level++) {
+      const w = Math.max(1, prevW >> 1);
+      const h = Math.max(1, prevH >> 1);
+      const dstH = this.atlasMipHeight[level];
+      const dstC = this.atlasMipColour[level];
+      for (let y = 0; y < h; y++) {
+        const y0 = Math.min(prevH - 1, y * 2);
+        const y1 = Math.min(prevH - 1, y * 2 + 1);
+        for (let x = 0; x < w; x++) {
+          const x0 = Math.min(prevW - 1, x * 2);
+          const x1 = Math.min(prevW - 1, x * 2 + 1);
+          const i00 = y0 * prevW + x0;
+          const i10 = y0 * prevW + x1;
+          const i01 = y1 * prevW + x0;
+          const i11 = y1 * prevW + x1;
+          const o = y * w + x;
+          dstH[o] = (srcH[i00] + srcH[i10] + srcH[i01] + srcH[i11] + 2) >> 2;
+          for (let c = 0; c < 4; c++) {
+            dstC[o * 4 + c] = (srcC[i00 * 4 + c] + srcC[i10 * 4 + c] + srcC[i01 * 4 + c] + srcC[i11 * 4 + c] + 2) >> 2;
+          }
+        }
+      }
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasHeight);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, w, h, 1, gl.RED, gl.UNSIGNED_BYTE, dstH);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasColour);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, dstC);
+      srcH = dstH;
+      srcC = dstC;
+      prevW = w;
+      prevH = h;
+    }
+  }
+
+  /** Zero one layer at every mip level. */
+  #clearLayer(texture, zeroLevels, format, layer) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    for (let level = 0; level < ATLAS_MIP_LEVELS; level++) {
+      const s = ATLAS_MIP_SIZES[level];
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, s, s, 1, format, gl.UNSIGNED_BYTE, zeroLevels[level]);
+    }
   }
 
   /** Rebuild the far height grid when the focus moves a few metres. */
@@ -805,10 +423,10 @@ export class BoxelRenderer {
     gl.uniform4f(u.uFarRect, this.farX0, this.farZ0, farSpan, 0);
 
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasHeight);
     gl.uniform1i(u.uAtlasHeight, 0);
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasColour);
     gl.uniform1i(u.uAtlasColour, 1);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
@@ -832,7 +450,8 @@ export class BoxelRenderer {
     gl.uniform1f(u.uHazeNear, hazeNear);
     gl.uniform1f(u.uHazeFar, look.hazeFar);
     gl.uniform1f(u.uAddBlend, look.blend === 'add' ? 1 : 0);
-    gl.uniform1f(u.uFocusEdge, Math.max(0.5, look.focusEdge));
+    gl.uniform1f(u.uFocusNear, Math.max(0, Math.min(look.focusNear, look.focusFar - 0.5)));
+    gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
     gl.uniform1f(u.uFocusSpread, Math.max(0, look.focusSpread));
 
     gl.bindVertexArray(this.vao);
