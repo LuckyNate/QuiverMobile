@@ -13,7 +13,7 @@
  *    textures (exact cells, with mip levels for the splat size averages).
  *    Outside them a coarse far height and colour texture guides the march.
  *    Near the avatar the live detail is drawn; by distance from the avatar
- *    it dithers into the blurred far grid, well inside the drawing window.
+ *    it fades into the blurred far grid, well inside the drawing window.
  *    At the hit the shader picks the quadtree splat size (lodSize, farBlur),
  *    draws the bell dot, and applies the blur radiating from the avatar and
  *    the aerial haze. No CPU splat list, no sorting, no point sprites.
@@ -41,6 +41,8 @@ const ATLAS_MIP_SIZES = [400, 200, 100, 50, 25, 12, 6, 3, 1];
 const FAR_TEX = 128;
 /** Far height texture: one texel per 2 m (100 world cells). */
 const FAR_STEP_CELLS = 100;
+/** Far texels this close to the focus average more samples (blur band). */
+const FAR_NEAR_METRES = 24;
 
 import {
   VERTEX_SHADER, FRAGMENT_SHADER, AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER
@@ -324,13 +326,13 @@ export class BoxelRenderer {
     }
   }
 
-  /** Rebuild the far height grid when the focus moves a few metres. */
+  /** Rebuild the far height grid when the focus moves far from its centre. */
   #updateFarHeight(world) {
     const fx = this.focus[0];
     const fz = this.focus[2];
     if (this.farCentreX !== null
-      && Math.abs(fx - this.farCentreX) < 4
-      && Math.abs(fz - this.farCentreZ) < 4) return;
+      && Math.abs(fx - this.farCentreX) < 32
+      && Math.abs(fz - this.farCentreZ) < 32) return;
     this.farCentreX = fx;
     this.farCentreZ = fz;
     const span = FAR_TEX * FAR_STEP_CELLS;
@@ -341,19 +343,49 @@ export class BoxelRenderer {
     this.farZ0 = Math.round((focusCellZ - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
     const data = this.farData;
     const colours = this.farColourData;
+    const nearCells = Math.round(FAR_NEAR_METRES / BOXEL_METRES);
     for (let tz = 0; tz < FAR_TEX; tz++) {
-      const iz = this.farZ0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
+      const cz = this.farZ0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
       const row = tz * FAR_TEX;
       for (let tx = 0; tx < FAR_TEX; tx++) {
-        const ix = this.farX0 + Math.floor((tx + 0.5) * FAR_STEP_CELLS);
-        const h = heightAt(ix, iz);
-        data[row + tx] = h > 0 ? h : 0;
-        const surface = surfaceColourAt(ix, iz, h);
+        const cx = this.farX0 + Math.floor((tx + 0.5) * FAR_STEP_CELLS);
+        // Average samples over the 2 m footprint: one flower cell or a
+        // sharp sand edge blurs away instead of smearing as a 2 m block.
+        // Texels near the focus use a finer grid.
+        const near = Math.abs(cx - focusCellX) <= nearCells
+          && Math.abs(cz - focusCellZ) <= nearCells;
+        const k = near ? 4 : 2;
+        let hSum = 0;
+        let brSum = 0;
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        for (let sz = 0; sz < k; sz++) {
+          const oz = Math.floor((sz + 0.5) * FAR_STEP_CELLS / k) - FAR_STEP_CELLS / 2;
+          const iz = cz + oz;
+          for (let sx = 0; sx < k; sx++) {
+            const ox = Math.floor((sx + 0.5) * FAR_STEP_CELLS / k) - FAR_STEP_CELLS / 2;
+            const ix = cx + ox;
+            const h = heightAt(ix, iz);
+            const bright = brightnessAt(ix, iz);
+            const surface = surfaceColourAt(ix, iz, h);
+            hSum += h;
+            brSum += bright;
+            rSum += ((surface >> 16) & 255) * bright;
+            gSum += ((surface >> 8) & 255) * bright;
+            bSum += (surface & 255) * bright;
+          }
+        }
+        const n = k * k;
+        data[row + tx] = Math.max(0, Math.min(255, Math.round(hSum / n)));
         const at = (row + tx) * 4;
-        colours[at] = (surface >> 16) & 255;
-        colours[at + 1] = (surface >> 8) & 255;
-        colours[at + 2] = surface & 255;
-        colours[at + 3] = brightnessAt(ix, iz);
+        // Brightness-weighted mean colour times mean brightness keeps the
+        // lit colour equal to the footprint average.
+        const wSum = Math.max(1, brSum);
+        colours[at] = Math.round(rSum / wSum);
+        colours[at + 1] = Math.round(gSum / wSum);
+        colours[at + 2] = Math.round(bSum / wSum);
+        colours[at + 3] = Math.round(brSum / n);
       }
     }
     const gl = this.gl;
