@@ -12,10 +12,11 @@
  *    streamed chunks the heights and colours come from the chunk atlas
  *    textures (exact cells, with mip levels for the splat size averages).
  *    Outside them a coarse far height and colour texture guides the march.
- *    At the hit the shader picks the same quadtree splat size as before
- *    (lodSize, farBlur), draws the bell dot, and applies the blur radiating
- *    from the avatar and the aerial haze. No CPU splat list, no sorting, no
- *    point sprites.
+ *    Near the avatar the live detail is drawn; it dithers into the blurred
+ *    far grid with distance and is fully blurred at the preload border.
+ *    At the hit the shader picks the quadtree splat size (lodSize, farBlur),
+ *    draws the bell dot, and applies the blur radiating from the avatar and
+ *    the aerial haze. No CPU splat list, no sorting, no point sprites.
  *
  *  - Avatar: the posed body is a small 1 cm voxel volume (RGBA 3D texture).
  *    A second small shader draws a quad over the avatar's screen rectangle;
@@ -84,6 +85,7 @@ uniform float uAddBlend;
 uniform float uFocusNear;    // metres from avatar: live detail still sharp
 uniform float uFocusFar;     // metres from avatar: fully the blurred far grid
 uniform float uFocusEdge;    // metres inside the preload border: fully blurred
+uniform float uFocusSpread;  // extra dot size at full focus (0 = none)
 
 const vec3 EARTH = vec3(0.356863, 0.274510, 0.211765);
 const float BELL_EDGE = 0.01831564;
@@ -202,27 +204,30 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
   float nodeCellX = x0c + K * 0.5;
   float nodeCellZ = z0c + K * 0.5;
   float lod = log2(K);
-  // Ordered dither between the live node average (focus) and the far
-  // blurred grid: the ratio follows farMix, so detail dissolves into blur.
-  float threshold = bayer4(gl_FragCoord.xy);
-  bool liveSample = farMix < threshold && inLiveCell(ix, iz);
-  vec3 avgCol = vec3(0.0);
-  float avgBr = 0.0;
-  float avgTop = 0.0;
-  if (liveSample) {
+  // Far node average (blurred grid), always sampled so the drawn dot height
+  // can follow the same focus blend as the ray march.
+  vec2 fuv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
+  fuv = clamp(fuv, 0.0, 1.0);
+  float farTop = texture(uFarHeight, fuv).r * 255.0;
+  vec4 farColour = texture(uFarColour, fuv);
+  vec3 avgCol = farColour.rgb;
+  float avgBr = farColour.a;
+  float avgTop = farTop;
+  if (inLiveCell(ix, iz)) {
     vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
-    avgTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
-    vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
-    avgCol = nodeColour.rgb;
-    avgBr = nodeColour.a;
-  }
-  if (!liveSample || avgTop < 0.5) {
-    vec2 uv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
-    uv = clamp(uv, 0.0, 1.0);
-    avgTop = texture(uFarHeight, uv).r * 255.0;
-    vec4 nodeColour = texture(uFarColour, uv);
-    avgCol = nodeColour.rgb;
-    avgBr = nodeColour.a;
+    float liveTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
+    if (liveTop >= 0.5) {
+      vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
+      // Ordered dither the colour source: live focus detail vs far blur.
+      float threshold = bayer4(gl_FragCoord.xy);
+      if (farMix < threshold) {
+        avgCol = nodeColour.rgb;
+        avgBr = nodeColour.a;
+      }
+      // Both dither choices draw the dot at the same blended height, so
+      // dots cannot drift apart and leave gaps.
+      avgTop = mix(liveTop, farTop, farMix);
+    }
   }
   float centreY = sideWall
     ? (floor(p.y / uBoxel) + 0.5) * uBoxel
@@ -232,6 +237,8 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
   vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
   vec2 delta = gl_FragCoord.xy - screen;
   float spreadMix = mix(uSpread, uSpread * 0.9, blur);
+  // Focused splats are bigger so the close ground stays closed.
+  spreadMix *= 1.0 + uFocusSpread * (1.0 - farMix);
   float radius = splatRadius(K * uBoxel, spreadMix, dist);
   float r2 = dot(delta, delta) / (radius * radius);
   float density = terrainDensity(r2);
@@ -535,7 +542,8 @@ const UNIFORM_NAMES = [
   'uFarHeight', 'uFarColour', 'uFarRect',
   'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
   'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
-  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusEdge'
+  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusEdge',
+  'uFocusSpread'
 ];
 
 const AVATAR_UNIFORM_NAMES = [
@@ -831,6 +839,7 @@ export class BoxelRenderer {
     gl.uniform1f(u.uFocusNear, Math.max(0, Math.min(look.focusNear, look.focusFar - 0.5)));
     gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
     gl.uniform1f(u.uFocusEdge, Math.max(0.5, look.focusEdge));
+    gl.uniform1f(u.uFocusSpread, Math.max(0, look.focusSpread));
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
