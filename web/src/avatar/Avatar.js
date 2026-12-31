@@ -2,12 +2,12 @@
  * Avatar — a Quaternius character from the BoxelEngine avatar set.
  *
  * The GLB is loaded with Three's loader only for its skinned pose and
- * animation clips. Each frame the posed mesh marks occupied 1 cm cells and
- * emits one boxel per occupied surface cell: address, colour, brightness.
- * The inside of the body is filled with 2 cm boxels so the count stays low.
- * The renderer draws them as points through the same path as the terrain.
- * The character scales to 1.76 m tall and keeps the BoxelEngine clothing
- * colour controls.
+ * animation clips. Each frame the posed mesh marks occupied 1 cm surface
+ * cells and writes them into a small RGBA volume (1 cm voxels): R, G, B are
+ * the material colour and A is the cell size in cm (1 = surface cell).
+ * The renderer uploads the volume as a 3D texture and the splat shader
+ * ray-marches it. The character scales to 1.76 m tall and keeps the
+ * BoxelEngine clothing colour controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -39,18 +39,10 @@ const FOOT_OFFSET_CELLS = 0.5;
 const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
 
-const NEIGHBOURS = [
-  [1, 0, 0], [-1, 0, 0],
-  [0, 1, 0], [0, -1, 0],
-  [0, 0, 1], [0, 0, -1]
-];
-
 const loader = new GLTFLoader();
-const cellKey = (x, y, z) => `${x},${y},${z}`;
 
-const wrapColour = value => Math.max(0, Math.min(255, Math.round(value)));
 const hexToRgb = hex => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
-const clamp01 = value => Math.max(0, Math.min(1, value));
+const wrapColour = value => Math.max(0, Math.min(255, Math.round(value)));
 
 function clothingGroup(name) {
   if (/shoe|boot|sock/i.test(name)) return 'shoes';
@@ -76,10 +68,8 @@ function triangleTouchesCell(vertices, ia, ib, ic, cx, cy, cz) {
   const v1x = vertices[b] - cx, v1y = vertices[b + 1] - cy, v1z = vertices[b + 2] - cz;
   const v2x = vertices[c] - cx, v2y = vertices[c + 1] - cy, v2z = vertices[c + 2] - cz;
 
-  if (Math.min(v0x, v1x, v2x) > CELL_HALF || Math.max(v0x, v1x, v2x) < -CELL_HALF) return false;
-  if (Math.min(v0y, v1y, v2y) > CELL_HALF || Math.max(v0y, v1y, v2y) < -CELL_HALF) return false;
-  if (Math.min(v0z, v1z, v2z) > CELL_HALF || Math.max(v0z, v1z, v2z) < -CELL_HALF) return false;
-
+  // The caller walks only cells inside the triangle's cell bounding box, so
+  // the cell and triangle ranges already overlap on all three axes.
   const e0x = v1x - v0x, e0y = v1y - v0y, e0z = v1z - v0z;
   const e1x = v2x - v1x, e1y = v2y - v1y, e1z = v2z - v1z;
   const e2x = v0x - v2x, e2y = v0y - v2y, e2z = v0z - v2z;
@@ -113,8 +103,15 @@ export class Avatar {
     this.mixer = new THREE.AnimationMixer(this.source);
     this.actions = {};
     this.state = 'idle';
-    this.boxels = [];
     this.vertex = new THREE.Vector3();
+    /** 1 cm voxel volume for the shader: RGBA bytes, x fastest, then y, then z. */
+    this.volume = { data: new Uint8Array(0), nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0, count: 0 };
+    this.splatCount = 0;
+    // Reused voxel grid buffers.
+    this.gridCells = 0;
+    this.surfMat = new Uint8Array(0);
+    this.surfWeight = new Float32Array(0);
+    this.touched = new Int32Array(0);
 
     this.#buildGeometry();
     this.#buildAnimations(gltf.animations);
@@ -235,7 +232,7 @@ export class Avatar {
     this.state = state;
   }
 
-  /** Advance the pose and emit 1 cm surface boxels plus a 2 cm core. */
+  /** Advance the pose and write 1 cm surface cells into the voxel volume. */
   update(deltaSeconds, player) {
     const desiredState = !player.grounded
       ? 'jump'
@@ -273,28 +270,58 @@ export class Avatar {
   }
 
   /**
-   * Occupied 1 cm cells of the posed avatar: a cell is occupied when a posed
-   * triangle touches it or when it is enclosed inside the surface. Surface
-   * cells become 1 cm boxels (cellSize 1) with their material colour and
-   * brightness 1. Enclosed cells are grouped into 2 x 2 x 2 blocks and each
-   * block becomes one 2 cm boxel (cellSize 2), so the body stays solid
-   * without paying for a full 1 cm core.
+   * Occupied 1 cm surface cells of the posed avatar: a cell is occupied when
+   * a posed triangle touches it. Each cell becomes one RGBA texel in the
+   * volume (colour + size 1). The cell takes the material of the touching
+   * triangle with the largest weight (triangle area over distance to the
+   * cell). Interior cells are not stored: the surface shell is closed, and
+   * the splat shader stops at the first occupied cell along each ray.
    */
   #voxelize(originX, originY, originZ) {
-    const materialColours = this.materials.map(material => material.current);
     const vertices = this.localPositions;
+    let minVx = Infinity, maxVx = -Infinity;
+    let minVy = Infinity, maxVy = -Infinity;
+    let minVz = Infinity, maxVz = -Infinity;
+    for (let offset = 0; offset < vertices.length; offset += 3) {
+      const x = vertices[offset], y = vertices[offset + 1], z = vertices[offset + 2];
+      if (x < minVx) minVx = x;
+      if (x > maxVx) maxVx = x;
+      if (y < minVy) minVy = y;
+      if (y > maxVy) maxVy = y;
+      if (z < minVz) minVz = z;
+      if (z > maxVz) maxVz = z;
+    }
+    if (!(maxVx >= minVx)) {
+      this.splatCount = 0;
+      this.volume.count = 0;
+      return;
+    }
+    const minIx = Math.floor(minVx), maxIx = Math.floor(maxVx);
+    const minIy = Math.floor(minVy), maxIy = Math.floor(maxVy);
+    const minIz = Math.floor(minVz), maxIz = Math.floor(maxVz);
+    const nx = maxIx - minIx + 1;
+    const ny = maxIy - minIy + 1;
+    const nz = maxIz - minIz + 1;
+    const cells = nx * ny * nz;
+
+    if (this.gridCells < cells) {
+      this.gridCells = Math.ceil(cells * 1.2);
+      this.surfMat = new Uint8Array(this.gridCells);
+      this.surfWeight = new Float32Array(this.gridCells);
+      this.touched = new Int32Array(this.gridCells);
+    }
+    const surfMat = this.surfMat;
+    const surfWeight = this.surfWeight;
+    const touched = this.touched;
+    const slice = nx * ny;
+    let touchCount = 0;
+
     const triangles = this.triangles;
     const triangleMaterials = this.triangleMaterials;
-    const surface = new Map();
-    let minIx = Infinity, maxIx = -Infinity;
-    let minIy = Infinity, maxIy = -Infinity;
-    let minIz = Infinity, maxIz = -Infinity;
-
     for (let t = 0; t < triangles.length; t += 3) {
       const ia = triangles[t];
       const ib = triangles[t + 1];
       const ic = triangles[t + 2];
-      const material = triangleMaterials[t / 3];
       const a = ia * 3, b = ib * 3, c = ic * 3;
       const ax = vertices[a], ay = vertices[a + 1], az = vertices[a + 2];
       const bx = vertices[b], by = vertices[b + 1], bz = vertices[b + 2];
@@ -302,15 +329,16 @@ export class Avatar {
 
       const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
       const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-      const nx = e1y * e2z - e1z * e2y;
-      const ny = e1z * e2x - e1x * e2z;
-      const nz = e1x * e2y - e1y * e2x;
-      const normalLength = Math.hypot(nx, ny, nz);
+      const nxv = e1y * e2z - e1z * e2y;
+      const nyv = e1z * e2x - e1x * e2z;
+      const nzv = e1x * e2y - e1y * e2x;
+      const normalLength = Math.hypot(nxv, nyv, nzv);
       if (!(normalLength > 1e-12)) continue;
       const area = 0.5 * normalLength;
       const centreX = (ax + bx + cx) / 3;
       const centreY = (ay + by + cy) / 3;
       const centreZ = (az + bz + cz) / 3;
+      const material = triangleMaterials[t / 3] + 1;
 
       const x0 = Math.floor(Math.min(ax, bx, cx));
       const x1 = Math.max(x0, Math.floor(Math.max(ax, bx, cx) - COORD_EPSILON));
@@ -320,142 +348,53 @@ export class Avatar {
       const z1 = Math.max(z0, Math.floor(Math.max(az, bz, cz) - COORD_EPSILON));
 
       for (let iz = z0; iz <= z1; iz++) {
+        const lz = iz - minIz;
         for (let iy = y0; iy <= y1; iy++) {
+          const ly = iy - minIy;
+          const rowBase = lz * slice + ly * nx - minIx;
           for (let ix = x0; ix <= x1; ix++) {
-            const px = ix + 0.5;
-            const py = iy + 0.5;
-            const pz = iz + 0.5;
+            const px = ix + 0.5, py = iy + 0.5, pz = iz + 0.5;
             if (!triangleTouchesCell(vertices, ia, ib, ic, px, py, pz)) continue;
-
-            const key = cellKey(ix, iy, iz);
-            let cell = surface.get(key);
-            if (!cell) {
-              cell = {
-                ix, iy, iz,
-                weights: new Float64Array(materialColours.length),
-                bestWeight: -1,
-                material: 0
-              };
-              surface.set(key, cell);
-              if (ix < minIx) minIx = ix;
-              if (ix > maxIx) maxIx = ix;
-              if (iy < minIy) minIy = iy;
-              if (iy > maxIy) maxIy = iy;
-              if (iz < minIz) minIz = iz;
-              if (iz > maxIz) maxIz = iz;
-            }
-            const dx = px - centreX;
-            const dy = py - centreY;
-            const dz = pz - centreZ;
+            const g = rowBase + ix;
+            const dx = px - centreX, dy = py - centreY, dz = pz - centreZ;
             const weight = area / (0.05 + dx * dx + dy * dy + dz * dz);
-            cell.weights[material] += weight;
-            if (weight > cell.bestWeight) cell.bestWeight = weight;
+            const previous = surfWeight[g];
+            if (weight > previous) {
+              if (previous === 0) touched[touchCount++] = g;
+              surfWeight[g] = weight;
+              surfMat[g] = material;
+            }
           }
         }
       }
     }
 
-    if (surface.size === 0) {
-      this.boxels = [];
-      return;
+    const size = cells * 4;
+    const volume = this.volume;
+    if (volume.data.length < size) volume.data = new Uint8Array(Math.ceil(size * 1.2));
+    const data = volume.data;
+    data.fill(0, 0, size);
+    for (let i = 0; i < touchCount; i++) {
+      const g = touched[i];
+      const material = this.materials[surfMat[g] - 1];
+      const colour = material.current;
+      const at = g * 4;
+      data[at] = (colour >> 16) & 255;
+      data[at + 1] = (colour >> 8) & 255;
+      data[at + 2] = colour & 255;
+      data[at + 3] = 1;
+      surfWeight[g] = 0;
+      surfMat[g] = 0;
     }
 
-    const surfaceCells = [];
-    for (const cell of surface.values()) {
-      let material = 0;
-      for (let i = 1; i < cell.weights.length; i++) {
-        if (cell.weights[i] > cell.weights[material]) material = i;
-      }
-      cell.material = material;
-      surfaceCells.push(cell);
-    }
-
-    // Open air reaches the padded boundary. Any empty cell inside the surface
-    // that air cannot reach is enclosed and becomes occupied too.
-    const loX = minIx - 1, hiX = maxIx + 1;
-    const loY = minIy - 1, hiY = maxIy + 1;
-    const loZ = minIz - 1, hiZ = maxIz + 1;
-    const exterior = new Set();
-    const airQueue = [];
-    const markAir = (x, y, z) => {
-      const key = cellKey(x, y, z);
-      if (surface.has(key) || exterior.has(key)) return;
-      exterior.add(key);
-      airQueue.push([x, y, z]);
-    };
-    for (let y = loY; y <= hiY; y++) {
-      for (let z = loZ; z <= hiZ; z++) {
-        markAir(loX, y, z);
-        markAir(hiX, y, z);
-      }
-    }
-    for (let x = loX + 1; x < hiX; x++) {
-      for (let z = loZ; z <= hiZ; z++) {
-        markAir(x, loY, z);
-        markAir(x, hiY, z);
-      }
-      for (let y = loY + 1; y < hiY; y++) {
-        markAir(x, y, loZ);
-        markAir(x, y, hiZ);
-      }
-    }
-    for (let head = 0; head < airQueue.length; head++) {
-      const [x, y, z] = airQueue[head];
-      for (const [dx, dy, dz] of NEIGHBOURS) {
-        const nx = x + dx, ny = y + dy, nz = z + dz;
-        if (nx < loX || nx > hiX || ny < loY || ny > hiY || nz < loZ || nz > hiZ) continue;
-        markAir(nx, ny, nz);
-      }
-    }
-
-    const interior = new Map();
-    const interiorQueue = [];
-    const fillInterior = (cell, ix, iy, iz) => {
-      if (ix < minIx || ix > maxIx || iy < minIy || iy > maxIy || iz < minIz || iz > maxIz) return;
-      const key = cellKey(ix, iy, iz);
-      if (surface.has(key) || exterior.has(key) || interior.has(key)) return;
-      interior.set(key, { ix, iy, iz, material: cell.material });
-      interiorQueue.push(key);
-    };
-    for (const cell of surfaceCells) {
-      for (const [dx, dy, dz] of NEIGHBOURS) fillInterior(cell, cell.ix + dx, cell.iy + dy, cell.iz + dz);
-    }
-    for (let head = 0; head < interiorQueue.length; head++) {
-      const cell = interior.get(interiorQueue[head]);
-      for (const [dx, dy, dz] of NEIGHBOURS) fillInterior(cell, cell.ix + dx, cell.iy + dy, cell.iz + dz);
-    }
-
-    const boxels = [];
-    for (const cell of surfaceCells) {
-      boxels.push({
-        x: originX + cell.ix,
-        y: originY + cell.iy,
-        z: originZ + cell.iz,
-        cellSize: 1,
-        colour: materialColours[cell.material],
-        brightness: 1
-      });
-    }
-    // Core: one 2 cm boxel per 2 x 2 x 2 block of enclosed 1 cm cells.
-    const blocks = new Map();
-    for (const cell of interior.values()) {
-      const bx = cell.ix >> 1;
-      const by = cell.iy >> 1;
-      const bz = cell.iz >> 1;
-      const key = `${bx},${by},${bz}`;
-      if (!blocks.has(key)) blocks.set(key, { bx, by, bz, material: cell.material });
-    }
-    for (const block of blocks.values()) {
-      boxels.push({
-        x: originX + block.bx * 2,
-        y: originY + block.by * 2,
-        z: originZ + block.bz * 2,
-        cellSize: 2,
-        colour: materialColours[block.material],
-        brightness: 1
-      });
-    }
-    this.boxels = boxels;
+    volume.nx = nx;
+    volume.ny = ny;
+    volume.nz = nz;
+    volume.ox = originX + minIx;
+    volume.oy = originY + minIy;
+    volume.oz = originZ + minIz;
+    volume.count = touchCount;
+    this.splatCount = touchCount;
   }
 
   /** Current colour of a clothing group as #rrggbb, or null when absent. */
@@ -482,7 +421,8 @@ export class Avatar {
   }
 
   dispose() {
-    this.boxels = [];
+    this.splatCount = 0;
+    this.volume.count = 0;
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.source);
     this.source.traverse(object => {
