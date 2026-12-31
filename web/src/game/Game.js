@@ -9,6 +9,7 @@ import { PerspectiveCamera } from '../render/Camera.js';
 import { Viewport } from '../render/Viewport.js';
 import { BoxelRenderer } from '../render/BoxelRenderer.js';
 import { StreamingWorld } from '../world/StreamingWorld.js';
+import { loadGlbObjects } from '../world/GlbObjects.js';
 import { Player } from './Player.js';
 
 const INITIAL_YAW = 0.55;
@@ -44,6 +45,12 @@ export class Game {
     this.viewport = new Viewport(this.canvas);
     this.renderer = new BoxelRenderer(this.viewport.gl);
     this.renderer.setWorld(this.world);
+    // Static model objects (GLB files listed in models/objects.json).
+    this.objects = [];
+    loadGlbObjects(this.world).then(volumes => {
+      this.objects = volumes;
+      this.renderer.setObjects(volumes);
+    }).catch(() => {});
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
