@@ -25,12 +25,10 @@
  * blur:     cumulative splat blur strength, 0..1; each merged splat level
  *           adds blur on top of the nearer levels, so blur builds up with
  *           distance with no hard edge
- * focusNear, focusFar: distance in metres from the avatar where the live
- *           preload detail is sharp and where it has fully dithered into
- *           the blurred far grid
- * focusEdge: width in metres inside the preload border where the detail has
- *           fully dithered into the blurred far grid, so nothing pops when
- *           the preload moves
+ * focusEdge: width in metres inside the preload border where the live
+ *           detail dithers into the blurred far grid; the whole preload
+ *           stays in focus and the blur carries on outside it, so nothing
+ *           pops when the preload moves
  * focusSpread: extra splat diameter at full focus, 0..1; focused dots grow
  *           so the close ground stays closed with no gaps between dots
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
@@ -52,8 +50,6 @@ export const SPLAT_LOOK = {
   blurStart: 1,
   blurEnd: 64,
   blur: 1,
-  focusNear: 2,
-  focusFar: 8,
   focusEdge: 3,
   focusSpread: 0.8,
   falloff: 'bell',
@@ -94,8 +90,6 @@ export function applySplatLook(query) {
   splatLook.blurStart = Math.max(0, toNumber(params.get('blurStart'), splatLook.blurStart));
   splatLook.blurEnd = Math.max(1, toNumber(params.get('blurEnd'), splatLook.blurEnd));
   splatLook.blur = Math.max(0, Math.min(1, toNumber(params.get('blur'), splatLook.blur)));
-  splatLook.focusNear = Math.max(0, toNumber(params.get('focusNear'), splatLook.focusNear));
-  splatLook.focusFar = Math.max(1, toNumber(params.get('focusFar'), splatLook.focusFar));
   splatLook.focusEdge = Math.max(0.5, toNumber(params.get('focusEdge'), splatLook.focusEdge));
   splatLook.focusSpread = Math.max(0, toNumber(params.get('focusSpread'), splatLook.focusSpread));
   if (params.has('falloff')) {
