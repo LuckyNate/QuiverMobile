@@ -1,230 +1,551 @@
 /**
- * BoxelRenderer — draws boxels as colored point splats in WebGL2.
+ * BoxelRenderer — draws the whole splat field in pixel shaders.
  *
  * A boxel is a 3D pixel: address, colour, brightness. It is not a mesh, so
- * the renderer draws points, not boxes.
+ * the look is a soft splat (a small cloud dot), never a triangle.
  *
- * Terrain comes from two places, both from the same endless heightfield:
+ * Terrain is one full-screen triangle. The pixel shader casts a ray for
+ * each pixel and computes the same splat field the point renderer used to
+ * build on the CPU:
  *
- *  - Live chunks: the 9 streamed 8 m chunks around the player. Each chunk
- *    has an xy quadtree of averaged splat nodes. The renderer walks the tree
- *    from the chunk root and stops when a node fits lodSize on screen; a leaf
- *    column emits its top and side boxels. While a level draws, the next
- *    finer level is queued and built in the background.
+ *  - Terrain: the ray marches over the heightfield. Inside the 9 live
+ *    streamed chunks the heights and colours come from the chunk atlas
+ *    textures (exact cells, with mip levels for the splat size averages).
+ *    Outside them a coarse far height and colour texture guides the march.
+ *    At the hit the shader picks the same quadtree splat size as before
+ *    (lodSize, farBlur), draws the bell dot, and applies the blur radiating
+ *    from the avatar and the aerial haze. No CPU splat list, no sorting, no
+ *    point sprites.
  *
- *  - Far field: everything outside the live chunks out to the visibility
- *    range (64 m). Coarse averaged nodes are sampled straight from the
- *    heightfield, with no chunks and no physics. They grow larger and softer
- *    with distance (continuous splat blur) and fade into the aerial haze.
+ *  - Avatar: the posed body is a small 1 cm voxel volume (RGBA 3D texture).
+ *    A second small shader draws a quad over the avatar's screen rectangle;
+ *    its ray walks the volume cells (DDA) and the first occupied cell is the
+ *    surface, drawn as a sharp full-resolution 1 cm splat at the centre of
+ *    that cell, blended on top of the terrain.
  *
- * All splats go into one buffer sorted far to near. The moving avatar is a
- * second dynamic splat list. All look knobs live in SplatLook.js.
+ * All look knobs still live in SplatLook.js.
  */
 import { BOXEL_METRES } from '../base/constants.js';
+import { heightAt, surfaceColourAt, brightnessAt } from '../world/Heightfield.js';
+import { CHUNK_CELLS } from '../world/StreamingWorld.js';
 import { splatLook } from './SplatLook.js';
-import {
-  CHUNK_CELLS,
-  GROUND_DEPTH,
-  EARTH_R,
-  EARTH_G,
-  EARTH_B,
-  FAR_SAMPLE_LIMIT,
-  sampleFarNode
-} from '../world/StreamingWorld.js';
 
-const FLOATS = 9;
 const HAZE = [0.56, 0.68, 0.77];
-const FAR_ROOT_LEVEL = 9;
-const FAR_ROOT_SIZE = 1 << FAR_ROOT_LEVEL;
-
-/** Six clip planes (a, b, c, d) from a column-major view-projection matrix. */
-function frustumPlanes(m) {
-  const out = new Float32Array(24);
-  const row = (r, c) => m[c * 4 + r];
-  const plane = (i, r, c, sign) => {
-    const a = row(3, 0) + sign * row(r, 0);
-    const b = row(3, 1) + sign * row(r, 1);
-    const c2 = row(3, 2) + sign * row(r, 2);
-    const d = row(3, 3) + sign * row(r, 3);
-    const length = Math.hypot(a, b, c2) || 1;
-    out[i] = a / length;
-    out[i + 1] = b / length;
-    out[i + 2] = c2 / length;
-    out[i + 3] = d / length;
-  };
-  plane(0, 0, 0, 1);   // left
-  plane(4, 0, 0, -1);  // right
-  plane(8, 1, 0, 1);   // bottom
-  plane(12, 1, 0, -1); // top
-  plane(16, 2, 0, 1);  // near
-  plane(20, 2, 0, -1); // far
-  return out;
-}
-
-/** True when the box lies fully outside at least one clip plane. */
-function boxOutside(planes, minX, minY, minZ, maxX, maxY, maxZ) {
-  for (let i = 0; i < 24; i += 4) {
-    const nx = planes[i];
-    const ny = planes[i + 1];
-    const nz = planes[i + 2];
-    const d = planes[i + 3];
-    const x = nx >= 0 ? maxX : minX;
-    const y = ny >= 0 ? maxY : minY;
-    const z = nz >= 0 ? maxZ : minZ;
-    if (nx * x + ny * y + nz * z + d < 0) return true;
-  }
-  return false;
-}
+const ATLAS_CELLS = CHUNK_CELLS * 3;
+const FAR_TEX = 128;
+/** Far height texture: one texel per 2 m (100 world cells). */
+const FAR_STEP_CELLS = 100;
 
 const VERTEX_SHADER = `#version 300 es
-layout(location = 0) in vec3 aPosition;
-layout(location = 1) in vec3 aColour;
-layout(location = 2) in float aBrightness;
-layout(location = 3) in float aSize;
-layout(location = 4) in float aBlur;
-
-uniform mat4 uViewProjection;
-uniform float uPixelScale;
-uniform float uBoxel;
-uniform float uFixedSize;
-uniform float uMinPoint;
-uniform float uMaxPoint;
-uniform float uMode;      // 0 = fixed px, 1 = projected size
-uniform float uSpread;
-uniform vec3 uEye;
-uniform float uFace;      // -1 = single dot, 0/1/2 = x/y/z face dot
-uniform float uFogNear;
-uniform float uFogFar;
-
-out vec3 vColour;
-out float vBrightness;
-out float vFog;
-out float vBlur;
-
+precision highp float;
 void main() {
-  // aSize is the splat footprint in boxels: a leaf column is 1, an averaged
-  // quadtree node is its width in columns, an avatar 1 cm dot is 0.5.
-  float cellSize = uBoxel * max(aSize, 0.25);
-  vec3 pos = aPosition;
-  float shade = 1.0;
-  if (uFace > -0.5) {
-    // Three face dots per splat: move this dot to a face centre, toward the eye.
-    if (uFace < 0.5) {
-      pos.x += (uEye.x > pos.x ? 0.5 : -0.5) * cellSize;
-      shade = 0.78;
-    } else if (uFace < 1.5) {
-      bool above = uEye.y > pos.y;
-      pos.y += (above ? 0.5 : -0.5) * cellSize;
-      shade = above ? 1.0 : 0.62;
-    } else {
-      pos.z += (uEye.z > pos.z ? 0.5 : -0.5) * cellSize;
-      shade = 0.78;
-    }
-  }
-
-  vec4 clip = uViewProjection * vec4(pos, 1.0);
-  float dist = max(clip.w, 0.01);
-  gl_Position = clip;
-  // Far splats draw a little tighter (not bigger) so the blurred field does
-  // not cover the screen many times over; their size comes from the node.
-  float spread = mix(uSpread, uSpread * 0.9, clamp(aBlur, 0.0, 1.0));
-  gl_PointSize = clamp(
-    uMode < 0.5 ? uFixedSize : uPixelScale * cellSize * spread / dist,
-    uMinPoint,
-    uMaxPoint
-  );
-  vColour = aColour;
-  vBrightness = aBrightness * shade;
-  vFog = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-  vBlur = clamp(aBlur, 0.0, 1.0);
+  // One full-screen triangle from the vertex id (no vertex buffer).
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
-
-in vec3 vColour;
-in float vBrightness;
-in float vFog;
-in float vBlur;
-
-uniform vec3 uHaze;
-uniform float uFalloff;   // 0 = bell, 1 = fade, 2 = flat
-uniform float uSoftness;  // 0 = hard edge, 1 = full falloff
-uniform float uBlurAmount;
+precision highp int;
 
 out vec4 outColor;
 
-void main() {
-  vec2 p = gl_PointCoord * 2.0 - 1.0;
-  float r2 = dot(p, p);
-  if (r2 > 1.0) discard;
+uniform mat4 uInvViewProjection;
+uniform mat4 uViewProjection;
+uniform vec3 uEye;
+uniform vec3 uFocus;
+uniform vec2 uResolution;
+uniform float uPixelScale;
+uniform float uBoxel;
+uniform vec3 uHaze;
+
+uniform vec4 uLiveRect;          // live cells x0, z0, x1, z1
+uniform highp sampler2D uAtlasHeight; // R8: height in boxels
+uniform highp sampler2D uAtlasColour; // RGBA8: rgb colour, a brightness
+uniform highp sampler2D uFarHeight;   // R8: height in boxels, coarse grid
+uniform highp sampler2D uFarColour;   // RGBA8: far surface rgb + brightness
+uniform vec4 uFarRect;                // x0 cell, z0 cell, span cells, 0
+
+uniform float uTargetNear;
+uniform float uFarBlur;
+uniform float uBlurStart;
+uniform float uBlurEnd;
+uniform float uBlurAmount;
+uniform float uSpread;
+uniform float uMode;       // 0 = fixed px, 1 = projected size
+uniform float uFixedSize;
+uniform float uMinPoint;
+uniform float uMaxPoint;
+uniform float uFalloff;    // 0 = bell, 1 = fade, 2 = flat
+uniform float uSoftness;
+uniform float uHazeNear;
+uniform float uHazeFar;
+uniform float uAddBlend;
+
+const vec3 EARTH = vec3(0.356863, 0.274510, 0.211765);
+const float BELL_EDGE = 0.01831564;
+
+// ---- Cell data helpers -----------------------------------------------------
+
+bool inLiveCell(int ix, int iz) {
+  return float(ix) >= uLiveRect.x && float(ix) < uLiveRect.z
+      && float(iz) >= uLiveRect.y && float(iz) < uLiveRect.w;
+}
+
+float liveHeight(int ix, int iz) {
+  ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
+  return texelFetch(uAtlasHeight, p, 0).r * 255.0;
+}
+
+// Height in metres and colour of a world cell: exact live cell when the
+// chunks cover it, otherwise the coarse far grid read from the far textures.
+void cellInfo(int ix, int iz, out float top, out vec3 col, out float bright) {
+  if (inLiveCell(ix, iz)) {
+    ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
+    float h = texelFetch(uAtlasHeight, p, 0).r * 255.0;
+    if (h > 0.5) {
+      vec4 c = texelFetch(uAtlasColour, p, 0);
+      top = h;
+      col = c.rgb;
+      bright = c.a;
+      return;
+    }
+  }
+  vec2 uv = (vec2(float(ix), float(iz)) - uFarRect.xy) / uFarRect.z;
+  uv = clamp(uv, 0.0, 1.0);
+  top = texture(uFarHeight, uv).r * 255.0;
+  vec4 c = texture(uFarColour, uv);
+  col = c.rgb;
+  bright = c.a;
+}
+
+// Fast height in metres for the march: live atlas texel or far texture.
+float marchHeight(vec2 pos) {
+  vec2 cellf = floor(pos / uBoxel);
+  int ix = int(cellf.x);
+  int iz = int(cellf.y);
+  if (inLiveCell(ix, iz)) {
+    float h = liveHeight(ix, iz);
+    if (h > 0.5) return h * uBoxel;
+  }
+  vec2 uv = (cellf - uFarRect.xy) / uFarRect.z;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 28.0 * uBoxel;
+  return texture(uFarHeight, uv).r * 255.0 * uBoxel;
+}
+
+float splatDensity(float r2) {
+  if (r2 > 1.0) return 0.0;
   float density = 1.0;
   if (uFalloff < 0.5) {
-    // Spherical probability cloud: dense centre, smooth fade to the rim.
-    float edge = 0.01831564;
-    density = clamp((exp(-4.0 * r2) - edge) / (1.0 - edge), 0.0, 1.0);
+    density = clamp((exp(-4.0 * r2) - BELL_EDGE) / (1.0 - BELL_EDGE), 0.0, 1.0);
   } else if (uFalloff < 1.5) {
     density = 1.0 - r2;
   }
   density = mix(1.0, density, uSoftness);
-  // More opaque splats: keep the solid core out to a wider rim so grazing
-  // views cannot see between dots.
-  density = clamp(density * 1.35, 0.0, 1.0);
-  // Continuous splat blur: far splats blend a little more (lower alpha) so
-  // they merge into a smooth colour field instead of hard dots.
-  density *= 1.0 - uBlurAmount * vBlur;
-  vec3 lit = vColour * vBrightness;
-  // Aerial haze: distance fades the colour toward the haze (sky) colour.
-  lit = mix(lit, uHaze, vFog);
-  outColor = vec4(lit, density);
+  return clamp(density * 1.35, 0.0, 1.0);
+}
+
+// Terrain uses one splat per screen pixel instead of the old stack of
+// overlapping splats, so the centre of each dot must stay opaque.
+float terrainDensity(float r2) {
+  float density = splatDensity(r2);
+  if (r2 <= 1.0 && uFalloff < 0.5 && uSoftness > 0.5) {
+    density = clamp(density * 1.5, 0.0, 1.0);
+  }
+  return density;
+}
+
+float splatRadius(float footprintMetres, float spreadMix, float dist) {
+  float diameter = uMode < 0.5
+    ? uFixedSize
+    : uPixelScale * footprintMetres * spreadMix / max(dist, 0.01);
+  diameter = clamp(diameter, uMinPoint, uMaxPoint);
+  return max(0.5 * diameter, 0.25);
+}
+
+void main() {
+  vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
+  vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
+  vec4 farClip = uInvViewProjection * vec4(ndc, 1.0, 1.0);
+  vec3 rayA = nearClip.xyz / nearClip.w;
+  vec3 rayB = farClip.xyz / farClip.w;
+  vec3 dir = normalize(rayB - rayA);
+  vec3 eye = uEye;
+  vec3 colour = uHaze;
+
+  // ---- Terrain -------------------------------------------------------------
+  float tTerrain = -1.0;
+  int hitIx = 0;
+  int hitIz = 0;
+  float tEnter = 0.02;
+  float tExit = uHazeFar + 2.0;
+  if (abs(dir.y) > 1e-5) {
+    float tA = (0.06 - eye.y) / dir.y;
+    float tB = (2.02 - eye.y) / dir.y;
+    tEnter = max(tEnter, min(tA, tB));
+    tExit = min(tExit, max(tA, tB));
+  } else if (eye.y < 0.06 || eye.y > 2.02) {
+    tEnter = tExit + 1.0;
+  }
+  if (tExit > tEnter) {
+    float t = tEnter;
+    float tPrev = tEnter;
+    bool hit = false;
+    float down = max(-dir.y, 0.2);
+    for (int i = 0; i < 128; i++) {
+      if (t > tExit) break;
+      vec3 p = eye + dir * t;
+      float h = marchHeight(p.xz);
+      if (p.y <= h) {
+        hit = true;
+        break;
+      }
+      tPrev = t;
+      // Step toward the ground by a safe part of the gap below the ray.
+      float step = (p.y - h) * 0.42 / down;
+      t += clamp(step, max(0.02, t * 0.015), max(0.05, t * 0.15));
+    }
+    if (hit) {
+      float lo = tPrev;
+      float hi = t;
+      for (int i = 0; i < 3; i++) {
+        float mid = 0.5 * (lo + hi);
+        vec3 p = eye + dir * mid;
+        if (p.y <= marchHeight(p.xz)) hi = mid;
+        else lo = mid;
+      }
+      tTerrain = hi;
+      vec3 p = eye + dir * tTerrain;
+      hitIx = int(floor(p.x / uBoxel));
+      hitIz = int(floor(p.z / uBoxel));
+
+      float dist = tTerrain;
+      float adist = length(p - uFocus);
+      float blur = clamp((adist - uBlurStart) / max(1.0, uBlurEnd - uBlurStart), 0.0, 1.0);
+      float target = uTargetNear * (1.0 + uFarBlur * min(1.0, adist / max(1.0, uBlurEnd)));
+
+      // Largest power-of-two splat node (cells) that fits the target size.
+      float S = 1.0;
+      for (int i = 0; i < 9; i++) {
+        float next = S * 2.0;
+        if (next > 512.0) break;
+        float edge = max(0.2, dist - next * uBoxel * 0.375);
+        if (uPixelScale * next * uBoxel / edge <= target) S = next;
+        else break;
+      }
+
+      // Splat centre: centre of the S x S cell node that holds the hit cell.
+      float bx = floor(float(hitIx) / S);
+      float bz = floor(float(hitIz) / S);
+      float x0c = bx * S;
+      float z0c = bz * S;
+      float cxW = (x0c + S * 0.5) * uBoxel;
+      float czW = (z0c + S * 0.5) * uBoxel;
+
+      // Node average: the live atlas mip level log2(S) is the mean of the
+      // S x S cell node (same as the old quadtree average). Outside the live
+      // chunks the smooth far grid gives the averaged colour.
+      bool live = inLiveCell(hitIx, hitIz);
+      float nodeCellX = x0c + S * 0.5;
+      float nodeCellZ = z0c + S * 0.5;
+      vec3 avgCol;
+      float avgBr;
+      float avgTop;
+      if (live) {
+        float lod = log2(S);
+        vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
+        avgTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
+        vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
+        avgCol = nodeColour.rgb;
+        avgBr = nodeColour.a;
+      } else {
+        avgTop = 0.0;
+        avgCol = vec3(0.0);
+        avgBr = 0.0;
+      }
+      if (avgTop < 0.5) {
+        vec2 uv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
+        uv = clamp(uv, 0.0, 1.0);
+        avgTop = texture(uFarHeight, uv).r * 255.0;
+        vec4 nodeColour = texture(uFarColour, uv);
+        avgCol = nodeColour.rgb;
+        avgBr = nodeColour.a;
+      }
+
+      // Cliff side: the ray entered the hit column below its top surface
+      // (through the side wall). That face is earth, like the side boxels
+      // under a higher column.
+      float topHere;
+      vec3 colHere;
+      float brHere;
+      cellInfo(hitIx, hitIz, topHere, colHere, brHere);
+      // Far hits come from the smooth far height grid, so give them a
+      // slightly larger margin to avoid false earth colour on gentle slopes.
+      float sideDepth = live ? 4.0 : 5.0;
+      bool sideWall = p.y < (topHere - sideDepth) * uBoxel - 0.001;
+      float centreY = sideWall
+        ? (floor(p.y / uBoxel) + 0.5) * uBoxel
+        : (avgTop - 0.5) * uBoxel;
+
+      vec3 centre = vec3(cxW, centreY, czW);
+      vec4 clip = uViewProjection * vec4(centre, 1.0);
+      if (clip.w > 0.001) {
+        vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
+        vec2 delta = gl_FragCoord.xy - screen;
+        float spreadMix = mix(uSpread, uSpread * 0.9, blur);
+        float radius = splatRadius(S * uBoxel, spreadMix, dist);
+        float r2 = dot(delta, delta) / (radius * radius);
+        float density = terrainDensity(r2);
+        density *= 1.0 - uBlurAmount * blur;
+        float fog = clamp((dist - uHazeNear) / max(1.0, uHazeFar - uHazeNear), 0.0, 1.0);
+        vec3 lit = sideWall ? EARTH : avgCol * avgBr;
+        lit = mix(lit, uHaze, fog);
+        colour = uAddBlend > 0.5 ? uHaze + lit * density : mix(uHaze, lit, density);
+      }
+    }
+  }
+
+  outColor = vec4(colour, 1.0);
 }`;
 
-const FALLOFF_INDEX = { bell: 0, fade: 1, flat: 2 };
+/**
+ * Avatar pass: a quad over the avatar's screen rectangle draws the 1 cm
+ * voxel body with its own small shader, so the terrain shader stays light
+ * and the avatar sits on top with normal alpha blending.
+ */
+const AVATAR_VERTEX_SHADER = `#version 300 es
+precision highp float;
+uniform vec4 uRect; // ndc x0, y0, x1, y1
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(uRect.xy + p * (uRect.zw - uRect.xy), 0.0, 1.0);
+}`;
+
+const AVATAR_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+
+out vec4 outColor;
+
+uniform mat4 uInvViewProjection;
+uniform mat4 uViewProjection;
+uniform vec3 uEye;
+uniform vec2 uResolution;
+uniform float uPixelScale;
+uniform float uSpread;
+uniform float uMode;
+uniform float uFixedSize;
+uniform float uMinPoint;
+uniform float uMaxPoint;
+uniform float uFalloff;
+uniform float uSoftness;
+uniform highp sampler3D uAvatar; // RGBA8: colour + cell size (1 cm cells)
+uniform vec3 uAvatarOrigin;      // volume origin in 1 cm cells
+uniform vec3 uAvatarDims;
+
+const float BELL_EDGE = 0.01831564;
+
+float splatDensity(float r2) {
+  if (r2 > 1.0) return 0.0;
+  float density = 1.0;
+  if (uFalloff < 0.5) {
+    density = clamp((exp(-4.0 * r2) - BELL_EDGE) / (1.0 - BELL_EDGE), 0.0, 1.0);
+  } else if (uFalloff < 1.5) {
+    density = 1.0 - r2;
+  }
+  density = mix(1.0, density, uSoftness);
+  return clamp(density * 1.35, 0.0, 1.0);
+}
+
+void main() {
+  vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
+  vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
+  vec4 farClip = uInvViewProjection * vec4(ndc, 1.0, 1.0);
+  vec3 dir = normalize(farClip.xyz / farClip.w - nearClip.xyz / nearClip.w);
+  vec3 oc = uEye * 100.0;
+  vec3 dc = dir * 100.0;
+  vec3 invDc = vec3(
+    abs(dc.x) > 1e-6 ? 1.0 / dc.x : 1e20,
+    abs(dc.y) > 1e-6 ? 1.0 / dc.y : 1e20,
+    abs(dc.z) > 1e-6 ? 1.0 / dc.z : 1e20
+  );
+  vec3 ta = (uAvatarOrigin - oc) * invDc;
+  vec3 tb = (uAvatarOrigin + uAvatarDims - oc) * invDc;
+  vec3 tminv = min(ta, tb);
+  vec3 tmaxv = max(ta, tb);
+  float tA0 = max(max(tminv.x, tminv.y), max(tminv.z, 0.02));
+  float tA1 = min(min(tmaxv.x, tmaxv.y), tmaxv.z);
+  if (tA1 > tA0 && tA0 < 1e6) {
+    ivec3 originI = ivec3(uAvatarOrigin);
+    ivec3 dimsI = ivec3(uAvatarDims);
+    float t = tA0 + 1e-4;
+    vec3 pos = oc + dc * t;
+    ivec3 cell = clamp(ivec3(floor(pos)), originI, originI + dimsI - ivec3(1));
+    ivec3 stepI = ivec3(dc.x > 0.0 ? 1 : -1, dc.y > 0.0 ? 1 : -1, dc.z > 0.0 ? 1 : -1);
+    vec3 tDelta = vec3(
+      abs(dc.x) > 1e-6 ? abs(1.0 / dc.x) : 1e20,
+      abs(dc.y) > 1e-6 ? abs(1.0 / dc.y) : 1e20,
+      abs(dc.z) > 1e-6 ? abs(1.0 / dc.z) : 1e20
+    );
+    vec3 tMax = vec3(
+      abs(dc.x) > 1e-6 ? ((dc.x > 0.0 ? float(cell.x + 1) : float(cell.x)) - oc.x) * invDc.x : 1e20,
+      abs(dc.y) > 1e-6 ? ((dc.y > 0.0 ? float(cell.y + 1) : float(cell.y)) - oc.y) * invDc.y : 1e20,
+      abs(dc.z) > 1e-6 ? ((dc.z > 0.0 ? float(cell.z + 1) : float(cell.z)) - oc.z) * invDc.z : 1e20
+    );
+    for (int i = 0; i < 256; i++) {
+      if (t > tA1) break;
+      ivec3 local = cell - originI;
+      if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, dimsI))) break;
+      vec4 vox = texelFetch(uAvatar, local, 0);
+      int a255 = int(floor(vox.a * 255.0 + 0.5));
+      if (a255 > 0) {
+        float cellSize = a255 > 1 ? 2.0 : 1.0;
+        vec3 centreM = (vec3(cell) + cellSize * 0.5) * 0.01;
+        vec4 clip = uViewProjection * vec4(centreM, 1.0);
+        if (clip.w > 0.001) {
+          vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
+          vec2 delta = gl_FragCoord.xy - screen;
+          float diameter = uMode < 0.5
+            ? uFixedSize
+            : uPixelScale * (cellSize * 0.01) * uSpread / max(t, 0.01);
+          diameter = clamp(diameter, uMinPoint, uMaxPoint);
+          float radius = max(0.5 * diameter, 0.25);
+          float r2 = dot(delta, delta) / (radius * radius);
+          // One cell per ray instead of overlapping splats: boost so the
+          // 1 cm shell reads as solid as before.
+          float density = clamp(splatDensity(r2) * 2.2, 0.0, 1.0);
+          if (density > 0.0) {
+            outColor = vec4(vox.rgb, density);
+            return;
+          }
+        }
+        break;
+      }
+      if (tMax.x < tMax.y && tMax.x < tMax.z) {
+        t = tMax.x;
+        tMax.x += tDelta.x;
+        cell.x += stepI.x;
+      } else if (tMax.y < tMax.z) {
+        t = tMax.y;
+        tMax.y += tDelta.y;
+        cell.y += stepI.y;
+      } else {
+        t = tMax.z;
+        tMax.z += tDelta.z;
+        cell.z += stepI.z;
+      }
+    }
+  }
+  discard;
+}`;
+
+/** Inverse of a column-major 4 x 4 matrix. */
+function invert4(m) {
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+
+  const b00 = a00 * a11 - a01 * a10;
+  const b01 = a00 * a12 - a02 * a10;
+  const b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11;
+  const b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30;
+  const b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31;
+  const b10 = a21 * a33 - a23 * a31;
+  const b11 = a22 * a33 - a23 * a32;
+
+  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (!det) return new Float32Array(16);
+  det = 1 / det;
+  return new Float32Array([
+    (a11 * b11 - a12 * b10 + a13 * b09) * det,
+    (a02 * b10 - a01 * b11 - a03 * b09) * det,
+    (a31 * b05 - a32 * b04 + a33 * b03) * det,
+    (a22 * b04 - a21 * b05 - a23 * b03) * det,
+    (a12 * b08 - a10 * b11 - a13 * b07) * det,
+    (a00 * b11 - a02 * b08 + a03 * b07) * det,
+    (a32 * b02 - a30 * b05 - a33 * b01) * det,
+    (a20 * b05 - a22 * b02 + a23 * b01) * det,
+    (a10 * b10 - a11 * b08 + a13 * b06) * det,
+    (a01 * b08 - a00 * b10 - a03 * b06) * det,
+    (a30 * b04 - a31 * b02 + a33 * b00) * det,
+    (a21 * b02 - a20 * b04 - a23 * b00) * det,
+    (a11 * b07 - a10 * b09 - a12 * b06) * det,
+    (a00 * b09 - a01 * b07 + a02 * b06) * det,
+    (a31 * b01 - a30 * b03 - a32 * b00) * det,
+    (a20 * b03 - a21 * b01 + a22 * b00) * det
+  ]);
+}
+
+const UNIFORM_NAMES = [
+  'uInvViewProjection', 'uViewProjection', 'uEye', 'uFocus', 'uResolution',
+  'uPixelScale', 'uBoxel', 'uHaze', 'uLiveRect', 'uAtlasHeight', 'uAtlasColour',
+  'uFarHeight', 'uFarColour', 'uFarRect',
+  'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
+  'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
+  'uHazeNear', 'uHazeFar', 'uAddBlend'
+];
+
+const AVATAR_UNIFORM_NAMES = [
+  'uRect', 'uInvViewProjection', 'uViewProjection', 'uEye', 'uResolution',
+  'uPixelScale', 'uSpread', 'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint',
+  'uFalloff', 'uSoftness', 'uAvatar', 'uAvatarOrigin', 'uAvatarDims'
+];
 
 export class BoxelRenderer {
   constructor(gl) {
     this.gl = gl;
     this.program = this.#createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
-    this.uniforms = {
-      viewProjection: gl.getUniformLocation(this.program, 'uViewProjection'),
-      pixelScale: gl.getUniformLocation(this.program, 'uPixelScale'),
-      boxel: gl.getUniformLocation(this.program, 'uBoxel'),
-      fixedSize: gl.getUniformLocation(this.program, 'uFixedSize'),
-      minPoint: gl.getUniformLocation(this.program, 'uMinPoint'),
-      maxPoint: gl.getUniformLocation(this.program, 'uMaxPoint'),
-      mode: gl.getUniformLocation(this.program, 'uMode'),
-      spread: gl.getUniformLocation(this.program, 'uSpread'),
-      eye: gl.getUniformLocation(this.program, 'uEye'),
-      face: gl.getUniformLocation(this.program, 'uFace'),
-      fogNear: gl.getUniformLocation(this.program, 'uFogNear'),
-      fogFar: gl.getUniformLocation(this.program, 'uFogFar'),
-      haze: gl.getUniformLocation(this.program, 'uHaze'),
-      falloff: gl.getUniformLocation(this.program, 'uFalloff'),
-      softness: gl.getUniformLocation(this.program, 'uSoftness'),
-      blurAmount: gl.getUniformLocation(this.program, 'uBlurAmount')
-    };
-    this.lodBuffer = gl.createBuffer();
-    this.dynamicBuffer = gl.createBuffer();
-    this.lodVao = this.#createVao(this.lodBuffer);
-    this.dynamicVao = this.#createVao(this.dynamicBuffer);
+    this.uniforms = {};
+    for (const name of UNIFORM_NAMES) this.uniforms[name] = gl.getUniformLocation(this.program, name);
+    this.avatarProgram = this.#createProgram(AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER);
+    this.avatarUniforms = {};
+    for (const name of AVATAR_UNIFORM_NAMES) this.avatarUniforms[name] = gl.getUniformLocation(this.avatarProgram, name);
+    this.vao = gl.createVertexArray();
     this.world = null;
-    // The point the blur and detail falloff radiate from: the avatar.
     this.focus = [0, 0, 0];
-    this.lodData = new Float32Array(FLOATS * 65536);
-    this.lodCount = 0;
-    this.dynamicCount = 0;
-    this.drawnStatic = 0;
-    this.drawnBlocks = 0;
-    this.drawnFar = 0;
-    this.dynamicData = new Float32Array(FLOATS * 8192);
-    this.dynamicSorted = new Float32Array(FLOATS * 8192);
-    this.sortOrder = new Int32Array(0);
-    this.sortKeys = new Float32Array(0);
-    // Far node sample cache: one Map per quadtree level, numeric keys.
-    this.farCaches = [];
-    this.farSamples = 0;
-    this.itemPool = [];
-    this.itemCount = 0;
+    this.avatarVolume = null;
+
+    // Live chunk atlas: 3 x 3 chunks of 400 x 400 cells.
+    this.atlasHeight = this.#createTexture2D(gl.R8, gl.RED, ATLAS_CELLS, ATLAS_CELLS, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
+    this.atlasColour = this.#createTexture2D(gl.RGBA8, gl.RGBA, ATLAS_CELLS, ATLAS_CELLS, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Far height texture (coarse grid covering the view around the focus).
+    this.farHeight = this.#createTexture2D(gl.R8, gl.RED, FAR_TEX, FAR_TEX, gl.LINEAR, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, FAR_TEX, FAR_TEX, 0, gl.RED, gl.UNSIGNED_BYTE,
+      new Uint8Array(FAR_TEX * FAR_TEX).fill(28));
+    this.farColour = this.#createTexture2D(gl.RGBA8, gl.RGBA, FAR_TEX, FAR_TEX, gl.LINEAR, gl.CLAMP_TO_EDGE);
+    this.farColourData = new Uint8Array(FAR_TEX * FAR_TEX * 4);
+    // Avatar 1 cm voxel volume.
+    this.avatarTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    this.avatarDims = [0, 0, 0];
+
+    this.atlasX0 = null;
+    this.atlasZ0 = null;
+    this.atlasKeys = '';
+    this.atlasUploaded = new Set();
+    this.chunkHeightStage = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS);
+    this.chunkColourStage = new Uint8Array(CHUNK_CELLS * CHUNK_CELLS * 4);
+    this.atlasZeroHeight = new Uint8Array(ATLAS_CELLS * ATLAS_CELLS);
+    this.atlasZeroColour = new Uint8Array(ATLAS_CELLS * ATLAS_CELLS * 4);
+
+    this.farX0 = 0;
+    this.farZ0 = 0;
+    this.farCentreX = null;
+    this.farCentreZ = null;
+    this.farData = new Uint8Array(FAR_TEX * FAR_TEX);
   }
 
   #compile(type, source) {
@@ -248,24 +569,18 @@ export class BoxelRenderer {
     return program;
   }
 
-  #createVao(buffer) {
+  #createTexture2D(internalFormat, format, width, height, filter, wrap) {
     const gl = this.gl;
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    const stride = FLOATS * 4;
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 3 * 4);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 6 * 4);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 7 * 4);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 8 * 4);
-    gl.bindVertexArray(null);
-    return vao;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    // One-byte alignment so R8 rows are packed without padding.
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, gl.UNSIGNED_BYTE, null);
+    return texture;
   }
 
   /** Set the blurred-from point (avatar position in metres). */
@@ -278,291 +593,122 @@ export class BoxelRenderer {
   /** Give the renderer the streaming world (live chunks and heightfield). */
   setWorld(world) {
     this.world = world;
-    this.farCaches = [];
-    this.farSamples = 0;
+    this.atlasX0 = null;
+    this.atlasZ0 = null;
+    this.atlasKeys = '';
+    this.atlasUploaded.clear();
+    this.farCentreX = null;
+    this.farCentreZ = null;
   }
 
-  /**
-   * Replace the moving boxel list (avatar). Coordinates are in 1 cm cells;
-   * cellSize is 1 (1 cm splat) or 2 (2 cm core boxel spanning two cells).
-   */
-  setDynamicBoxels(boxels) {
-    const count = boxels.length;
-    if (this.dynamicData.length < count * FLOATS) {
-      this.dynamicData = new Float32Array(Math.max(count * FLOATS, this.dynamicData.length * 2));
-    }
-    const data = this.dynamicData;
-    const halfBoxel = BOXEL_METRES / 2;
-    for (let i = 0; i < count; i++) {
-      const boxel = boxels[i];
-      const at = i * FLOATS;
-      const cell = boxel.cellSize || 1;
-      data[at] = (boxel.x + cell * 0.5) * halfBoxel;
-      data[at + 1] = (boxel.y + cell * 0.5) * halfBoxel;
-      data[at + 2] = (boxel.z + cell * 0.5) * halfBoxel;
-      data[at + 3] = ((boxel.colour >> 16) & 255) / 255;
-      data[at + 4] = ((boxel.colour >> 8) & 255) / 255;
-      data[at + 5] = (boxel.colour & 255) / 255;
-      data[at + 6] = boxel.brightness;
-      data[at + 7] = cell * 0.5;
-      data[at + 8] = 0;
-    }
-    this.dynamicCount = count;
+  /** Set the avatar 1 cm voxel volume to draw, or null to hide it. */
+  setAvatarVolume(volume) {
+    this.avatarVolume = volume && volume.count > 0 ? volume : null;
   }
 
-  /** Copy the dynamic points sorted farthest first for the current eye. */
-  #sortedDynamic(eye) {
-    const count = this.dynamicCount;
-    const data = this.dynamicData;
-    if (this.sortOrder.length < count) {
-      this.sortOrder = new Int32Array(count);
-      this.sortKeys = new Float32Array(count);
+  /** Upload any live chunks that are new since the last frame. */
+  #uploadAtlas(world) {
+    const gl = this.gl;
+    const live = world.liveBoundsCells();
+    const keys = [...world.chunks.keys()].sort().join('|');
+    const keysChanged = keys !== this.atlasKeys;
+    const originChanged = live.x0 !== this.atlasX0 || live.z0 !== this.atlasZ0;
+    if (!keysChanged && !originChanged) return;
+    this.atlasKeys = keys;
+    if (originChanged) {
+      this.atlasX0 = live.x0;
+      this.atlasZ0 = live.z0;
+      this.atlasUploaded.clear();
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ATLAS_CELLS, ATLAS_CELLS, gl.RED, gl.UNSIGNED_BYTE, this.atlasZeroHeight);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ATLAS_CELLS, ATLAS_CELLS, gl.RGBA, gl.UNSIGNED_BYTE, this.atlasZeroColour);
     }
-    if (this.dynamicSorted.length < count * FLOATS) {
-      this.dynamicSorted = new Float32Array(Math.max(count * FLOATS, this.dynamicSorted.length * 2));
-    }
-    const order = this.sortOrder;
-    const keys = this.sortKeys;
-    for (let i = 0; i < count; i++) {
-      const at = i * FLOATS;
-      const dx = data[at] - eye[0];
-      const dy = data[at + 1] - eye[1];
-      const dz = data[at + 2] - eye[2];
-      keys[i] = dx * dx + dy * dy + dz * dz;
-      order[i] = i;
-    }
-    order.subarray(0, count).sort((a, b) => keys[b] - keys[a]);
-    const out = this.dynamicSorted;
-    for (let j = 0; j < count; j++) {
-      const src = order[j] * FLOATS;
-      const dst = j * FLOATS;
-      for (let k = 0; k < FLOATS; k++) out[dst + k] = data[src + k];
-    }
-    return out;
-  }
-
-  /** One reusable draw item: kind 0 chunk node, 1 chunk leaf, 2 far node. */
-  #nextItem() {
-    let item = this.itemPool[this.itemCount];
-    if (!item) {
-      item = { kind: 0, d2: 0, dist: 0, blur: 0, cx: 0, cy: 0, cz: 0, node: null, chunk: null, sample: null };
-      this.itemPool.push(item);
-    }
-    this.itemCount++;
-    return item;
-  }
-
-  /** Walk one live chunk's quadtree and pick nodes that fit the target. */
-  #collectChunk(chunk, planes, eye, focus, pixelScale, targetNearPx, farBlur, blurEnd, active) {
-    const lod = chunk.lod;
-    const stack = [lod.root];
-    const ox = chunk.ox;
-    const oz = chunk.oz;
-    while (stack.length > 0) {
-      const node = stack.pop();
-      if (node.count === 0) continue;
-      const xMin = (ox + node.x0) * BOXEL_METRES;
-      const xMax = (ox + node.x0 + node.size) * BOXEL_METRES;
-      const zMin = (oz + node.z0) * BOXEL_METRES;
-      const zMax = (oz + node.z0 + node.size) * BOXEL_METRES;
-      const yMin = (node.minTop - GROUND_DEPTH) * BOXEL_METRES;
-      const yMax = node.maxTop * BOXEL_METRES;
-      if (boxOutside(planes, xMin, yMin, zMin, xMax, yMax, zMax)) continue;
-
-      const cx = (xMin + xMax) * 0.5;
-      const cz = (zMin + zMax) * 0.5;
-      const cy = (node.top - 0.5) * BOXEL_METRES;
-      const dx = cx - eye[0];
-      const dy = cy - eye[1];
-      const dz = cz - eye[2];
-      const dist = Math.hypot(dx, dy, dz);
-      if (node.level > 0) {
-        // Detail falls off from the avatar: small sharp splats near, larger
-        // averaged splats farther out.
-        const adist = Math.hypot(cx - focus[0], cy - focus[1], cz - focus[2]);
-        const targetPx = targetNearPx * (1 + farBlur * Math.min(1, adist / blurEnd));
-        const half = (xMax - xMin) * 0.5;
-        const edgeDist = Math.max(0.2, dist - half * 0.75);
-        const projected = pixelScale * node.size * BOXEL_METRES / edgeDist;
-        if (projected > targetPx && node.children) {
-          for (const child of node.children) stack.push(child);
-          continue;
-        }
-        // Preload the next level finer while this level is still drawn.
-        if (projected > targetPx * 0.5) lod.requestChildren(node);
+    const area = CHUNK_CELLS * CHUNK_CELLS;
+    const heightStage = this.chunkHeightStage;
+    const colourStage = this.chunkColourStage;
+    for (const [key, chunk] of world.chunks) {
+      if (this.atlasUploaded.has(key)) continue;
+      const lx = chunk.ox - this.atlasX0;
+      const lz = chunk.oz - this.atlasZ0;
+      if (lx < 0 || lz < 0 || lx + CHUNK_CELLS > ATLAS_CELLS || lz + CHUNK_CELLS > ATLAS_CELLS) continue;
+      const height = chunk.height;
+      const r = chunk.colourR, g = chunk.colourG, b = chunk.colourB, bright = chunk.brightness;
+      for (let i = 0; i < area; i++) {
+        heightStage[i] = height[i] > 0 ? (height[i] > 255 ? 255 : height[i]) : 0;
+        const at = i * 4;
+        colourStage[at] = r[i];
+        colourStage[at + 1] = g[i];
+        colourStage[at + 2] = b[i];
+        colourStage[at + 3] = bright[i];
       }
-      const item = this.#nextItem();
-      item.kind = node.level === 0 ? 1 : 0;
-      item.node = node;
-      item.chunk = chunk;
-      item.cx = cx;
-      item.cy = cy;
-      item.cz = cz;
-      item.dist = dist;
-      item.d2 = dx * dx + dy * dy + dz * dz;
-      active.push(item);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, lx, lz, CHUNK_CELLS, CHUNK_CELLS, gl.RED, gl.UNSIGNED_BYTE, heightStage);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, lx, lz, CHUNK_CELLS, CHUNK_CELLS, gl.RGBA, gl.UNSIGNED_BYTE, colourStage);
+      this.atlasUploaded.add(key);
     }
+    // Mip levels give the S x S node averages for the splat shader.
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  /** Cached coarse sample of a far node from the heightfield. */
-  #farSample(x0, z0, size, level) {
-    const tx = x0 / size;
-    const tz = z0 / size;
-    const key = tx * 131072 + tz;
-    let map = this.farCaches[level];
-    if (!map) {
-      map = new Map();
-      this.farCaches[level] = map;
-    }
-    let sample = map.get(key);
-    if (!sample) {
-      sample = sampleFarNode(x0, z0, size);
-      map.set(key, sample);
-      this.farSamples++;
-      if (this.farSamples > FAR_SAMPLE_LIMIT) {
-        this.farCaches = [];
-        this.farSamples = 1;
-        this.farCaches[level] = map;
-        map.clear();
-        map.set(key, sample);
+  /** Rebuild the far height grid when the focus moves a few metres. */
+  #updateFarHeight(world) {
+    const fx = this.focus[0];
+    const fz = this.focus[2];
+    if (this.farCentreX !== null
+      && Math.abs(fx - this.farCentreX) < 4
+      && Math.abs(fz - this.farCentreZ) < 4) return;
+    this.farCentreX = fx;
+    this.farCentreZ = fz;
+    const span = FAR_TEX * FAR_STEP_CELLS;
+    const focusCellX = Math.round(fx / BOXEL_METRES);
+    const focusCellZ = Math.round(fz / BOXEL_METRES);
+    // Align the grid to the step so heights stay put while walking.
+    this.farX0 = Math.round((focusCellX - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
+    this.farZ0 = Math.round((focusCellZ - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
+    const data = this.farData;
+    const colours = this.farColourData;
+    for (let tz = 0; tz < FAR_TEX; tz++) {
+      const iz = this.farZ0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
+      const row = tz * FAR_TEX;
+      for (let tx = 0; tx < FAR_TEX; tx++) {
+        const ix = this.farX0 + Math.floor((tx + 0.5) * FAR_STEP_CELLS);
+        const h = heightAt(ix, iz);
+        data[row + tx] = h > 0 ? h : 0;
+        const surface = surfaceColourAt(ix, iz, h);
+        const at = (row + tx) * 4;
+        colours[at] = (surface >> 16) & 255;
+        colours[at + 1] = (surface >> 8) & 255;
+        colours[at + 2] = surface & 255;
+        colours[at + 3] = brightnessAt(ix, iz);
       }
     }
-    return sample;
+    const gl = this.gl;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, FAR_TEX, FAR_TEX, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    gl.bindTexture(gl.TEXTURE_2D, this.farColour);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, FAR_TEX, FAR_TEX, 0, gl.RGBA, gl.UNSIGNED_BYTE, colours);
   }
 
-  /**
-   * Coarse far terrain outside the live chunk square, out to the haze.
-   * Nodes grow bigger and softer with distance (continuous splat blur).
-   */
-  #collectFar(world, planes, eye, focus, pixelScale, live, targetNearPx, look, active) {
-    const hazeFar = Math.max(1, look.hazeFar);
-    const blurEnd = Math.max(1, look.blurEnd);
-    const reach = Math.ceil(hazeFar / BOXEL_METRES) + FAR_ROOT_SIZE;
-    const eyeCx = Math.floor(eye[0] / BOXEL_METRES);
-    const eyeCz = Math.floor(eye[2] / BOXEL_METRES);
-    const minTx = Math.floor((eyeCx - reach) / FAR_ROOT_SIZE);
-    const maxTx = Math.floor((eyeCx + reach) / FAR_ROOT_SIZE);
-    const minTz = Math.floor((eyeCz - reach) / FAR_ROOT_SIZE);
-    const maxTz = Math.floor((eyeCz + reach) / FAR_ROOT_SIZE);
-    const stack = [];
-    const x0 = live.x0;
-    const x1 = live.x1;
-    const z0 = live.z0;
-    const z1 = live.z1;
-    for (let tz = minTz; tz <= maxTz; tz++) {
-      for (let tx = minTx; tx <= maxTx; tx++) {
-        stack.push(tx * FAR_ROOT_SIZE, tz * FAR_ROOT_SIZE, FAR_ROOT_LEVEL);
-      }
-    }
-    while (stack.length > 0) {
-      const level = stack.pop();
-      const nz = stack.pop();
-      const nx = stack.pop();
-      const size = 1 << level;
-      const inLive = nx >= x0 && nx + size <= x1 && nz >= z0 && nz + size <= z1;
-      if (inLive) {
-        // Inside the live square only a loaded live chunk draws. Until a
-        // chunk finishes loading, its area shows one coarse placeholder splat
-        // per 16-cell node instead of a costly fine subdivision.
-        if (level > 4) {
-          const half = size >> 1;
-          const child = level - 1;
-          stack.push(nx, nz, child, nx + half, nz, child, nx, nz + half, child, nx + half, nz + half, child);
-          continue;
-        }
-        if (world.hasChunkAtCell(nx + (size >> 1), nz + (size >> 1))) continue;
-      }
-      const sample = this.#farSample(nx, nz, size, level);
-      const xMin = nx * BOXEL_METRES;
-      const xMax = (nx + size) * BOXEL_METRES;
-      const zMin = nz * BOXEL_METRES;
-      const zMax = (nz + size) * BOXEL_METRES;
-      const yMin = (sample.minTop - GROUND_DEPTH) * BOXEL_METRES;
-      const yMax = sample.maxTop * BOXEL_METRES;
-      if (boxOutside(planes, xMin, yMin, zMin, xMax, yMax, zMax)) continue;
-      const cx = (xMin + xMax) * 0.5;
-      const cz = (zMin + zMax) * 0.5;
-      const cy = (sample.top - 0.5) * BOXEL_METRES;
-      const dx = cx - eye[0];
-      const dy = cy - eye[1];
-      const dz = cz - eye[2];
-      const dist = Math.hypot(dx, dy, dz);
-      const edgeDist = Math.max(0.2, dist - size * BOXEL_METRES * 0.4);
-      const overlaps = nx < x1 && nx + size > x0 && nz < z1 && nz + size > z0;
-      const projected = pixelScale * size * BOXEL_METRES / edgeDist;
-      const adist = Math.hypot(cx - focus[0], cy - focus[1], cz - focus[2]);
-      const target = targetNearPx * (1 + look.farBlur * Math.min(1, adist / blurEnd));
-      if (level > 0 && !inLive && (projected > target || overlaps)) {
-        const half = size >> 1;
-        const child = level - 1;
-        stack.push(nx, nz, child, nx + half, nz, child, nx, nz + half, child, nx + half, nz + half, child);
-        continue;
-      }
-      if (!inLive && edgeDist > hazeFar) continue;
-      const item = this.#nextItem();
-      item.kind = 2;
-      item.sample = sample;
-      item.cx = cx;
-      item.cy = cy;
-      item.cz = cz;
-      item.dist = dist;
-      item.d2 = dx * dx + dy * dy + dz * dz;
-      item.size = size;
-      active.push(item);
-    }
-  }
-
-  /** Write one splat (9 floats) into the lod draw buffer. */
-  #pushSplat(x, y, z, r, g, b, brightness, size, blur) {
-    if (this.lodCount * FLOATS + FLOATS > this.lodData.length) {
-      const next = new Float32Array(Math.max(this.lodData.length * 2, this.lodCount * FLOATS + FLOATS));
-      next.set(this.lodData.subarray(0, this.lodCount * FLOATS));
-      this.lodData = next;
-    }
-    const d = this.lodData;
-    const at = this.lodCount * FLOATS;
-    d[at] = x;
-    d[at + 1] = y;
-    d[at + 2] = z;
-    d[at + 3] = r;
-    d[at + 4] = g;
-    d[at + 5] = b;
-    d[at + 6] = brightness;
-    d[at + 7] = size;
-    d[at + 8] = blur;
-    this.lodCount++;
-  }
-
-  /** Emit a leaf column: its top surface splat plus exposed side boxels. */
-  #emitLeaf(world, chunk, node, blur) {
-    const lx = node.x0;
-    const lz = node.z0;
-    const idx = lz * CHUNK_CELLS + lx;
-    const top = chunk.height[idx];
-    if (top <= 0) return;
-    const ix = chunk.ox + lx;
-    const iz = chunk.oz + lz;
-    const x = (ix + 0.5) * BOXEL_METRES;
-    const z = (iz + 0.5) * BOXEL_METRES;
-    this.#pushSplat(
-      x, (top - 0.5) * BOXEL_METRES, z,
-      chunk.colourR[idx] / 255,
-      chunk.colourG[idx] / 255,
-      chunk.colourB[idx] / 255,
-      chunk.brightness[idx] / 255,
-      1, blur
-    );
-    const h = world.heightfield;
-    const west = ix > chunk.ox ? chunk.height[idx - 1] : h.heightAt(ix - 1, iz);
-    const east = ix < chunk.ox + CHUNK_CELLS - 1 ? chunk.height[idx + 1] : h.heightAt(ix + 1, iz);
-    const north = lz > 0 ? chunk.height[idx - CHUNK_CELLS] : h.heightAt(ix, iz - 1);
-    const south = lz < CHUNK_CELLS - 1 ? chunk.height[idx + CHUNK_CELLS] : h.heightAt(ix, iz + 1);
-    const neighbours = [west, east, north, south];
-    for (const neighbour of neighbours) {
-      const from = Math.max(top - GROUND_DEPTH, neighbour);
-      for (let y = from; y <= top - 2; y++) {
-        this.#pushSplat(x, (y + 0.5) * BOXEL_METRES, z, EARTH_R, EARTH_G, EARTH_B, 1, 1, blur);
-      }
+  /** Upload the avatar volume when it changed size or position. */
+  #uploadAvatar(volume) {
+    if (!volume) return;
+    const gl = this.gl;
+    const { nx, ny, nz, data } = volume;
+    if (nx <= 0 || ny <= 0 || nz <= 0) return;
+    const bytes = nx * ny * nz * 4;
+    gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (this.avatarDims[0] !== nx || this.avatarDims[1] !== ny || this.avatarDims[2] !== nz) {
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
+      this.avatarDims = [nx, ny, nz];
+    } else {
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
     }
   }
 
@@ -571,108 +717,132 @@ export class BoxelRenderer {
     const gl = this.gl;
     const canvas = viewport.canvas;
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(HAZE[0], HAZE[1], HAZE[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+
     const world = this.world;
-    if (!world && this.dynamicCount === 0) return;
+    if (world) {
+      this.#uploadAtlas(world);
+      this.#updateFarHeight(world);
+    }
+    const volume = this.avatarVolume;
+    if (volume) this.#uploadAvatar(volume);
 
     const look = splatLook;
     const matrix = camera.viewProjection(viewport.aspect);
+    const invMatrix = invert4(matrix);
     const eye = camera.eye || [0, 0, 0];
     const screenScale = viewport.pixelRatio * viewport.renderScale;
     const pixelScale = canvas.height / (2 * Math.tan(camera.fovY / 2));
-    const targetNearPx = Math.max(1, look.lodSize) * screenScale;
-    const focus = this.focus;
     const hazeNear = Math.min(look.hazeNear, look.hazeFar - 1);
-    // Continuous splat blur radiates from the avatar outward.
     const blurStart = Math.min(look.blurStart, look.blurEnd - 1);
-    const blurSpan = Math.max(1, look.blurEnd - blurStart);
-    const blurFor = adist => Math.min(1, Math.max(0, (adist - blurStart) / blurSpan));
-
-    this.drawnStatic = 0;
-    this.drawnBlocks = 0;
-    this.drawnFar = 0;
-    this.itemCount = 0;
-    this.lodCount = 0;
-    const active = [];
-    if (world) {
-      const planes = frustumPlanes(matrix);
-      const live = world.liveBoundsCells();
-      for (const chunk of world.chunks.values()) {
-        this.#collectChunk(chunk, planes, eye, focus, pixelScale, targetNearPx, look.farBlur, Math.max(1, look.blurEnd), active);
-      }
-      this.#collectFar(world, planes, eye, focus, pixelScale, live, targetNearPx, look, active);
-      active.sort((a, b) => b.d2 - a.d2);
-      for (const item of active) {
-        const adist = Math.hypot(item.cx - focus[0], item.cy - focus[1], item.cz - focus[2]);
-        const blur = blurFor(adist);
-        if (item.kind === 0) {
-          const node = item.node;
-          this.#pushSplat(item.cx, item.cy, item.cz, node.r, node.g, node.b, node.bright, node.size, blur);
-        } else if (item.kind === 1) {
-          this.#emitLeaf(world, item.chunk, item.node, blur);
-        } else {
-          const s = item.sample;
-          this.#pushSplat(item.cx, item.cy, item.cz, s.r, s.g, s.b, s.bright, item.size, blur);
-          this.drawnFar++;
-        }
-      }
-      this.drawnStatic = this.lodCount;
-      this.drawnBlocks = active.length;
-    }
-
-    gl.disable(gl.CULL_FACE);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-    // Soft splats blend with what is behind them. They do not write depth, so
-    // one soft rim never cuts hard into a neighbour behind it.
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, look.blend === 'add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
+    const live = world ? world.liveBoundsCells() : { x0: 0, z0: 0, x1: 0, z1: 0 };
+    const farSpan = FAR_TEX * FAR_STEP_CELLS;
 
     gl.useProgram(this.program);
     const u = this.uniforms;
-    gl.uniformMatrix4fv(u.viewProjection, false, matrix);
-    gl.uniform1f(u.pixelScale, pixelScale);
-    gl.uniform1f(u.boxel, BOXEL_METRES);
-    gl.uniform1f(u.fixedSize, look.size * screenScale);
-    gl.uniform1f(u.minPoint, look.minSize * screenScale);
-    gl.uniform1f(u.maxPoint, look.maxSize * screenScale);
-    gl.uniform1f(u.mode, look.mode === 'fixed' ? 0 : 1);
-    gl.uniform1f(u.spread, look.spread);
-    gl.uniform3f(u.eye, eye[0], eye[1], eye[2]);
-    gl.uniform1f(u.fogNear, hazeNear);
-    gl.uniform1f(u.fogFar, look.hazeFar);
-    gl.uniform3f(u.haze, HAZE[0], HAZE[1], HAZE[2]);
-    gl.uniform1f(u.falloff, FALLOFF_INDEX[look.falloff] ?? 0);
-    gl.uniform1f(u.softness, Math.max(0, Math.min(1, look.softness)));
-    gl.uniform1f(u.blurAmount, 0.25 * Math.max(0, Math.min(1, look.blur)));
+    gl.uniformMatrix4fv(u.uInvViewProjection, false, invMatrix);
+    gl.uniformMatrix4fv(u.uViewProjection, false, matrix);
+    gl.uniform3f(u.uEye, eye[0], eye[1], eye[2]);
+    gl.uniform3f(u.uFocus, this.focus[0], this.focus[1], this.focus[2]);
+    gl.uniform2f(u.uResolution, canvas.width, canvas.height);
+    gl.uniform1f(u.uPixelScale, pixelScale);
+    gl.uniform1f(u.uBoxel, BOXEL_METRES);
+    gl.uniform3f(u.uHaze, HAZE[0], HAZE[1], HAZE[2]);
+    gl.uniform4f(u.uLiveRect, live.x0, live.z0, live.x1, live.z1);
+    gl.uniform4f(u.uFarRect, this.farX0, this.farZ0, farSpan, 0);
 
-    gl.bindVertexArray(null);
-    if (this.lodCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.lodBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.lodData.subarray(0, this.lodCount * FLOATS), gl.DYNAMIC_DRAW);
-    }
-    if (this.dynamicCount > 0) {
-      const dynamic = look.sort ? this.#sortedDynamic(eye) : this.dynamicData;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, dynamic.subarray(0, this.dynamicCount * FLOATS), gl.DYNAMIC_DRAW);
-    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasHeight);
+    gl.uniform1i(u.uAtlasHeight, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasColour);
+    gl.uniform1i(u.uAtlasColour, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
+    gl.uniform1i(u.uFarHeight, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.farColour);
+    gl.uniform1i(u.uFarColour, 3);
 
-    const faces = look.dots === 3 ? 3 : 1;
-    for (let f = 0; f < faces; f++) {
-      gl.uniform1f(u.face, faces === 3 ? f : -1);
-      if (this.lodCount > 0) {
-        gl.bindVertexArray(this.lodVao);
-        gl.drawArrays(gl.POINTS, 0, this.lodCount);
-      }
-      if (this.dynamicCount > 0) {
-        gl.bindVertexArray(this.dynamicVao);
-        gl.drawArrays(gl.POINTS, 0, this.dynamicCount);
+    gl.uniform1f(u.uTargetNear, Math.max(1, look.lodSize) * screenScale);
+    gl.uniform1f(u.uFarBlur, look.farBlur);
+    gl.uniform1f(u.uBlurStart, blurStart);
+    gl.uniform1f(u.uBlurEnd, Math.max(1, look.blurEnd));
+    gl.uniform1f(u.uBlurAmount, 0.25 * Math.max(0, Math.min(1, look.blur)));
+    gl.uniform1f(u.uSpread, look.spread);
+    gl.uniform1f(u.uMode, look.mode === 'fixed' ? 0 : 1);
+    gl.uniform1f(u.uFixedSize, look.size * screenScale);
+    gl.uniform1f(u.uMinPoint, look.minSize * screenScale);
+    gl.uniform1f(u.uMaxPoint, look.maxSize * screenScale);
+    gl.uniform1f(u.uFalloff, look.falloff === 'bell' ? 0 : look.falloff === 'fade' ? 1 : 2);
+    gl.uniform1f(u.uSoftness, Math.max(0, Math.min(1, look.softness)));
+    gl.uniform1f(u.uHazeNear, hazeNear);
+    gl.uniform1f(u.uHazeFar, look.hazeFar);
+    gl.uniform1f(u.uAddBlend, look.blend === 'add' ? 1 : 0);
+
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    if (volume) {
+      const rect = this.#avatarRect(matrix, volume);
+      if (rect) {
+        const a = this.avatarUniforms;
+        gl.useProgram(this.avatarProgram);
+        gl.uniform4f(a.uRect, rect[0], rect[1], rect[2], rect[3]);
+        gl.uniformMatrix4fv(a.uInvViewProjection, false, invMatrix);
+        gl.uniformMatrix4fv(a.uViewProjection, false, matrix);
+        gl.uniform3f(a.uEye, eye[0], eye[1], eye[2]);
+        gl.uniform2f(a.uResolution, canvas.width, canvas.height);
+        gl.uniform1f(a.uPixelScale, pixelScale);
+        gl.uniform1f(a.uSpread, look.spread);
+        gl.uniform1f(a.uMode, look.mode === 'fixed' ? 0 : 1);
+        gl.uniform1f(a.uFixedSize, look.size * screenScale);
+        gl.uniform1f(a.uMinPoint, look.minSize * screenScale);
+        gl.uniform1f(a.uMaxPoint, look.maxSize * screenScale);
+        gl.uniform1f(a.uFalloff, look.falloff === 'bell' ? 0 : look.falloff === 'fade' ? 1 : 2);
+        gl.uniform1f(a.uSoftness, Math.max(0, Math.min(1, look.softness)));
+        gl.uniform3f(a.uAvatarOrigin, volume.ox, volume.oy, volume.oz);
+        gl.uniform3f(a.uAvatarDims, volume.nx, volume.ny, volume.nz);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
+        gl.uniform1i(a.uAvatar, 4);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, look.blend === 'add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.BLEND);
       }
     }
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
+  }
+
+  /** Screen-space NDC rectangle around the avatar volume, or null if off screen. */
+  #avatarRect(matrix, volume) {
+    const minX = volume.ox * 0.01, minY = volume.oy * 0.01, minZ = volume.oz * 0.01;
+    const maxX = (volume.ox + volume.nx) * 0.01;
+    const maxY = (volume.oy + volume.ny) * 0.01;
+    const maxZ = (volume.oz + volume.nz) * 0.01;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let c = 0; c < 8; c++) {
+      const x = c & 1 ? maxX : minX;
+      const y = c & 2 ? maxY : minY;
+      const z = c & 4 ? maxZ : minZ;
+      const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+      if (w <= 0.01) return [-1, -1, 1, 1];
+      const px = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w;
+      const py = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w;
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+    const margin = 0.04;
+    x0 = Math.max(-1, x0 - margin);
+    y0 = Math.max(-1, y0 - margin);
+    x1 = Math.min(1, x1 + margin);
+    y1 = Math.min(1, y1 + margin);
+    if (x0 >= x1 || y0 >= y1) return null;
+    return [x0, y0, x1, y1];
   }
 }
