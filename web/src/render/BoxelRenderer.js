@@ -52,7 +52,7 @@ out vec4 outColor;
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   if (dot(p, p) > 0.9) discard;
-  vec3 lit = vColour * (0.35 + 0.72 * vBrightness);
+  vec3 lit = vColour * vBrightness;
   lit = mix(lit, uSky, vFog);
   outColor = vec4(lit, 1.0);
 }`;
