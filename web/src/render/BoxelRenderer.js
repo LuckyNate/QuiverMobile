@@ -93,10 +93,14 @@ out vec4 outColor;
 
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
-  if (dot(p, p) > 0.9) discard;
+  float r2 = dot(p, p);
+  if (r2 > 1.0) discard;
   vec3 lit = vColour * vBrightness;
   lit = mix(lit, uSky, vFog);
-  outColor = vec4(lit, 1.0);
+  // Spherical probability cloud: dense centre, smooth fade to zero at the rim.
+  float edge = 0.01831564;
+  float density = clamp((exp(-4.0 * r2) - edge) / (1.0 - edge), 0.0, 1.0);
+  outColor = vec4(lit, density);
 }`;
 
 export class BoxelRenderer {
@@ -201,9 +205,13 @@ export class BoxelRenderer {
     if (this.staticCount === 0 && this.dynamicCount === 0) return;
 
     gl.disable(gl.CULL_FACE);
-    gl.disable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
+    // Soft splats blend with what is behind them. They do not write depth, so
+    // one soft rim never cuts hard into a neighbour behind it.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
 
     gl.useProgram(this.program);
     const u = this.uniforms;
@@ -216,6 +224,16 @@ export class BoxelRenderer {
     gl.uniform1f(u.fogNear, 11);
     gl.uniform1f(u.fogFar, 25);
     gl.uniform3f(u.sky, SKY[0], SKY[1], SKY[2]);
+
+    if (this.dynamicCount > 0) {
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicBuffer);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        this.dynamicData.subarray(0, this.dynamicCount * FLOATS),
+        gl.DYNAMIC_DRAW
+      );
+    }
 
     this.drawnStatic = 0;
     this.drawnBlocks = 0;
@@ -241,15 +259,11 @@ export class BoxelRenderer {
       }
     }
     if (this.dynamicCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicBuffer);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        this.dynamicData.subarray(0, this.dynamicCount * FLOATS),
-        gl.DYNAMIC_DRAW
-      );
       gl.bindVertexArray(this.dynamicVao);
       gl.drawArrays(gl.POINTS, 0, this.dynamicCount);
     }
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 }
