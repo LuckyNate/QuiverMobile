@@ -8,9 +8,10 @@
  * one per frame.
  *
  * Each live chunk holds its 2 cm column data (height, colour, brightness)
- * and an IslandLod quadtree over it for the renderer. Chunks not yet built
- * are simply absent from the live map; the player is always inside a live
- * chunk because the chunk they walk into was loaded as a neighbour first.
+ * for the renderer, which uploads the live chunks as one texture atlas.
+ * Chunks not yet built are simply absent from the live map; the player is
+ * always inside a live chunk because the chunk they walk into was loaded as
+ * a neighbour first.
  *
  * Walking physics reads the ground through isSolidCell / solidAt: a cell is
  * solid only when it lies in the top GROUND_DEPTH boxels of its column AND
@@ -24,7 +25,6 @@
  */
 import { BOXEL_METRES } from '../base/constants.js';
 import { cellOfMetres } from '../base/Address.js';
-import { IslandLod } from './IslandLod.js';
 import {
   heightAt,
   surfaceColourAt,
@@ -93,7 +93,7 @@ function stepChunkJob(job, budgetMs) {
   return job.row >= CHUNK_CELLS;
 }
 
-/** Finish a job: attach its quadtree and return a live chunk. */
+/** Finish a job: return a live chunk with its column arrays. */
 function finishChunkJob(job) {
   return {
     cx: job.cx, cz: job.cz, ox: job.ox, oz: job.oz,
@@ -101,15 +101,7 @@ function finishChunkJob(job) {
     colourR: job.colourR,
     colourG: job.colourG,
     colourB: job.colourB,
-    brightness: job.brightness,
-    lod: new IslandLod({
-      height: job.height,
-      colourR: job.colourR,
-      colourG: job.colourG,
-      colourB: job.colourB,
-      brightness: job.brightness,
-      cells: CHUNK_CELLS
-    })
+    brightness: job.brightness
   };
 }
 
@@ -279,9 +271,8 @@ export class StreamingWorld {
 
   /**
    * Per-frame streaming work. Called once per frame before drawing: plan the
-   * 3 x 3 chunk grid around (x, z), advance the missing chunk builds within
-   * budgetMs (one build takes several frames), and pump the quadtree
-   * preload queues of the live chunks for the rest of the budget.
+   * 3 x 3 chunk grid around (x, z) and advance the missing chunk builds
+   * within budgetMs (one build takes several frames).
    */
   update(x, z, budgetMs = 6) {
     this.focusX = x;
@@ -300,8 +291,8 @@ export class StreamingWorld {
         finished++;
       }
     }
-    // Build ahead chunks within part of the frame budget, one job at a time.
-    const buildUntil = started + budgetMs * 0.6;
+    // Build ahead chunks within the frame budget, one job at a time.
+    const buildUntil = started + budgetMs;
     while (this.jobs.length > 0) {
       const remaining = buildUntil - performance.now();
       if (remaining <= 0) break;
@@ -315,15 +306,7 @@ export class StreamingWorld {
         break;
       }
     }
-    // Pump the quadtree preload queues with the rest of the budget.
-    const lodUntil = started + budgetMs;
-    let pumped = 0;
-    for (const chunk of this.chunks.values()) {
-      const remaining = lodUntil - performance.now();
-      if (remaining <= 0) break;
-      pumped += chunk.lod.pump(remaining);
-    }
-    return { finished, pumped };
+    return { finished };
   }
 
   /** Number of chunks still being built. */
@@ -331,20 +314,6 @@ export class StreamingWorld {
 
   /** Number of live chunks. */
   get loadedCount() { return this.chunks.size; }
-
-  /** Sum of quadtree nodes built in all live chunks. */
-  get lodBuilt() {
-    let total = 0;
-    for (const chunk of this.chunks.values()) total += chunk.lod.expanded;
-    return total;
-  }
-
-  /** Sum of queued quadtree nodes waiting for preload. */
-  get lodQueued() {
-    let total = 0;
-    for (const chunk of this.chunks.values()) total += chunk.lod.pending;
-    return total;
-  }
 
   /** Highest ground in a world cell region, in boxels (used by far splats). */
   sampleFar(x0, z0, size) {
