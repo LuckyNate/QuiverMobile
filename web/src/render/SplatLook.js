@@ -22,8 +22,9 @@
  *           at hazeFar the ground colour is the haze (sky) colour
  * blurStart, blurEnd: distance in metres from the avatar where the
  *           continuous splat blur starts and reaches full strength
- * blur:     continuous splat blur strength for far splats, 0..1; far splats
- *           get lower alpha and a wider spread so they merge smoothly
+ * blur:     cumulative splat blur strength, 0..1; each merged splat level
+ *           adds blur on top of the nearer levels, so blur builds up with
+ *           distance with no hard edge
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
  * softness: 0 = hard edge, 1 = full falloff
  * blend:    'mix' (normal) or 'add' (glow)
