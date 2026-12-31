@@ -2,21 +2,22 @@
  * SplatLook — every look knob for the boxel splats, in one live object.
  *
  * Play with it in two ways:
- *   - in the browser console: splatLook.size = 6; splatLook.dots = 3;
- *   - in the page address:    ?mode=fixed&size=4&lod=6,12,20&dots=3
+ *   - in the browser console: splatLook.spread = 1.8; splatLook.lodSize = 5;
+ *   - in the page address:    ?spread=1.8&lodSize=5&falloff=fade
  *
- * mode:     'projected' dot = spread x boxel projected on screen (grows near)
+ * mode:     'projected' dot = spread x splat footprint on screen (a leaf is
+ *                       1 boxel, an averaged quadtree node is its width)
  *           'fixed'     dot = size CSS px at every distance
  * size:     dot diameter on screen in CSS px, for 'fixed'
- * spread:   dot diameter in boxels, for 'projected' (3 = the old blobs)
+ * spread:   dot diameter in footprints, for 'projected' (1 = dots just touch)
  * minSize, maxSize: screen px clamps for the dot
+ * lodSize:  target screen size (CSS px) of a quadtree node; bigger nodes are
+ *           split into their four children, smaller ones draw as one splat
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
  * softness: 0 = hard edge, 1 = full falloff
  * blend:    'mix' (normal) or 'add' (glow)
- * lod:      [d1, d2, d3] metres; beyond each cut draw every 2nd, 4th, 8th
- *           column (x and z). Empty list = no thinning.
- * dots:     1 (one dot per boxel) or 3 (three camera-facing face dots)
- * sort:     true = draw far to near (terrain blocks and avatar splats)
+ * dots:     1 (one dot per splat) or 3 (three camera-facing face dots)
+ * sort:     true = draw far to near (terrain nodes and avatar splats)
  */
 export const SPLAT_LOOK = {
   mode: 'projected',
@@ -24,15 +25,15 @@ export const SPLAT_LOOK = {
   spread: 3,
   minSize: 3,
   maxSize: 36,
+  lodSize: 6,
   falloff: 'bell',
   softness: 1,
   blend: 'mix',
-  lod: [],
   dots: 1,
   sort: true
 };
 
-export const splatLook = { ...SPLAT_LOOK, lod: [...SPLAT_LOOK.lod] };
+export const splatLook = { ...SPLAT_LOOK };
 
 const toNumber = (value, fallback) => {
   if (value == null || value === '') return fallback;
@@ -56,6 +57,7 @@ export function applySplatLook(query) {
   splatLook.spread = toNumber(params.get('spread'), splatLook.spread);
   splatLook.minSize = toNumber(params.get('minSize'), splatLook.minSize);
   splatLook.maxSize = toNumber(params.get('maxSize'), splatLook.maxSize);
+  splatLook.lodSize = toNumber(params.get('lodSize'), splatLook.lodSize);
   if (params.has('falloff')) {
     const falloff = params.get('falloff');
     if (['bell', 'fade', 'flat'].includes(falloff)) splatLook.falloff = falloff;
@@ -64,12 +66,6 @@ export function applySplatLook(query) {
   if (params.has('blend')) {
     const blend = params.get('blend');
     if (blend === 'mix' || blend === 'add') splatLook.blend = blend;
-  }
-  if (params.has('lod')) {
-    const raw = params.get('lod').trim();
-    splatLook.lod = raw === ''
-      ? []
-      : raw.split(',').map(Number).filter(Number.isFinite).slice(0, 3);
   }
   splatLook.dots = toNumber(params.get('dots'), splatLook.dots) === 3 ? 3 : 1;
   splatLook.sort = toBool(params.get('sort'), splatLook.sort);
