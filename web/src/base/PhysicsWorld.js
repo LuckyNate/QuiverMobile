@@ -88,14 +88,21 @@ export class PhysicsWorld {
 
   #moveAxis(body, axis, delta, moveAxis, canStep, events) {
     if (delta === 0) return false;
+    const name = NAMES[axis];
+    const start = body[name];
     if (!this.#sweep(body, axis, delta, events, true)) return false;
     if (moveAxis !== 1 && canStep && body.stepHeight > 0) {
       const baseY = body.y;
+      const blocked = body[name];
       for (let lift = BOXEL_METRES; lift <= body.stepHeight + 1e-9; lift += BOXEL_METRES) {
+        // Step up from the position before the wall so the move stays one
+        // full step long, not the clamped part plus another step.
+        body[name] = start;
         body.y = baseY + lift;
         if (!this.#sweep(body, axis, delta, null, false)) return false;
       }
       body.y = baseY;
+      body[name] = blocked;
     }
     return true;
   }
