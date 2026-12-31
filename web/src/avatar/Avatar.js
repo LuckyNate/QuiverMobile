@@ -2,11 +2,12 @@
  * Avatar — a Quaternius character from the BoxelEngine avatar set.
  *
  * The GLB is loaded with Three's loader only for its skinned pose and
- * animation clips. Each frame the posed mesh marks occupied 2 cm cells and
- * emits one boxel per occupied cell: address, colour, brightness. The
- * renderer draws them as points through the same path as the island. The
- * character scales to 1.76 m tall and keeps the BoxelEngine clothing colour
- * controls.
+ * animation clips. Each frame the posed mesh marks occupied 1 cm cells and
+ * emits one boxel per occupied surface cell: address, colour, brightness.
+ * The inside of the body is filled with 2 cm boxels so the count stays low.
+ * The renderer draws them as points through the same path as the terrain.
+ * The character scales to 1.76 m tall and keeps the BoxelEngine clothing
+ * colour controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -14,6 +15,8 @@ import { BOXEL_METRES } from '../base/constants.js';
 import { JUMP_SPEED_METRES_PER_SECOND } from '../game/Player.js';
 
 export const AVATAR_HEIGHT_METRES = 1.76;
+/** Avatar surface cells are 1 cm (half a terrain boxel). */
+export const AVATAR_CELL_METRES = BOXEL_METRES / 2;
 export const AVATAR_CHOICES = Object.freeze([
   { id: 'DLptRuewTn', name: 'Man · Long sleeves' },
   { id: 'HMnuH5geEG', name: 'Man · T-shirt' },
@@ -232,7 +235,7 @@ export class Avatar {
     this.state = state;
   }
 
-  /** Advance the pose and emit one boxel per occupied 2 cm cell. */
+  /** Advance the pose and emit 1 cm surface boxels plus a 2 cm core. */
   update(deltaSeconds, player) {
     const desiredState = !player.grounded
       ? 'jump'
@@ -250,7 +253,7 @@ export class Avatar {
     this.mixer.update(deltaSeconds);
 
     const { minY } = this.#samplePose();
-    const cellScale = this.scale / BOXEL_METRES;
+    const cellScale = this.scale / AVATAR_CELL_METRES;
     const cos = Math.cos(player.facing);
     const sin = Math.sin(player.facing);
     const world = this.worldPositions;
@@ -263,16 +266,19 @@ export class Avatar {
       local[offset + 2] = -sin * x + cos * z;
     }
 
-    const originX = Math.round(player.x / BOXEL_METRES);
-    const originY = Math.round(player.y / BOXEL_METRES);
-    const originZ = Math.round(player.z / BOXEL_METRES);
+    const originX = Math.round(player.x / AVATAR_CELL_METRES);
+    const originY = Math.round(player.y / AVATAR_CELL_METRES);
+    const originZ = Math.round(player.z / AVATAR_CELL_METRES);
     this.#voxelize(originX, originY, originZ);
   }
 
   /**
-   * Occupied 2 cm cells of the posed avatar: a cell is occupied when a posed
-   * triangle touches it or when it is enclosed inside the surface. Each
-   * occupied cell becomes one boxel with its material colour and brightness 1.
+   * Occupied 1 cm cells of the posed avatar: a cell is occupied when a posed
+   * triangle touches it or when it is enclosed inside the surface. Surface
+   * cells become 1 cm boxels (cellSize 1) with their material colour and
+   * brightness 1. Enclosed cells are grouped into 2 x 2 x 2 blocks and each
+   * block becomes one 2 cm boxel (cellSize 2), so the body stays solid
+   * without paying for a full 1 cm core.
    */
   #voxelize(originX, originY, originZ) {
     const materialColours = this.materials.map(material => material.current);
@@ -420,17 +426,35 @@ export class Avatar {
     }
 
     const boxels = [];
-    const place = cell => {
+    for (const cell of surfaceCells) {
       boxels.push({
         x: originX + cell.ix,
         y: originY + cell.iy,
         z: originZ + cell.iz,
+        cellSize: 1,
         colour: materialColours[cell.material],
         brightness: 1
       });
-    };
-    for (const cell of surfaceCells) place(cell);
-    for (const cell of interior.values()) place(cell);
+    }
+    // Core: one 2 cm boxel per 2 x 2 x 2 block of enclosed 1 cm cells.
+    const blocks = new Map();
+    for (const cell of interior.values()) {
+      const bx = cell.ix >> 1;
+      const by = cell.iy >> 1;
+      const bz = cell.iz >> 1;
+      const key = `${bx},${by},${bz}`;
+      if (!blocks.has(key)) blocks.set(key, { bx, by, bz, material: cell.material });
+    }
+    for (const block of blocks.values()) {
+      boxels.push({
+        x: originX + block.bx * 2,
+        y: originY + block.by * 2,
+        z: originZ + block.bz * 2,
+        cellSize: 2,
+        colour: materialColours[block.material],
+        brightness: 1
+      });
+    }
     this.boxels = boxels;
   }
 
