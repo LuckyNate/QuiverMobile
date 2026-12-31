@@ -4,7 +4,7 @@
  *
  * The manifest is a small JSON file (default models/objects.json):
  *   { "objects": [
- *       { "file": "car.glb", "x": 1.4, "z": -4.2, "heading": 0.3, "cellCm": 3 }
+ *       { "file": "model.glb", "x": 1.4, "z": -4.2, "heading": 0.3, "cellCm": 3 }
  *   ] }
  *
  * Put the .glb files in public/models/. Each object is voxelised once at
