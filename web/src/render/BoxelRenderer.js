@@ -82,8 +82,6 @@ uniform float uSoftness;
 uniform float uHazeNear;
 uniform float uHazeFar;
 uniform float uAddBlend;
-uniform float uFocusNear;    // metres from avatar: live detail still sharp
-uniform float uFocusFar;     // metres from avatar: fully the blurred far grid
 uniform float uFocusEdge;    // metres inside the preload border: fully blurred
 uniform float uFocusSpread;  // extra dot size at full focus (0 = none)
 
@@ -112,16 +110,15 @@ float bayer4(vec2 a) {
   return bayer2(0.5 * a) * 0.25 + bayer2(a);
 }
 
-// 0 = live preload detail (focus), 1 = far blurred grid. It rises with
-// distance from the avatar and reaches 1 at the preload border, so terrain
-// never snaps into or out of focus as the preload moves.
+// 0 = live preload detail (focus), 1 = far blurred grid. The whole preload
+// stays in focus; only the last uFocusEdge metres before its border dither
+// into the far blur, which then carries on outside the preload. Terrain
+// fades from blur into focus as it comes inward, never snapping.
 float focusMix(vec2 pos) {
   float dx = min(pos.x - uLiveRect.x * uBoxel, uLiveRect.z * uBoxel - pos.x);
   float dz = min(pos.y - uLiveRect.y * uBoxel, uLiveRect.w * uBoxel - pos.y);
   float edgeDist = min(dx, dz);
-  float edgeMix = 1.0 - smoothstep(0.0, uFocusEdge, edgeDist);
-  float distMix = smoothstep(uFocusNear, uFocusFar, distance(pos, uFocus.xz));
-  return max(distMix, edgeMix);
+  return 1.0 - smoothstep(0.0, uFocusEdge, edgeDist);
 }
 
 // Height in metres and colour of a world cell, blended from the exact live
@@ -542,8 +539,7 @@ const UNIFORM_NAMES = [
   'uFarHeight', 'uFarColour', 'uFarRect',
   'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
   'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
-  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusEdge',
-  'uFocusSpread'
+  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusEdge', 'uFocusSpread'
 ];
 
 const AVATAR_UNIFORM_NAMES = [
@@ -836,8 +832,6 @@ export class BoxelRenderer {
     gl.uniform1f(u.uHazeNear, hazeNear);
     gl.uniform1f(u.uHazeFar, look.hazeFar);
     gl.uniform1f(u.uAddBlend, look.blend === 'add' ? 1 : 0);
-    gl.uniform1f(u.uFocusNear, Math.max(0, Math.min(look.focusNear, look.focusFar - 0.5)));
-    gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
     gl.uniform1f(u.uFocusEdge, Math.max(0.5, look.focusEdge));
     gl.uniform1f(u.uFocusSpread, Math.max(0, look.focusSpread));
 
