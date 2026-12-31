@@ -27,8 +27,8 @@
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
  * softness: 0 = hard edge, 1 = full falloff
  * blend:    'mix' (normal) or 'add' (glow)
- * dots:     1 (one dot per splat) or 3 (three camera-facing face dots)
- * sort:     true = draw far to near (terrain nodes and avatar splats)
+ * dots:     kept for old links; the splat shader draws one dot per splat
+ * sort:     kept for old links; the splat shader resolves depth per pixel
  */
 export const SPLAT_LOOK = {
   mode: 'projected',
