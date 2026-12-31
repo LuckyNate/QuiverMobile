@@ -41,7 +41,7 @@ export class Game {
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
     this.renderer = new BoxelRenderer(this.viewport.gl);
-    this.renderer.setStaticParticles(this.world.particles);
+    this.renderer.setLodSource(this.world.lod);
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
@@ -169,8 +169,8 @@ export class Game {
     if (!this.hud) return;
     const drawn = this.renderer.drawnStatic + (showAvatar ? this.avatar.boxels.length : 0);
     this.hud.textContent = `boxels ${this.store.fullCount.toLocaleString()}`
-      + `\ndrawn ${drawn.toLocaleString()} of ${this.world.particles.count.toLocaleString()}`
-      + ` · ${this.renderer.drawnBlocks} blocks`
+      + `\ndrawn ${drawn.toLocaleString()} · ${this.renderer.drawnBlocks} nodes`
+      + `\nlod ${this.world.lod.expanded} built · ${this.world.lod.pending} queued`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
       + `\n${Math.round(this.fps)} fps`;
   }
