@@ -3,9 +3,10 @@
  *
  * A boxel is a 3D pixel: address, colour, brightness. It is not a mesh, so
  * the renderer draws points, not boxes: one 2 cm point per boxel, round and
- * sized by its distance so it reads as a cube-sized dot. The whole island is
- * one static draw call from one flat list; the moving avatar is a second
- * dynamic draw call. There are no mixels, no LOD and no per-box objects.
+ * soft-edged, sized by its distance so it reads as a cube-sized dot. The
+ * whole island is one static draw call from one flat list; the moving avatar
+ * is a second dynamic draw call. There are no mixels, no LOD and no per-box
+ * objects.
  */
 import { BOXEL_METRES } from '../base/constants.js';
 
@@ -32,7 +33,7 @@ void main() {
   vec4 clip = uViewProjection * vec4(aPosition, 1.0);
   gl_Position = clip;
   float dist = max(clip.w, 0.01);
-  gl_PointSize = clamp(uPixelScale * uBoxel / dist, 1.35, uMaxPoint);
+  gl_PointSize = clamp(uPixelScale * uBoxel * 3.0 / dist, 4.0, uMaxPoint);
   vColour = aColour;
   vBrightness = aBrightness;
   vFog = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 0.7);
@@ -164,7 +165,7 @@ export class BoxelRenderer {
     gl.uniformMatrix4fv(u.viewProjection, false, camera.viewProjection(viewport.aspect));
     gl.uniform1f(u.pixelScale, canvas.height / (2 * Math.tan(camera.fovY / 2)));
     gl.uniform1f(u.boxel, BOXEL_METRES);
-    gl.uniform1f(u.maxPoint, 15 * viewport.pixelRatio);
+    gl.uniform1f(u.maxPoint, 36 * viewport.pixelRatio);
     gl.uniform1f(u.fogNear, 11);
     gl.uniform1f(u.fogFar, 25);
     gl.uniform3f(u.sky, SKY[0], SKY[1], SKY[2]);
