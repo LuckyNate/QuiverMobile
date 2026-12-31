@@ -1,5 +1,3 @@
 {
-  "objects": [
-    { "file": "car.glb", "x": -3.4, "z": -6.4, "heading": 1.15, "cellCm": 3 }
-  ]
+  "objects": []
 }
