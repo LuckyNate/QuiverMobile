@@ -26,7 +26,7 @@
  *           adds blur on top of the nearer levels, so blur builds up with
  *           distance with no hard edge
  * focusNear, focusFar: distance in metres from the avatar where the live
- *           detail is sharp and where it has fully dithered into the
+ *           detail is sharp and where it has fully faded into the
  *           blurred far grid. It depends only on distance from the avatar,
  *           so the blend stays still in the world when chunks load
  * focusSpread: extra splat diameter at full focus, 0..1; focused dots grow
