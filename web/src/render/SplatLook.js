@@ -43,7 +43,7 @@ export const SPLAT_LOOK = {
   spread: 3,
   minSize: 3,
   maxSize: 48,
-  lodSize: 3.5,
+  lodSize: 5,
   farBlur: 2,
   hazeNear: 20,
   hazeFar: 64,
