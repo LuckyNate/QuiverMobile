@@ -63,7 +63,7 @@ export class Player {
     return this;
   }
 
-  /** Set velocity for this step from world-space input direction (x, z). */
+  /** Set velocity for this step from world-space input direction (x, z). Returns true if a jump started. */
   control(dt, { x = 0, z = 0, run = false, jump = false } = {}) {
     const body = this.body;
     this.previousX = body.x;
@@ -79,13 +79,16 @@ export class Player {
     const speed = run ? RUN_SPEED_METRES_PER_SECOND : WALK_SPEED_METRES_PER_SECOND;
     body.vx = dirX * speed;
     body.vz = dirZ * speed;
+    let jumped = false;
     if (jump && (body.onGround || this.grounded)) {
       body.vy = JUMP_SPEED_METRES_PER_SECOND;
       body.onGround = false;
       this.grounded = false;
       this.airTime = GROUND_GRACE_SECONDS;
+      jumped = true;
     }
     body.vy = Math.max(body.vy - GRAVITY_METRES_PER_SECOND2 * dt, -40);
+    return jumped;
   }
 
   /** Read the body back after PhysicsWorld.step. */
