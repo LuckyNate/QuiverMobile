@@ -8,9 +8,10 @@
  * of points: each column's surface boxel, plus the side boxels of any step
  * that is exposed to a lower neighbour.
  *
- * One boxel has one flat colour and brightness 1. There is no lighting, no
- * shading and no baked shadow: grass, sand, rock, earth and rare flower dots
- * keep their exact palette colour at every position.
+ * One boxel has one flat colour. There is no lighting and no baked shadow:
+ * grass, sand, rock, earth and rare flower dots keep their exact palette
+ * colour at every position. Top-surface boxels vary in brightness over 55
+ * levels (200..255) for grain; side and earth boxels stay at 255.
  */
 import { BOXEL_METRES } from '../base/constants.js';
 import { OccupancyStore } from '../base/OccupancyStore.js';
@@ -173,18 +174,20 @@ export class IslandWorld {
         const hUp = this.heightAtCell(ix, iz - 1);
         const hDown = this.heightAtCell(ix, iz + 1);
         const surface = this.#surfaceColour(top, ix, iz);
+        // Top-surface brightness texture: 55 levels of grain, 200..255.
+        const surfaceBrightness = 200 + Math.floor(hash2(ix * 17 + 5, iz * 13 + 3) * 56);
 
         // Solid ground shell: one surface boxel and earth below it.
         for (let depth = 0; depth < GROUND_DEPTH; depth++) {
           const y = top - 1 - depth;
           if (y < 0) continue;
-          store.setFull(ix, y, iz, depth === 0 ? surface : EARTH, BRIGHTNESS);
+          store.setFull(ix, y, iz, depth === 0 ? surface : EARTH, depth === 0 ? surfaceBrightness : BRIGHTNESS);
         }
 
         // Visible surface boxel of this column.
         const xMetres = (ix + 0.5) * BOXEL_METRES;
         const zMetres = (iz + 0.5) * BOXEL_METRES;
-        points.push(xMetres, (top - 0.5) * BOXEL_METRES, zMetres, surface, 1);
+        points.push(xMetres, (top - 0.5) * BOXEL_METRES, zMetres, surface, surfaceBrightness / 255);
 
         // Side boxels exposed to a lower neighbour: earth colour, no shade.
         for (const neighbour of [hLeft, hRight, hUp, hDown]) {
