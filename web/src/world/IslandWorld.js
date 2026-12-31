@@ -6,7 +6,8 @@
  * and earth below it. Full boxels go into an OccupancyStore, so the physics
  * and the view share one binary occupancy grid. The view gets a flat list
  * of points: each column's surface boxel, plus the side boxels of any step
- * that is exposed to a lower neighbour.
+ * that is exposed to a lower neighbour. Points are grouped in square blocks,
+ * each with a bounding box, so the renderer can skip blocks outside the view.
  *
  * One boxel has one flat colour. There is no lighting and no baked shadow:
  * grass, sand, rock, earth and rare flower dots keep their exact palette
@@ -19,6 +20,8 @@ import { cellOfMetres } from '../base/Address.js';
 
 export const WORLD_CELLS = 400;
 export const GROUND_DEPTH = 4;
+/** Side of one culling block in columns; 400 / 16 = 25 blocks per side. */
+export const CHUNK_CELLS = 16;
 
 const HALF = WORLD_CELLS / 2;
 const MAX_HEIGHT = 220;
@@ -113,8 +116,10 @@ export class IslandWorld {
       }
     }
     const points = new FlatPoints();
-    this.#fill(points);
-    this.particles = { data: points.view, count: points.count };
+    const chunks = [];
+    this.#fill(points, chunks);
+    this.chunks = chunks;
+    this.particles = { data: points.view, count: points.count, chunks };
     this.spawn = this.#chooseSpawn();
     this.buildMs = performance.now() - started;
   }
@@ -163,45 +168,70 @@ export class IslandWorld {
     return GRASS;
   }
 
-  #fill(points) {
+  #fill(points, chunks) {
     const store = this.store;
     const N = WORLD_CELLS;
-    for (let iz = 0; iz < N; iz++) {
-      for (let ix = 0; ix < N; ix++) {
-        const top = this.height[iz * N + ix];
-        const hLeft = this.heightAtCell(ix - 1, iz);
-        const hRight = this.heightAtCell(ix + 1, iz);
-        const hUp = this.heightAtCell(ix, iz - 1);
-        const hDown = this.heightAtCell(ix, iz + 1);
-        const surface = this.#surfaceColour(top, ix, iz);
-        // Top-surface brightness texture: 55 levels of grain, 200..255.
-        const surfaceBrightness = 200 + Math.floor(hash2(ix * 17 + 5, iz * 13 + 3) * 56);
+    // One block at a time so each block's points sit in one index range.
+    for (let cz = 0; cz < N; cz += CHUNK_CELLS) {
+      const zEnd = Math.min(cz + CHUNK_CELLS, N);
+      for (let cx = 0; cx < N; cx += CHUNK_CELLS) {
+        const xEnd = Math.min(cx + CHUNK_CELLS, N);
+        const first = points.count;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (let iz = cz; iz < zEnd; iz++) {
+          for (let ix = cx; ix < xEnd; ix++) {
+            const top = this.height[iz * N + ix];
+            const hLeft = this.heightAtCell(ix - 1, iz);
+            const hRight = this.heightAtCell(ix + 1, iz);
+            const hUp = this.heightAtCell(ix, iz - 1);
+            const hDown = this.heightAtCell(ix, iz + 1);
+            const surface = this.#surfaceColour(top, ix, iz);
+            // Top-surface brightness texture: 55 levels of grain, 200..255.
+            const surfaceBrightness = 200 + Math.floor(hash2(ix * 17 + 5, iz * 13 + 3) * 56);
 
-        // Solid ground shell: one surface boxel and earth below it.
-        for (let depth = 0; depth < GROUND_DEPTH; depth++) {
-          const y = top - 1 - depth;
-          if (y < 0) continue;
-          store.setFull(ix, y, iz, depth === 0 ? surface : EARTH, depth === 0 ? surfaceBrightness : BRIGHTNESS);
-        }
+            // Solid ground shell: one surface boxel and earth below it.
+            for (let depth = 0; depth < GROUND_DEPTH; depth++) {
+              const y = top - 1 - depth;
+              if (y < 0) continue;
+              store.setFull(ix, y, iz, depth === 0 ? surface : EARTH, depth === 0 ? surfaceBrightness : BRIGHTNESS);
+            }
 
-        // Visible surface boxel of this column.
-        const xMetres = (ix + 0.5) * BOXEL_METRES;
-        const zMetres = (iz + 0.5) * BOXEL_METRES;
-        points.push(xMetres, (top - 0.5) * BOXEL_METRES, zMetres, surface, surfaceBrightness / 255);
+            // Visible surface boxel of this column.
+            const xMetres = (ix + 0.5) * BOXEL_METRES;
+            const zMetres = (iz + 0.5) * BOXEL_METRES;
+            points.push(xMetres, (top - 0.5) * BOXEL_METRES, zMetres, surface, surfaceBrightness / 255);
+            const lowY = (Math.max(top - GROUND_DEPTH, 0) + 0.5) * BOXEL_METRES;
+            if (lowY < minY) minY = lowY;
+            if ((top - 0.5) * BOXEL_METRES > maxY) maxY = (top - 0.5) * BOXEL_METRES;
 
-        // Side boxels exposed to a lower neighbour: earth colour, no shade.
-        for (const neighbour of [hLeft, hRight, hUp, hDown]) {
-          const from = Math.max(top - GROUND_DEPTH, neighbour);
-          for (let y = from; y <= top - 2; y++) {
-            points.push(
-              xMetres,
-              (y + 0.5) * BOXEL_METRES,
-              zMetres,
-              EARTH,
-              1
-            );
+            // Side boxels exposed to a lower neighbour: earth colour, no shade.
+            for (const neighbour of [hLeft, hRight, hUp, hDown]) {
+              const from = Math.max(top - GROUND_DEPTH, neighbour);
+              for (let y = from; y <= top - 2; y++) {
+                points.push(
+                  xMetres,
+                  (y + 0.5) * BOXEL_METRES,
+                  zMetres,
+                  EARTH,
+                  1
+                );
+              }
+            }
           }
         }
+        const count = points.count - first;
+        if (count === 0) continue;
+        chunks.push({
+          first,
+          count,
+          minX: cx * BOXEL_METRES,
+          minY,
+          minZ: cz * BOXEL_METRES,
+          maxX: xEnd * BOXEL_METRES,
+          maxY,
+          maxZ: zEnd * BOXEL_METRES
+        });
       }
     }
   }
