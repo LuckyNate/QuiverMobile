@@ -755,7 +755,7 @@ export class BoxelRenderer {
       gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
       this.avatarDims = [nx, ny, nz];
     } else {
-      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
     }
   }
 
