@@ -81,6 +81,9 @@ uniform float uSoftness;
 uniform float uHazeNear;
 uniform float uHazeFar;
 uniform float uAddBlend;
+uniform float uFocusNear;    // metres from avatar: live detail still sharp
+uniform float uFocusFar;     // metres from avatar: fully the blurred far grid
+uniform float uFocusEdge;    // metres inside the preload border: fully blurred
 
 const vec3 EARTH = vec3(0.356863, 0.274510, 0.211765);
 const float BELL_EDGE = 0.01831564;
@@ -97,40 +100,64 @@ float liveHeight(int ix, int iz) {
   return texelFetch(uAtlasHeight, p, 0).r * 255.0;
 }
 
-// Height in metres and colour of a world cell: exact live cell when the
-// chunks cover it, otherwise the coarse far grid read from the far textures.
-void cellInfo(int ix, int iz, out float top, out vec3 col, out float bright) {
-  if (inLiveCell(ix, iz)) {
-    ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
-    float h = texelFetch(uAtlasHeight, p, 0).r * 255.0;
-    if (h > 0.5) {
-      vec4 c = texelFetch(uAtlasColour, p, 0);
-      top = h;
-      col = c.rgb;
-      bright = c.a;
-      return;
-    }
-  }
+// 4 x 4 ordered dither threshold in [0, 1) for a screen pixel.
+float bayer2(vec2 a) {
+  a = floor(a);
+  return fract(a.x * 0.5 + a.y * a.y * 0.75);
+}
+
+float bayer4(vec2 a) {
+  return bayer2(0.5 * a) * 0.25 + bayer2(a);
+}
+
+// 0 = live preload detail (focus), 1 = far blurred grid. It rises with
+// distance from the avatar and reaches 1 at the preload border, so terrain
+// never snaps into or out of focus as the preload moves.
+float focusMix(vec2 pos) {
+  float dx = min(pos.x - uLiveRect.x * uBoxel, uLiveRect.z * uBoxel - pos.x);
+  float dz = min(pos.y - uLiveRect.y * uBoxel, uLiveRect.w * uBoxel - pos.y);
+  float edgeDist = min(dx, dz);
+  float edgeMix = 1.0 - smoothstep(0.0, uFocusEdge, edgeDist);
+  float distMix = smoothstep(uFocusNear, uFocusFar, distance(pos, uFocus.xz));
+  return max(distMix, edgeMix);
+}
+
+// Height in metres and colour of a world cell, blended from the exact live
+// cell toward the coarse far grid by farMix.
+void cellInfo(int ix, int iz, float farMix, out float top, out vec3 col, out float bright) {
   vec2 uv = (vec2(float(ix), float(iz)) - uFarRect.xy) / uFarRect.z;
   uv = clamp(uv, 0.0, 1.0);
   top = texture(uFarHeight, uv).r * 255.0;
   vec4 c = texture(uFarColour, uv);
   col = c.rgb;
   bright = c.a;
+  if (farMix < 0.999 && inLiveCell(ix, iz)) {
+    ivec2 p = ivec2(ix - int(uLiveRect.x), iz - int(uLiveRect.y));
+    float h = texelFetch(uAtlasHeight, p, 0).r * 255.0;
+    if (h > 0.5) {
+      vec4 live = texelFetch(uAtlasColour, p, 0);
+      top = mix(h, top, farMix);
+      col = mix(live.rgb, col, farMix);
+      bright = mix(live.a, bright, farMix);
+    }
+  }
 }
 
-// Fast height in metres for the march: live atlas texel or far texture.
+// Fast height in metres for the march: live atlas height near the avatar,
+// fading into the far grid before the preload border.
 float marchHeight(vec2 pos) {
   vec2 cellf = floor(pos / uBoxel);
   int ix = int(cellf.x);
   int iz = int(cellf.y);
-  if (inLiveCell(ix, iz)) {
-    float h = liveHeight(ix, iz);
-    if (h > 0.5) return h * uBoxel;
-  }
+  float blend = focusMix(pos);
   vec2 uv = (cellf - uFarRect.xy) / uFarRect.z;
-  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 28.0 * uBoxel;
-  return texture(uFarHeight, uv).r * 255.0 * uBoxel;
+  float farH = (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
+    ? 28.0 * uBoxel
+    : texture(uFarHeight, uv).r * 255.0 * uBoxel;
+  if (blend >= 0.999 || !inLiveCell(ix, iz)) return farH;
+  float h = liveHeight(ix, iz);
+  if (h <= 0.5) return farH;
+  return mix(h * uBoxel, farH, blend);
 }
 
 float splatDensity(float r2) {
@@ -166,7 +193,7 @@ float splatRadius(float footprintMetres, float spreadMix, float dist) {
 // One terrain splat level: the K x K cell node (power of two) that holds the
 // hit cell, drawn as its averaged colour dot. Returns the density at this
 // pixel and writes the fogged surface colour to lit.
-float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool sideWall, float fog, out vec3 lit) {
+float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool sideWall, float fog, float farMix, out vec3 lit) {
   lit = vec3(0.0);
   float x0c = floor(float(ix) / K) * K;
   float z0c = floor(float(iz) / K) * K;
@@ -175,17 +202,21 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
   float nodeCellX = x0c + K * 0.5;
   float nodeCellZ = z0c + K * 0.5;
   float lod = log2(K);
+  // Ordered dither between the live node average (focus) and the far
+  // blurred grid: the ratio follows farMix, so detail dissolves into blur.
+  float threshold = bayer4(gl_FragCoord.xy);
+  bool liveSample = farMix < threshold && inLiveCell(ix, iz);
   vec3 avgCol = vec3(0.0);
   float avgBr = 0.0;
   float avgTop = 0.0;
-  if (inLiveCell(ix, iz)) {
+  if (liveSample) {
     vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
     avgTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
     vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
     avgCol = nodeColour.rgb;
     avgBr = nodeColour.a;
   }
-  if (avgTop < 0.5) {
+  if (!liveSample || avgTop < 0.5) {
     vec2 uv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
     uv = clamp(uv, 0.0, 1.0);
     avgTop = texture(uFarHeight, uv).r * 255.0;
@@ -268,6 +299,7 @@ void main() {
 
       float dist = tTerrain;
       float adist = length(p - uFocus);
+      float farMix = focusMix(p.xz);
       float blurRamp = clamp((adist - uBlurStart) / max(1.0, uBlurEnd - uBlurStart), 0.0, 1.0);
       float target = uTargetNear * (1.0 + uFarBlur * min(1.0, adist / max(1.0, uBlurEnd)));
 
@@ -290,10 +322,10 @@ void main() {
       float topHere;
       vec3 colHere;
       float brHere;
-      cellInfo(hitIx, hitIz, topHere, colHere, brHere);
+      cellInfo(hitIx, hitIz, farMix, topHere, colHere, brHere);
       // Far hits come from the smooth far height grid, so give them a
       // slightly larger margin to avoid false earth colour on gentle slopes.
-      float sideDepth = inLiveCell(hitIx, hitIz) ? 4.0 : 5.0;
+      float sideDepth = inLiveCell(hitIx, hitIz) && farMix < 0.5 ? 4.0 : 5.0;
       bool sideWall = p.y < (topHere - sideDepth) * uBoxel - 0.001;
       float fog = clamp((dist - uHazeNear) / max(1.0, uHazeFar - uHazeNear), 0.0, 1.0);
 
@@ -301,12 +333,12 @@ void main() {
       // levels below it, on top of the distance ramp.
       float blurLo = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kLo);
       vec3 litLo;
-      float densLo = terrainLevel(pow(2.0, kLo), hitIx, hitIz, p, dist, blurLo, sideWall, fog, litLo);
+      float densLo = terrainLevel(pow(2.0, kLo), hitIx, hitIz, p, dist, blurLo, sideWall, fog, farMix, litLo);
       float densHi = 0.0;
       vec3 litHi = vec3(0.0);
       if (w > 0.001) {
         float blurHi = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kHi);
-        densHi = terrainLevel(pow(2.0, kHi), hitIx, hitIz, p, dist, blurHi, sideWall, fog, litHi);
+        densHi = terrainLevel(pow(2.0, kHi), hitIx, hitIz, p, dist, blurHi, sideWall, fog, farMix, litHi);
       }
       // Cross-fade the two levels: the finer dots fade out and the blurred,
       // merged dots fade in. The blur builds up with distance with no ring.
@@ -503,7 +535,7 @@ const UNIFORM_NAMES = [
   'uFarHeight', 'uFarColour', 'uFarRect',
   'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
   'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
-  'uHazeNear', 'uHazeFar', 'uAddBlend'
+  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusEdge'
 ];
 
 const AVATAR_UNIFORM_NAMES = [
@@ -723,7 +755,7 @@ export class BoxelRenderer {
       gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
       this.avatarDims = [nx, ny, nz];
     } else {
-      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
     }
   }
 
@@ -796,6 +828,9 @@ export class BoxelRenderer {
     gl.uniform1f(u.uHazeNear, hazeNear);
     gl.uniform1f(u.uHazeFar, look.hazeFar);
     gl.uniform1f(u.uAddBlend, look.blend === 'add' ? 1 : 0);
+    gl.uniform1f(u.uFocusNear, Math.max(0, Math.min(look.focusNear, look.focusFar - 0.5)));
+    gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
+    gl.uniform1f(u.uFocusEdge, Math.max(0.5, look.focusEdge));
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
