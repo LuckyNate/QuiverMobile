@@ -1,6 +1,6 @@
 /**
  * Game — the app shell: builds the streaming terrain world, drives the
- * third-person avatar and camera, steps the physics and renders the point
+ * third-person avatar and camera, steps the physics and renders the splat
  * field once per frame.
  */
 import { PhysicsWorld } from '../base/PhysicsWorld.js';
@@ -118,7 +118,8 @@ export class Game {
   }
 
   #tick(time) {
-    const deltaSeconds = Math.min((time - this.lastTime) / 1000, 0.1);
+    const rawDeltaSeconds = Math.max(0, (time - this.lastTime) / 1000);
+    const deltaSeconds = Math.min(rawDeltaSeconds, 0.1);
     this.lastTime = time;
     this.viewport.resize();
     if (!this.inputEnabled) {
@@ -127,7 +128,7 @@ export class Game {
     }
 
     if (!this.inputEnabled) this.jumpQueued = false;
-    // Stream the 3 x 3 chunk grid around the player and pump the LOD queues.
+    // Stream the 3 x 3 chunk grid around the player.
     this.world.update(this.player.x, this.player.z, 10);
     const input = this.inputEnabled
       ? this.#readInput()
@@ -165,12 +166,18 @@ export class Game {
     if (this.avatar) this.avatar.update(deltaSeconds, this.player);
     const showAvatar = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
     // Detail and blur radiate from the avatar; the avatar always keeps its
-    // full 2 cm resolution and stays sharp.
+    // full 1 cm resolution and stays sharp.
     this.renderer.setFocus(this.player.x, this.player.y + 0.9, this.player.z);
-    this.renderer.setDynamicBoxels(showAvatar ? this.avatar.boxels : []);
+    this.renderer.setAvatarVolume(showAvatar ? this.avatar.volume : null);
+    const drawStarted = performance.now();
     this.renderer.render(this.camera, this.viewport);
+    const drawMs = performance.now() - drawStarted;
+    this.drawMs = this.drawMs === undefined ? drawMs : this.drawMs * 0.9 + drawMs * 0.1;
 
-    if (deltaSeconds > 0) this.fps = this.fps === 0 ? 1 / deltaSeconds : this.fps * 0.9 + (1 / deltaSeconds) * 0.1;
+    if (rawDeltaSeconds > 0) {
+      const instant = 1 / rawDeltaSeconds;
+      this.fps = this.fps === 0 ? instant : this.fps * 0.9 + instant * 0.1;
+    }
     this.hudTime = time;
     if (time - (this.lastHudTime ?? -Infinity) >= 200) {
       this.lastHudTime = time;
@@ -181,10 +188,8 @@ export class Game {
 
   #updateHud(showAvatar) {
     if (!this.hud) return;
-    const drawn = this.renderer.drawnStatic + (showAvatar ? this.avatar.boxels.length : 0);
     this.hud.textContent = `chunks ${this.world.loadedCount}/9 · ${this.world.physicsChunks.size} physics · ${this.world.pendingChunkCount} loading`
-      + `\ndrawn ${drawn.toLocaleString()} · ${this.renderer.drawnBlocks} nodes · far ${this.renderer.drawnFar}`
-      + `\nlod ${this.world.lodBuilt} built · ${this.world.lodQueued} queued`
+      + `\n${showAvatar ? this.avatar.splatCount.toLocaleString() : 0} avatar 1 cm splats · ${this.drawMs.toFixed(1)} ms draw`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
       + `\n${Math.round(this.fps)} fps`;
   }
