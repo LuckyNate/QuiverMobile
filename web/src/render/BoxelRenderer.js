@@ -2,24 +2,40 @@
  * BoxelRenderer — draws boxels as colored point splats in WebGL2.
  *
  * A boxel is a 3D pixel: address, colour, brightness. It is not a mesh, so
- * the renderer draws points, not boxes. The terrain comes from the xy
- * quadtree (IslandLod): each frame the renderer walks the tree from the root
- * and stops when a node is small enough on screen, emitting one averaged
- * splat for that node (a leaf column emits its top and side boxels). While a
- * level is drawn, the next finer level is queued and built in the background.
- * The moving avatar is a second dynamic splat list.
+ * the renderer draws points, not boxes.
  *
- * All look knobs live in SplatLook.js.
+ * Terrain comes from two places, both from the same endless heightfield:
+ *
+ *  - Live chunks: the 9 streamed 8 m chunks around the player. Each chunk
+ *    has an xy quadtree of averaged splat nodes. The renderer walks the tree
+ *    from the chunk root and stops when a node fits lodSize on screen; a leaf
+ *    column emits its top and side boxels. While a level draws, the next
+ *    finer level is queued and built in the background.
+ *
+ *  - Far field: everything outside the live chunks out to the visibility
+ *    range (64 m). Coarse averaged nodes are sampled straight from the
+ *    heightfield, with no chunks and no physics. They grow larger and softer
+ *    with distance (continuous splat blur) and fade into the aerial haze.
+ *
+ * All splats go into one buffer sorted far to near. The moving avatar is a
+ * second dynamic splat list. All look knobs live in SplatLook.js.
  */
 import { BOXEL_METRES } from '../base/constants.js';
 import { splatLook } from './SplatLook.js';
+import {
+  CHUNK_CELLS,
+  GROUND_DEPTH,
+  EARTH_R,
+  EARTH_G,
+  EARTH_B,
+  FAR_SAMPLE_LIMIT,
+  sampleFarNode
+} from '../world/StreamingWorld.js';
 
-const FLOATS = 8;
-const SKY = [0.036, 0.058, 0.102];
-const GROUND_DEPTH = 4;
-const EARTH_R = 0x5b / 255;
-const EARTH_G = 0x46 / 255;
-const EARTH_B = 0x36 / 255;
+const FLOATS = 9;
+const HAZE = [0.56, 0.68, 0.77];
+const FAR_ROOT_LEVEL = 9;
+const FAR_ROOT_SIZE = 1 << FAR_ROOT_LEVEL;
 
 /** Six clip planes (a, b, c, d) from a column-major view-projection matrix. */
 function frustumPlanes(m) {
@@ -65,6 +81,7 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aColour;
 layout(location = 2) in float aBrightness;
 layout(location = 3) in float aSize;
+layout(location = 4) in float aBlur;
 
 uniform mat4 uViewProjection;
 uniform float uPixelScale;
@@ -82,6 +99,7 @@ uniform float uFogFar;
 out vec3 vColour;
 out float vBrightness;
 out float vFog;
+out float vBlur;
 
 void main() {
   // aSize is the splat footprint in boxels: a leaf column is 1, an averaged
@@ -107,14 +125,18 @@ void main() {
   vec4 clip = uViewProjection * vec4(pos, 1.0);
   float dist = max(clip.w, 0.01);
   gl_Position = clip;
+  // Far splats draw a little tighter (not bigger) so the blurred field does
+  // not cover the screen many times over; their size comes from the node.
+  float spread = mix(uSpread, uSpread * 0.62, clamp(aBlur, 0.0, 1.0));
   gl_PointSize = clamp(
-    uMode < 0.5 ? uFixedSize : uPixelScale * cellSize * uSpread / dist,
+    uMode < 0.5 ? uFixedSize : uPixelScale * cellSize * spread / dist,
     uMinPoint,
     uMaxPoint
   );
   vColour = aColour;
   vBrightness = aBrightness * shade;
-  vFog = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 0.7);
+  vFog = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+  vBlur = clamp(aBlur, 0.0, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
@@ -123,10 +145,12 @@ precision highp float;
 in vec3 vColour;
 in float vBrightness;
 in float vFog;
+in float vBlur;
 
-uniform vec3 uSky;
+uniform vec3 uHaze;
 uniform float uFalloff;   // 0 = bell, 1 = fade, 2 = flat
 uniform float uSoftness;  // 0 = hard edge, 1 = full falloff
+uniform float uBlurAmount;
 
 out vec4 outColor;
 
@@ -143,8 +167,12 @@ void main() {
     density = 1.0 - r2;
   }
   density = mix(1.0, density, uSoftness);
+  // Continuous splat blur: far splats blend more (lower alpha) so they
+  // merge into a smooth colour field instead of hard dots.
+  density *= 1.0 - uBlurAmount * vBlur;
   vec3 lit = vColour * vBrightness;
-  lit = mix(lit, uSky, vFog);
+  // Aerial haze: distance fades the colour toward the haze (sky) colour.
+  lit = mix(lit, uHaze, vFog);
   outColor = vec4(lit, density);
 }`;
 
@@ -167,24 +195,31 @@ export class BoxelRenderer {
       face: gl.getUniformLocation(this.program, 'uFace'),
       fogNear: gl.getUniformLocation(this.program, 'uFogNear'),
       fogFar: gl.getUniformLocation(this.program, 'uFogFar'),
-      sky: gl.getUniformLocation(this.program, 'uSky'),
+      haze: gl.getUniformLocation(this.program, 'uHaze'),
       falloff: gl.getUniformLocation(this.program, 'uFalloff'),
-      softness: gl.getUniformLocation(this.program, 'uSoftness')
+      softness: gl.getUniformLocation(this.program, 'uSoftness'),
+      blurAmount: gl.getUniformLocation(this.program, 'uBlurAmount')
     };
     this.lodBuffer = gl.createBuffer();
     this.dynamicBuffer = gl.createBuffer();
     this.lodVao = this.#createVao(this.lodBuffer);
     this.dynamicVao = this.#createVao(this.dynamicBuffer);
-    this.lodSource = null;
+    this.world = null;
     this.lodData = new Float32Array(FLOATS * 65536);
     this.lodCount = 0;
     this.dynamicCount = 0;
     this.drawnStatic = 0;
     this.drawnBlocks = 0;
+    this.drawnFar = 0;
     this.dynamicData = new Float32Array(FLOATS * 8192);
     this.dynamicSorted = new Float32Array(FLOATS * 8192);
     this.sortOrder = new Int32Array(0);
     this.sortKeys = new Float32Array(0);
+    // Far node sample cache: one Map per quadtree level, numeric keys.
+    this.farCaches = [];
+    this.farSamples = 0;
+    this.itemPool = [];
+    this.itemCount = 0;
   }
 
   #compile(type, source) {
@@ -222,13 +257,17 @@ export class BoxelRenderer {
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 6 * 4);
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 7 * 4);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 8 * 4);
     gl.bindVertexArray(null);
     return vao;
   }
 
-  /** Give the renderer the xy quadtree of averaged terrain splats. */
-  setLodSource(source) {
-    this.lodSource = source;
+  /** Give the renderer the streaming world (live chunks and heightfield). */
+  setWorld(world) {
+    this.world = world;
+    this.farCaches = [];
+    this.farSamples = 0;
   }
 
   /** Replace the moving boxel list (avatar), in world cell coordinates. */
@@ -249,6 +288,7 @@ export class BoxelRenderer {
       data[at + 5] = (boxel.colour & 255) / 255;
       data[at + 6] = boxel.brightness;
       data[at + 7] = 1;
+      data[at + 8] = 0;
     }
     this.dynamicCount = count;
   }
@@ -284,51 +324,177 @@ export class BoxelRenderer {
     return out;
   }
 
-  /** Walk the quadtree and pick the nodes whose screen size fits targetPx. */
-  #collectNodes(source, planes, eye, pixelScale, targetPx) {
-    const selected = [];
-    const stack = [source.root];
+  /** One reusable draw item: kind 0 chunk node, 1 chunk leaf, 2 far node. */
+  #nextItem() {
+    let item = this.itemPool[this.itemCount];
+    if (!item) {
+      item = { kind: 0, d2: 0, dist: 0, blur: 0, cx: 0, cy: 0, cz: 0, node: null, chunk: null, sample: null };
+      this.itemPool.push(item);
+    }
+    this.itemCount++;
+    return item;
+  }
+
+  /** Walk one live chunk's quadtree and pick nodes that fit targetPx. */
+  #collectChunk(chunk, planes, eye, pixelScale, targetPx, active) {
+    const lod = chunk.lod;
+    const stack = [lod.root];
+    const ox = chunk.ox;
+    const oz = chunk.oz;
     while (stack.length > 0) {
       const node = stack.pop();
       if (node.count === 0) continue;
-      const xMin = node.x0 * BOXEL_METRES;
-      const xMax = (node.x0 + node.size) * BOXEL_METRES;
-      const zMin = node.z0 * BOXEL_METRES;
-      const zMax = (node.z0 + node.size) * BOXEL_METRES;
+      const xMin = (ox + node.x0) * BOXEL_METRES;
+      const xMax = (ox + node.x0 + node.size) * BOXEL_METRES;
+      const zMin = (oz + node.z0) * BOXEL_METRES;
+      const zMax = (oz + node.z0 + node.size) * BOXEL_METRES;
       const yMin = (node.minTop - GROUND_DEPTH) * BOXEL_METRES;
       const yMax = node.maxTop * BOXEL_METRES;
       if (boxOutside(planes, xMin, yMin, zMin, xMax, yMax, zMax)) continue;
 
+      const cx = (xMin + xMax) * 0.5;
+      const cz = (zMin + zMax) * 0.5;
+      const cy = (node.top - 0.5) * BOXEL_METRES;
+      const dx = cx - eye[0];
+      const dy = cy - eye[1];
+      const dz = cz - eye[2];
+      const dist = Math.hypot(dx, dy, dz);
       if (node.level > 0) {
         const half = (xMax - xMin) * 0.5;
-        const dx = (xMin + xMax) * 0.5 - eye[0];
-        const dy = (node.top - 0.5) * BOXEL_METRES - eye[1];
-        const dz = (zMin + zMax) * 0.5 - eye[2];
-        const dist = Math.max(0.2, Math.hypot(dx, dy, dz) - half * 0.75);
-        const projected = pixelScale * node.size * BOXEL_METRES / dist;
+        const edgeDist = Math.max(0.2, dist - half * 0.75);
+        const projected = pixelScale * node.size * BOXEL_METRES / edgeDist;
         if (projected > targetPx && node.children) {
           for (const child of node.children) stack.push(child);
           continue;
         }
         // Preload the next level finer while this level is still drawn.
-        if (projected > targetPx * 0.5) source.requestChildren(node);
+        if (projected > targetPx * 0.5) lod.requestChildren(node);
       }
-      selected.push(node);
+      const item = this.#nextItem();
+      item.kind = node.level === 0 ? 1 : 0;
+      item.node = node;
+      item.chunk = chunk;
+      item.cx = cx;
+      item.cy = cy;
+      item.cz = cz;
+      item.dist = dist;
+      item.d2 = dx * dx + dy * dy + dz * dz;
+      active.push(item);
     }
-    const dist2 = node => {
-      const cx = (node.x0 + node.size * 0.5) * BOXEL_METRES - eye[0];
-      const cy = (node.top - 0.5) * BOXEL_METRES - eye[1];
-      const cz = (node.z0 + node.size * 0.5) * BOXEL_METRES - eye[2];
-      return cx * cx + cy * cy + cz * cz;
-    };
-    const keys = new Map();
-    for (const node of selected) keys.set(node, dist2(node));
-    selected.sort((a, b) => keys.get(b) - keys.get(a));
-    return selected;
   }
 
-  /** Write one splat (8 floats) into the lod draw buffer. */
-  #pushSplat(x, y, z, r, g, b, brightness, size) {
+  /** Cached coarse sample of a far node from the heightfield. */
+  #farSample(x0, z0, size, level) {
+    const tx = x0 / size;
+    const tz = z0 / size;
+    const key = tx * 131072 + tz;
+    let map = this.farCaches[level];
+    if (!map) {
+      map = new Map();
+      this.farCaches[level] = map;
+    }
+    let sample = map.get(key);
+    if (!sample) {
+      sample = sampleFarNode(x0, z0, size);
+      map.set(key, sample);
+      this.farSamples++;
+      if (this.farSamples > FAR_SAMPLE_LIMIT) {
+        this.farCaches = [];
+        this.farSamples = 1;
+        this.farCaches[level] = map;
+        map.clear();
+        map.set(key, sample);
+      }
+    }
+    return sample;
+  }
+
+  /**
+   * Coarse far terrain outside the live chunk square, out to the haze.
+   * Nodes grow bigger and softer with distance (continuous splat blur).
+   */
+  #collectFar(world, planes, eye, pixelScale, live, targetPx, look, active) {
+    const hazeFar = Math.max(1, look.hazeFar);
+    const liveHalf = (live.x1 - live.x0) * 0.5;
+    const liveRadius = liveHalf * BOXEL_METRES;
+    const span = Math.max(1, hazeFar - liveRadius);
+    const reach = Math.ceil(hazeFar / BOXEL_METRES) + FAR_ROOT_SIZE;
+    const eyeCx = Math.floor(eye[0] / BOXEL_METRES);
+    const eyeCz = Math.floor(eye[2] / BOXEL_METRES);
+    const minTx = Math.floor((eyeCx - reach) / FAR_ROOT_SIZE);
+    const maxTx = Math.floor((eyeCx + reach) / FAR_ROOT_SIZE);
+    const minTz = Math.floor((eyeCz - reach) / FAR_ROOT_SIZE);
+    const maxTz = Math.floor((eyeCz + reach) / FAR_ROOT_SIZE);
+    const stack = [];
+    const x0 = live.x0;
+    const x1 = live.x1;
+    const z0 = live.z0;
+    const z1 = live.z1;
+    for (let tz = minTz; tz <= maxTz; tz++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        stack.push(tx * FAR_ROOT_SIZE, tz * FAR_ROOT_SIZE, FAR_ROOT_LEVEL);
+      }
+    }
+    while (stack.length > 0) {
+      const level = stack.pop();
+      const nz = stack.pop();
+      const nx = stack.pop();
+      const size = 1 << level;
+      const inLive = nx >= x0 && nx + size <= x1 && nz >= z0 && nz + size <= z1;
+      if (inLive) {
+        // Inside the live square only a loaded live chunk draws. Until a
+        // chunk finishes loading, its area shows one coarse placeholder splat
+        // per 16-cell node instead of a costly fine subdivision.
+        if (level > 4) {
+          const half = size >> 1;
+          const child = level - 1;
+          stack.push(nx, nz, child, nx + half, nz, child, nx, nz + half, child, nx + half, nz + half, child);
+          continue;
+        }
+        if (world.hasChunkAtCell(nx + (size >> 1), nz + (size >> 1))) continue;
+      }
+      const sample = this.#farSample(nx, nz, size, level);
+      const xMin = nx * BOXEL_METRES;
+      const xMax = (nx + size) * BOXEL_METRES;
+      const zMin = nz * BOXEL_METRES;
+      const zMax = (nz + size) * BOXEL_METRES;
+      const yMin = (sample.minTop - GROUND_DEPTH) * BOXEL_METRES;
+      const yMax = sample.maxTop * BOXEL_METRES;
+      if (boxOutside(planes, xMin, yMin, zMin, xMax, yMax, zMax)) continue;
+      const cx = (xMin + xMax) * 0.5;
+      const cz = (zMin + zMax) * 0.5;
+      const cy = (sample.top - 0.5) * BOXEL_METRES;
+      const dx = cx - eye[0];
+      const dy = cy - eye[1];
+      const dz = cz - eye[2];
+      const dist = Math.hypot(dx, dy, dz);
+      const edgeDist = Math.max(0.2, dist - size * BOXEL_METRES * 0.4);
+      const overlaps = nx < x1 && nx + size > x0 && nz < z1 && nz + size > z0;
+      const projected = pixelScale * size * BOXEL_METRES / edgeDist;
+      const f = 1 + look.farBlur * Math.min(1, Math.max(0, (edgeDist - liveRadius) / Math.max(1, hazeFar - liveRadius)));
+      const target = targetPx * f;
+      if (level > 0 && !inLive && (projected > target || overlaps)) {
+        const half = size >> 1;
+        const child = level - 1;
+        stack.push(nx, nz, child, nx + half, nz, child, nx, nz + half, child, nx + half, nz + half, child);
+        continue;
+      }
+      if (!inLive && edgeDist > hazeFar) continue;
+      const item = this.#nextItem();
+      item.kind = 2;
+      item.sample = sample;
+      item.cx = cx;
+      item.cy = cy;
+      item.cz = cz;
+      item.dist = dist;
+      item.d2 = dx * dx + dy * dy + dz * dz;
+      item.size = size;
+      active.push(item);
+    }
+  }
+
+  /** Write one splat (9 floats) into the lod draw buffer. */
+  #pushSplat(x, y, z, r, g, b, brightness, size, blur) {
     if (this.lodCount * FLOATS + FLOATS > this.lodData.length) {
       const next = new Float32Array(Math.max(this.lodData.length * 2, this.lodCount * FLOATS + FLOATS));
       next.set(this.lodData.subarray(0, this.lodCount * FLOATS));
@@ -344,50 +510,39 @@ export class BoxelRenderer {
     d[at + 5] = b;
     d[at + 6] = brightness;
     d[at + 7] = size;
+    d[at + 8] = blur;
     this.lodCount++;
   }
 
   /** Emit a leaf column: its top surface splat plus exposed side boxels. */
-  #emitLeaf(source, node) {
-    const ix = node.x0;
-    const iz = node.z0;
-    const top = source.heightAt(ix, iz);
+  #emitLeaf(world, chunk, node, blur) {
+    const lx = node.x0;
+    const lz = node.z0;
+    const idx = lz * CHUNK_CELLS + lx;
+    const top = chunk.height[idx];
     if (top <= 0) return;
-    const idx = iz * source.cells + ix;
+    const ix = chunk.ox + lx;
+    const iz = chunk.oz + lz;
     const x = (ix + 0.5) * BOXEL_METRES;
     const z = (iz + 0.5) * BOXEL_METRES;
     this.#pushSplat(
       x, (top - 0.5) * BOXEL_METRES, z,
-      source.colourR[idx] / 255,
-      source.colourG[idx] / 255,
-      source.colourB[idx] / 255,
-      source.brightness[idx] / 255,
-      1
+      chunk.colourR[idx] / 255,
+      chunk.colourG[idx] / 255,
+      chunk.colourB[idx] / 255,
+      chunk.brightness[idx] / 255,
+      1, blur
     );
-    const neighbours = [
-      source.heightAt(ix - 1, iz),
-      source.heightAt(ix + 1, iz),
-      source.heightAt(ix, iz - 1),
-      source.heightAt(ix, iz + 1)
-    ];
+    const h = world.heightfield;
+    const west = ix > chunk.ox ? chunk.height[idx - 1] : h.heightAt(ix - 1, iz);
+    const east = ix < chunk.ox + CHUNK_CELLS - 1 ? chunk.height[idx + 1] : h.heightAt(ix + 1, iz);
+    const north = lz > 0 ? chunk.height[idx - CHUNK_CELLS] : h.heightAt(ix, iz - 1);
+    const south = lz < CHUNK_CELLS - 1 ? chunk.height[idx + CHUNK_CELLS] : h.heightAt(ix, iz + 1);
+    const neighbours = [west, east, north, south];
     for (const neighbour of neighbours) {
       const from = Math.max(top - GROUND_DEPTH, neighbour);
       for (let y = from; y <= top - 2; y++) {
-        this.#pushSplat(x, (y + 0.5) * BOXEL_METRES, z, EARTH_R, EARTH_G, EARTH_B, 1, 1);
-      }
-    }
-  }
-
-  /** Build this frame's static splat list from the selected quadtree nodes. */
-  #buildLodSplats(source, nodes) {
-    this.lodCount = 0;
-    for (const node of nodes) {
-      if (node.level === 0) {
-        this.#emitLeaf(source, node);
-      } else {
-        const x = (node.x0 + node.size * 0.5) * BOXEL_METRES;
-        const z = (node.z0 + node.size * 0.5) * BOXEL_METRES;
-        this.#pushSplat(x, (node.top - 0.5) * BOXEL_METRES, z, node.r, node.g, node.b, node.bright, node.size);
+        this.#pushSplat(x, (y + 0.5) * BOXEL_METRES, z, EARTH_R, EARTH_G, EARTH_B, 1, 1, blur);
       }
     }
   }
@@ -397,31 +552,50 @@ export class BoxelRenderer {
     const gl = this.gl;
     const canvas = viewport.canvas;
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(SKY[0], SKY[1], SKY[2], 1);
+    gl.clearColor(HAZE[0], HAZE[1], HAZE[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const source = this.lodSource;
-    if (!source && this.dynamicCount === 0) return;
+    const world = this.world;
+    if (!world && this.dynamicCount === 0) return;
 
     const look = splatLook;
-    // Background preload: build queued next-level nodes while this frame draws.
-    if (source) source.pump(2);
-
     const matrix = camera.viewProjection(viewport.aspect);
     const eye = camera.eye || [0, 0, 0];
     const screenScale = viewport.pixelRatio * viewport.renderScale;
     const pixelScale = canvas.height / (2 * Math.tan(camera.fovY / 2));
+    const targetPx = Math.max(1, look.lodSize) * screenScale;
+    const hazeNear = Math.min(look.hazeNear, look.hazeFar - 1);
+    const hazeSpan = Math.max(1, look.hazeFar - hazeNear);
+    const blurFor = dist => Math.min(1, Math.max(0, (dist - hazeNear) / hazeSpan));
 
     this.drawnStatic = 0;
     this.drawnBlocks = 0;
-    if (source) {
+    this.drawnFar = 0;
+    this.itemCount = 0;
+    this.lodCount = 0;
+    const active = [];
+    if (world) {
       const planes = frustumPlanes(matrix);
-      const targetPx = Math.max(1, look.lodSize) * screenScale;
-      const nodes = this.#collectNodes(source, planes, eye, pixelScale, targetPx);
-      this.#buildLodSplats(source, nodes);
+      const live = world.liveBoundsCells();
+      for (const chunk of world.chunks.values()) {
+        this.#collectChunk(chunk, planes, eye, pixelScale, targetPx, active);
+      }
+      this.#collectFar(world, planes, eye, pixelScale, live, targetPx, look, active);
+      active.sort((a, b) => b.d2 - a.d2);
+      for (const item of active) {
+        const blur = blurFor(item.dist);
+        if (item.kind === 0) {
+          const node = item.node;
+          this.#pushSplat(item.cx, item.cy, item.cz, node.r, node.g, node.b, node.bright, node.size, blur);
+        } else if (item.kind === 1) {
+          this.#emitLeaf(world, item.chunk, item.node, blur);
+        } else {
+          const s = item.sample;
+          this.#pushSplat(item.cx, item.cy, item.cz, s.r, s.g, s.b, s.bright, item.size, blur);
+          this.drawnFar++;
+        }
+      }
       this.drawnStatic = this.lodCount;
-      this.drawnBlocks = nodes.length;
-    } else {
-      this.lodCount = 0;
+      this.drawnBlocks = active.length;
     }
 
     gl.disable(gl.CULL_FACE);
@@ -444,11 +618,12 @@ export class BoxelRenderer {
     gl.uniform1f(u.mode, look.mode === 'fixed' ? 0 : 1);
     gl.uniform1f(u.spread, look.spread);
     gl.uniform3f(u.eye, eye[0], eye[1], eye[2]);
-    gl.uniform1f(u.fogNear, 11);
-    gl.uniform1f(u.fogFar, 25);
-    gl.uniform3f(u.sky, SKY[0], SKY[1], SKY[2]);
+    gl.uniform1f(u.fogNear, hazeNear);
+    gl.uniform1f(u.fogFar, look.hazeFar);
+    gl.uniform3f(u.haze, HAZE[0], HAZE[1], HAZE[2]);
     gl.uniform1f(u.falloff, FALLOFF_INDEX[look.falloff] ?? 0);
     gl.uniform1f(u.softness, Math.max(0, Math.min(1, look.softness)));
+    gl.uniform1f(u.blurAmount, 0.55 * Math.max(0, Math.min(1, look.blur)));
 
     gl.bindVertexArray(null);
     if (this.lodCount > 0) {
