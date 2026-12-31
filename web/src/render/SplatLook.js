@@ -31,6 +31,8 @@
  * focusEdge: width in metres inside the preload border where the detail has
  *           fully dithered into the blurred far grid, so nothing pops when
  *           the preload moves
+ * focusSpread: extra splat diameter at full focus, 0..1; focused dots grow
+ *           so the close ground stays closed with no gaps between dots
  * falloff:  'bell' (dense centre, soft rim), 'fade' (even fade), 'flat' (hard disc)
  * softness: 0 = hard edge, 1 = full falloff
  * blend:    'mix' (normal) or 'add' (glow)
@@ -53,6 +55,7 @@ export const SPLAT_LOOK = {
   focusNear: 2,
   focusFar: 8,
   focusEdge: 3,
+  focusSpread: 0.8,
   falloff: 'bell',
   softness: 1,
   blend: 'mix',
@@ -94,6 +97,7 @@ export function applySplatLook(query) {
   splatLook.focusNear = Math.max(0, toNumber(params.get('focusNear'), splatLook.focusNear));
   splatLook.focusFar = Math.max(1, toNumber(params.get('focusFar'), splatLook.focusFar));
   splatLook.focusEdge = Math.max(0.5, toNumber(params.get('focusEdge'), splatLook.focusEdge));
+  splatLook.focusSpread = Math.max(0, toNumber(params.get('focusSpread'), splatLook.focusSpread));
   if (params.has('falloff')) {
     const falloff = params.get('falloff');
     if (['bell', 'fade', 'flat'].includes(falloff)) splatLook.falloff = falloff;
