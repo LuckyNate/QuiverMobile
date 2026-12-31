@@ -147,13 +147,14 @@ float splatDensity(float r2) {
 }
 
 // Terrain uses one splat per screen pixel instead of the old stack of
-// overlapping splats, so the centre of each dot must stay opaque.
+// overlapping splats, so the centre of each dot must stay opaque. The bell
+// rim stays soft, but a solid core closes the gaps between dots so the
+// haze never shows through the ground.
 float terrainDensity(float r2) {
+  if (r2 > 1.0) return 0.0;
   float density = splatDensity(r2);
-  if (r2 <= 1.0 && uFalloff < 0.5 && uSoftness > 0.5) {
-    density = clamp(density * 1.5, 0.0, 1.0);
-  }
-  return density;
+  float core = 1.0 - smoothstep(0.55, 1.0, r2);
+  return max(density, core * clamp(uSoftness, 0.0, 1.0));
 }
 
 float splatRadius(float footprintMetres, float spreadMix, float dist) {
@@ -218,7 +219,8 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
   float radius = splatRadius(K * uBoxel, spreadMix, dist);
   float r2 = dot(delta, delta) / (radius * radius);
   float density = terrainDensity(r2);
-  density *= 1.0 - uBlurAmount * blur;
+  // Blur softens the rim of the dot only: the core stays fully opaque.
+  density *= 1.0 - uBlurAmount * blur * smoothstep(0.35, 1.0, r2);
   vec3 surface = sideWall ? EARTH : avgCol * avgBr;
   lit = mix(surface, uHaze, fog);
   return density;
