@@ -16,6 +16,8 @@ const INITIAL_PITCH = 0.42;
 const INITIAL_DISTANCE = 5.2;
 const CAMERA_TARGET_HEIGHT = 1.3;
 const AVATAR_HIDE_DISTANCE = 0.85;
+/** A jump tap this long before landing still jumps on touchdown. */
+const JUMP_BUFFER_SECONDS = 0.15;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -53,11 +55,11 @@ export class Game {
       far: 72
     });
     this.cameraBlocked = (x, y, z) => this.world.terrainSolidAt(x, y, z);
-    this.camera.update(this.#cameraTarget(), 0, this.cameraBlocked);
+    this.camera.update(this.#cameraTarget(), 60, this.cameraBlocked);
 
     this.avatar = null;
     this.inputEnabled = false;
-    this.jumpQueued = false;
+    this.jumpBuffer = 0;
     this.keys = new Set();
     this.stickPointer = null;
     this.stickX = 0;
@@ -70,6 +72,8 @@ export class Game {
     this.fps = 0;
     this.hudTime = 0;
     this.hud = document.getElementById('hud');
+    this.hint = document.getElementById('hint');
+    this.hintDismissed = false;
 
     this.avatarButton = document.getElementById('avatarButton');
     this.#bindInput();
@@ -109,12 +113,15 @@ export class Game {
     this.#clearInput();
     this.avatarButton.hidden = true;
     if (this.hud) this.hud.hidden = true;
+    if (this.hint) this.hint.hidden = true;
   }
 
   #onPickerEnter() {
     this.inputEnabled = true;
     this.avatarButton.hidden = false;
     if (this.hud) this.hud.hidden = false;
+    // The controls label stays until the character is first controlled.
+    if (this.hint) this.hint.hidden = this.hintDismissed;
   }
 
   #tick(time) {
@@ -127,13 +134,17 @@ export class Game {
       return;
     }
 
-    if (!this.inputEnabled) this.jumpQueued = false;
     // Stream the 3 x 3 chunk grid around the player.
     this.world.update(this.player.x, this.player.z, 10);
     const input = this.inputEnabled
       ? this.#readInput()
       : { x: 0, z: 0, run: false, jump: false };
-    this.player.control(deltaSeconds, input);
+    if (!this.hintDismissed && (input.x !== 0 || input.z !== 0 || input.jump)) {
+      this.hintDismissed = true;
+      if (this.hint) this.hint.hidden = true;
+    }
+    const jumped = this.player.control(deltaSeconds, input);
+    this.jumpBuffer = jumped ? 0 : Math.max(0, this.jumpBuffer - deltaSeconds);
 
     // Walking physics runs only on the chunks the avatar box intersects.
     const body = this.player.body;
@@ -151,7 +162,6 @@ export class Game {
     this.hits = events.length;
 
     this.player.afterStep(deltaSeconds);
-    this.jumpQueued = false;
 
     if (this.player.y < -2) {
       this.player.spawn(
@@ -218,12 +228,12 @@ export class Game {
       x: worldX,
       z: worldZ,
       run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-      jump: this.jumpQueued
+      jump: this.jumpBuffer > 0
     };
   }
 
   #clearInput() {
-    this.jumpQueued = false;
+    this.jumpBuffer = 0;
     this.keys.clear();
     this.#resetStick();
     this.lookPointer = null;
@@ -259,7 +269,7 @@ export class Game {
       if (!this.inputEnabled) return;
       this.keys.add(event.code);
       if (event.code === 'Space') {
-        if (!event.repeat) this.jumpQueued = true;
+        if (!event.repeat) this.jumpBuffer = JUMP_BUFFER_SECONDS;
         event.preventDefault();
       }
       if (event.code.startsWith('Arrow')) event.preventDefault();
@@ -284,10 +294,12 @@ export class Game {
       });
     }
 
-    document.getElementById('jump').addEventListener('pointerdown', event => {
+    const jump = document.getElementById('jump');
+    jump.addEventListener('pointerdown', event => {
       if (!this.inputEnabled) return;
       event.preventDefault();
-      this.jumpQueued = true;
+      try { jump.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
+      this.jumpBuffer = JUMP_BUFFER_SECONDS;
     });
 
     const canvas = this.canvas;
@@ -297,7 +309,7 @@ export class Game {
       this.lookPointer = event.pointerId;
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
-      canvas.setPointerCapture(event.pointerId);
+      try { canvas.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
       event.preventDefault();
     });
     canvas.addEventListener('pointermove', event => {
@@ -315,6 +327,14 @@ export class Game {
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
       canvas.addEventListener(type, stopLook);
     }
+    // Safety net: if a release is missed on an element (or capture failed),
+    // free that pointer so the other hand is never blocked.
+    const releasePointer = event => {
+      if (event.pointerId === this.stickPointer) this.#resetStick();
+      if (event.pointerId === this.lookPointer) this.lookPointer = null;
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', releasePointer);
     canvas.addEventListener('wheel', event => {
       if (!this.inputEnabled) return;
       event.preventDefault();
