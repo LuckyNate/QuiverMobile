@@ -325,6 +325,15 @@ void main() {
     }
   }
 
+  // Write the terrain depth so model objects can hide behind hills.
+  if (tTerrain > 0.0) {
+    vec3 hp = eye + dir * tTerrain;
+    vec4 hc = uViewProjection * vec4(hp, 1.0);
+    gl_FragDepth = clamp((hc.z / hc.w) * 0.5 + 0.5, 0.0, 1.0);
+  } else {
+    gl_FragDepth = 1.0;
+  }
+
   outColor = vec4(colour, 1.0);
 }`;
 
