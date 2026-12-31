@@ -15,6 +15,8 @@ export const WALK_SPEED_METRES_PER_SECOND = 3.3;
 export const RUN_SPEED_METRES_PER_SECOND = 5.35;
 export const JUMP_SPEED_METRES_PER_SECOND = 4.4;
 export const GRAVITY_METRES_PER_SECOND2 = 9.8;
+/** Short grace after leaving the ground so downhill steps keep the walk pose. */
+export const GROUND_GRACE_SECONDS = 0.12;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -33,6 +35,7 @@ export class Player {
     this.z = 0;
     this.vy = 0;
     this.grounded = false;
+    this.airTime = GROUND_GRACE_SECONDS;
     this.facing = 0;
     this.speed = 0;
     this.previousX = 0;
@@ -54,6 +57,7 @@ export class Player {
     this.z = z;
     this.vy = 0;
     this.grounded = true;
+    this.airTime = 0;
     this.facing = wrapAngle(facing);
     this.speed = 0;
     return this;
@@ -75,9 +79,11 @@ export class Player {
     const speed = run ? RUN_SPEED_METRES_PER_SECOND : WALK_SPEED_METRES_PER_SECOND;
     body.vx = dirX * speed;
     body.vz = dirZ * speed;
-    if (jump && body.onGround) {
+    if (jump && (body.onGround || this.grounded)) {
       body.vy = JUMP_SPEED_METRES_PER_SECOND;
       body.onGround = false;
+      this.grounded = false;
+      this.airTime = GROUND_GRACE_SECONDS;
     }
     body.vy = Math.max(body.vy - GRAVITY_METRES_PER_SECOND2 * dt, -40);
   }
@@ -89,7 +95,18 @@ export class Player {
     this.y = body.y - body.hy;
     this.z = body.z;
     this.vy = body.vy;
-    this.grounded = body.onGround;
+    // A step down a slope takes a few frames to fall 2 cm. Hold the grounded
+    // flag for a short grace time so the fall pose does not cut in on every
+    // step. Rising after a jump and long falls still count as airborne.
+    if (body.onGround) {
+      this.airTime = 0;
+      this.grounded = true;
+    } else if (this.vy > 0 || dt <= 0) {
+      this.grounded = false;
+    } else {
+      this.airTime += dt;
+      this.grounded = this.airTime < GROUND_GRACE_SECONDS;
+    }
     if (!(dt > 0)) return;
     const movedX = this.x - this.previousX;
     const movedZ = this.z - this.previousZ;
