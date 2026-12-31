@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BOXEL_METRES } from '../base/constants.js';
+import { JUMP_SPEED_METRES_PER_SECOND } from '../game/Player.js';
 
 export const AVATAR_HEIGHT_METRES = 1.76;
 export const AVATAR_CHOICES = Object.freeze([
@@ -25,6 +26,10 @@ export const AVATAR_CHOICES = Object.freeze([
 ]);
 
 const STATES = ['idle', 'walk', 'run', 'jump'];
+// Jump clip seconds: the clip starts with a crouch (0..0.3 s) and ends with a
+// landing crouch (0.72..1.04 s). The air pose uses only the part between.
+const JUMP_TAKEOFF_TIME = 0.30;
+const JUMP_LANDING_TIME = 0.72;
 const WALK_SPEED_THRESHOLD = 0.08;
 const RUN_SPEED_THRESHOLD = 4.1;
 const FOOT_OFFSET_CELLS = 0.5;
@@ -222,6 +227,8 @@ export class Avatar {
     const next = this.actions[state];
     previous.fadeOut(0.12);
     next.reset().fadeIn(0.12).play();
+    // The jump pose is set from the body's fall speed each frame, not by time.
+    if (state === 'jump') next.paused = true;
     this.state = state;
   }
 
@@ -233,6 +240,13 @@ export class Avatar {
         ? 'run'
         : player.speed > WALK_SPEED_THRESHOLD ? 'walk' : 'idle';
     this.#setState(desiredState);
+    if (desiredState === 'jump') {
+      // Rise with the takeoff pose, fall with the legs-down pose. The body
+      // moves straight up and down, so the legs never crouch in mid-air.
+      const speed = JUMP_SPEED_METRES_PER_SECOND;
+      const descent = Math.max(0, Math.min(1, (speed - player.vy) / (2 * speed)));
+      this.actions.jump.time = JUMP_TAKEOFF_TIME + descent * (JUMP_LANDING_TIME - JUMP_TAKEOFF_TIME);
+    }
     this.mixer.update(deltaSeconds);
 
     const { minY } = this.#samplePose();
