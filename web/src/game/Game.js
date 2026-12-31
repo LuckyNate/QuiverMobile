@@ -164,6 +164,9 @@ export class Game {
     this.camera.update(this.#cameraTarget(), deltaSeconds, this.cameraBlocked);
     if (this.avatar) this.avatar.update(deltaSeconds, this.player);
     const showAvatar = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
+    // Detail and blur radiate from the avatar; the avatar always keeps its
+    // full 2 cm resolution and stays sharp.
+    this.renderer.setFocus(this.player.x, this.player.y + 0.9, this.player.z);
     this.renderer.setDynamicBoxels(showAvatar ? this.avatar.boxels : []);
     this.renderer.render(this.camera, this.viewport);
 
