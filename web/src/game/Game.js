@@ -167,9 +167,10 @@ export class Game {
 
   #updateHud(showAvatar) {
     if (!this.hud) return;
-    const drawn = this.world.particles.count + (showAvatar ? this.avatar.boxels.length : 0);
+    const drawn = this.renderer.drawnStatic + (showAvatar ? this.avatar.boxels.length : 0);
     this.hud.textContent = `boxels ${this.store.fullCount.toLocaleString()}`
-      + `\ndrawn ${drawn.toLocaleString()} · ${this.store.pageCount.toLocaleString()} pages`
+      + `\ndrawn ${drawn.toLocaleString()} of ${this.world.particles.count.toLocaleString()}`
+      + ` · ${this.renderer.drawnBlocks} blocks`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
       + `\n${Math.round(this.fps)} fps`;
   }
