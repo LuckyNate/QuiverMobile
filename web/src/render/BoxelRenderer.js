@@ -163,6 +163,53 @@ float splatRadius(float footprintMetres, float spreadMix, float dist) {
   return max(0.5 * diameter, 0.25);
 }
 
+// One terrain splat level: the K x K cell node (power of two) that holds the
+// hit cell, drawn as its averaged colour dot. Returns the density at this
+// pixel and writes the fogged surface colour to lit.
+float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool sideWall, float fog, out vec3 lit) {
+  lit = vec3(0.0);
+  float x0c = floor(float(ix) / K) * K;
+  float z0c = floor(float(iz) / K) * K;
+  float cxW = (x0c + K * 0.5) * uBoxel;
+  float czW = (z0c + K * 0.5) * uBoxel;
+  float nodeCellX = x0c + K * 0.5;
+  float nodeCellZ = z0c + K * 0.5;
+  float lod = log2(K);
+  vec3 avgCol = vec3(0.0);
+  float avgBr = 0.0;
+  float avgTop = 0.0;
+  if (inLiveCell(ix, iz)) {
+    vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
+    avgTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
+    vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
+    avgCol = nodeColour.rgb;
+    avgBr = nodeColour.a;
+  }
+  if (avgTop < 0.5) {
+    vec2 uv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
+    uv = clamp(uv, 0.0, 1.0);
+    avgTop = texture(uFarHeight, uv).r * 255.0;
+    vec4 nodeColour = texture(uFarColour, uv);
+    avgCol = nodeColour.rgb;
+    avgBr = nodeColour.a;
+  }
+  float centreY = sideWall
+    ? (floor(p.y / uBoxel) + 0.5) * uBoxel
+    : (avgTop - 0.5) * uBoxel;
+  vec4 clip = uViewProjection * vec4(cxW, centreY, czW, 1.0);
+  if (clip.w <= 0.001) return 0.0;
+  vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
+  vec2 delta = gl_FragCoord.xy - screen;
+  float spreadMix = mix(uSpread, uSpread * 0.9, blur);
+  float radius = splatRadius(K * uBoxel, spreadMix, dist);
+  float r2 = dot(delta, delta) / (radius * radius);
+  float density = terrainDensity(r2);
+  density *= 1.0 - uBlurAmount * blur;
+  vec3 surface = sideWall ? EARTH : avgCol * avgBr;
+  lit = mix(surface, uHaze, fog);
+  return density;
+}
+
 void main() {
   vec2 ndc = gl_FragCoord.xy / uResolution * 2.0 - 1.0;
   vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
@@ -221,56 +268,21 @@ void main() {
 
       float dist = tTerrain;
       float adist = length(p - uFocus);
-      float blur = clamp((adist - uBlurStart) / max(1.0, uBlurEnd - uBlurStart), 0.0, 1.0);
+      float blurRamp = clamp((adist - uBlurStart) / max(1.0, uBlurEnd - uBlurStart), 0.0, 1.0);
       float target = uTargetNear * (1.0 + uFarBlur * min(1.0, adist / max(1.0, uBlurEnd)));
 
-      // Largest power-of-two splat node (cells) that fits the target size.
-      float S = 1.0;
-      for (int i = 0; i < 9; i++) {
-        float next = S * 2.0;
-        if (next > 512.0) break;
-        float edge = max(0.2, dist - next * uBoxel * 0.375);
-        if (uPixelScale * next * uBoxel / edge <= target) S = next;
-        else break;
+      // Continuous splat level: the power-of-two node size (cells) that fits
+      // the target screen size at this distance, as a smooth number.
+      float unit = max(0.0001, uPixelScale * uBoxel);
+      float want = 1.0;
+      for (int i = 0; i < 4; i++) {
+        float edge = max(0.2, dist - want * uBoxel * 0.375);
+        want = clamp(target * edge / unit, 1.0, 512.0);
       }
-
-      // Splat centre: centre of the S x S cell node that holds the hit cell.
-      float bx = floor(float(hitIx) / S);
-      float bz = floor(float(hitIz) / S);
-      float x0c = bx * S;
-      float z0c = bz * S;
-      float cxW = (x0c + S * 0.5) * uBoxel;
-      float czW = (z0c + S * 0.5) * uBoxel;
-
-      // Node average: the live atlas mip level log2(S) is the mean of the
-      // S x S cell node (same as the old quadtree average). Outside the live
-      // chunks the smooth far grid gives the averaged colour.
-      bool live = inLiveCell(hitIx, hitIz);
-      float nodeCellX = x0c + S * 0.5;
-      float nodeCellZ = z0c + S * 0.5;
-      vec3 avgCol;
-      float avgBr;
-      float avgTop;
-      if (live) {
-        float lod = log2(S);
-        vec2 uv = (vec2(nodeCellX, nodeCellZ) - uLiveRect.xy) / 1200.0;
-        avgTop = textureLod(uAtlasHeight, uv, lod).r * 255.0;
-        vec4 nodeColour = textureLod(uAtlasColour, uv, lod);
-        avgCol = nodeColour.rgb;
-        avgBr = nodeColour.a;
-      } else {
-        avgTop = 0.0;
-        avgCol = vec3(0.0);
-        avgBr = 0.0;
-      }
-      if (avgTop < 0.5) {
-        vec2 uv = (vec2(nodeCellX, nodeCellZ) - uFarRect.xy) / uFarRect.z;
-        uv = clamp(uv, 0.0, 1.0);
-        avgTop = texture(uFarHeight, uv).r * 255.0;
-        vec4 nodeColour = texture(uFarColour, uv);
-        avgCol = nodeColour.rgb;
-        avgBr = nodeColour.a;
-      }
+      float level = clamp(log2(want), 0.0, 9.0);
+      float kLo = floor(level);
+      float kHi = min(kLo + 1.0, 9.0);
+      float w = level - kLo;
 
       // Cliff side: the ray entered the hit column below its top surface
       // (through the side wall). That face is earth, like the side boxels
@@ -281,25 +293,28 @@ void main() {
       cellInfo(hitIx, hitIz, topHere, colHere, brHere);
       // Far hits come from the smooth far height grid, so give them a
       // slightly larger margin to avoid false earth colour on gentle slopes.
-      float sideDepth = live ? 4.0 : 5.0;
+      float sideDepth = inLiveCell(hitIx, hitIz) ? 4.0 : 5.0;
       bool sideWall = p.y < (topHere - sideDepth) * uBoxel - 0.001;
-      float centreY = sideWall
-        ? (floor(p.y / uBoxel) + 0.5) * uBoxel
-        : (avgTop - 0.5) * uBoxel;
+      float fog = clamp((dist - uHazeNear) / max(1.0, uHazeFar - uHazeNear), 0.0, 1.0);
 
-      vec3 centre = vec3(cxW, centreY, czW);
-      vec4 clip = uViewProjection * vec4(centre, 1.0);
-      if (clip.w > 0.001) {
-        vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
-        vec2 delta = gl_FragCoord.xy - screen;
-        float spreadMix = mix(uSpread, uSpread * 0.9, blur);
-        float radius = splatRadius(S * uBoxel, spreadMix, dist);
-        float r2 = dot(delta, delta) / (radius * radius);
-        float density = terrainDensity(r2);
-        density *= 1.0 - uBlurAmount * blur;
-        float fog = clamp((dist - uHazeNear) / max(1.0, uHazeFar - uHazeNear), 0.0, 1.0);
-        vec3 lit = sideWall ? EARTH : avgCol * avgBr;
-        lit = mix(lit, uHaze, fog);
+      // Cumulative blur: each merged splat level adds to the blur of the
+      // levels below it, on top of the distance ramp.
+      float blurLo = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kLo);
+      vec3 litLo;
+      float densLo = terrainLevel(pow(2.0, kLo), hitIx, hitIz, p, dist, blurLo, sideWall, fog, litLo);
+      float densHi = 0.0;
+      vec3 litHi = vec3(0.0);
+      if (w > 0.001) {
+        float blurHi = 1.0 - (1.0 - blurRamp) * pow(1.0 - uBlurAmount, kHi);
+        densHi = terrainLevel(pow(2.0, kHi), hitIx, hitIz, p, dist, blurHi, sideWall, fog, litHi);
+      }
+      // Cross-fade the two levels: the finer dots fade out and the blurred,
+      // merged dots fade in. The blur builds up with distance with no ring.
+      float a = densLo * (1.0 - w);
+      float b = densHi * w;
+      float density = a + b;
+      if (density > 0.0001) {
+        vec3 lit = (litLo * a + litHi * b) / density;
         colour = uAddBlend > 0.5 ? uHaze + lit * density : mix(uHaze, lit, density);
       }
     }
