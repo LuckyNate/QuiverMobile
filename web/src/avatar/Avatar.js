@@ -2,18 +2,15 @@
  * Avatar — a Quaternius character from the BoxelEngine avatar set.
  *
  * The GLB is loaded with Three's loader only for its skinned pose and
- * animation clips. The avatar owns a PlanckPartition: each frame its posed
- * mesh marks occupied Plancks in that space and fills them with Boxels.
- * MixelPacker combines the Boxels into Mixels, which the renderer draws
- * through the same path as the terrain. The character scales to 1.76 m tall
- * and keeps the BoxelEngine clothing colour controls.
+ * animation clips. Each frame the posed mesh marks occupied 2 cm cells and
+ * emits one boxel per occupied cell: address, colour, brightness. The
+ * renderer draws them as points through the same path as the island. The
+ * character scales to 1.76 m tall and keeps the BoxelEngine clothing colour
+ * controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { PLANCK_METRES } from '../core/constants.js';
-import { Boxel } from '../core/Boxel.js';
-import { PlanckPartition } from '../core/PlanckPartition.js';
-import { MixelPacker } from '../core/MixelPacker.js';
+import { BOXEL_METRES } from '../base/constants.js';
 
 export const AVATAR_HEIGHT_METRES = 1.76;
 export const AVATAR_CHOICES = Object.freeze([
@@ -30,14 +27,10 @@ export const AVATAR_CHOICES = Object.freeze([
 const STATES = ['idle', 'walk', 'run', 'jump'];
 const WALK_SPEED_THRESHOLD = 0.08;
 const RUN_SPEED_THRESHOLD = 4.1;
-const FOOT_OFFSET_PLANCKS = 0.25;
+const FOOT_OFFSET_CELLS = 0.5;
 const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
 
-const LIGHT_LENGTH = Math.hypot(0.46, 0.81, 0.36);
-const LIGHT_X = 0.46 / LIGHT_LENGTH;
-const LIGHT_Y = 0.81 / LIGHT_LENGTH;
-const LIGHT_Z = 0.36 / LIGHT_LENGTH;
 const NEIGHBOURS = [
   [1, 0, 0], [-1, 0, 0],
   [0, 1, 0], [0, -1, 0],
@@ -45,27 +38,17 @@ const NEIGHBOURS = [
 ];
 
 const loader = new GLTFLoader();
-const boxels = new Map();
 const cellKey = (x, y, z) => `${x},${y},${z}`;
 
 const wrapColour = value => Math.max(0, Math.min(255, Math.round(value)));
 const hexToRgb = hex => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
+const clamp01 = value => Math.max(0, Math.min(1, value));
 
 function clothingGroup(name) {
   if (/shoe|boot|sock/i.test(name)) return 'shoes';
   if (/pant|short|skirt/i.test(name)) return 'bottom';
   if (/shirt|jacket|dress/i.test(name)) return 'top';
   return null;
-}
-
-/** One shared immutable Boxel for a PBR colour. */
-function boxelFor(colour) {
-  let boxel = boxels.get(colour);
-  if (!boxel) {
-    boxel = new Boxel(colour);
-    boxels.set(colour, boxel);
-  }
-  return boxel;
 }
 
 function separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, ux, uy, uz) {
@@ -76,8 +59,8 @@ function separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, ux, uy, uz
   return Math.min(p0, p1, p2) > radius || Math.max(p0, p1, p2) < -radius;
 }
 
-/** True when triangle (ia, ib, ic) touches the Planck cube around (cx, cy, cz). */
-function triangleTouchesPlanck(vertices, ia, ib, ic, cx, cy, cz) {
+/** True when triangle (ia, ib, ic) touches the unit cell cube around (cx, cy, cz). */
+function triangleTouchesCell(vertices, ia, ib, ic, cx, cy, cz) {
   const a = ia * 3;
   const b = ib * 3;
   const c = ic * 3;
@@ -112,8 +95,6 @@ function triangleTouchesPlanck(vertices, ia, ib, ic, cx, cy, cz) {
   return true;
 }
 
-
-
 export class Avatar {
   constructor(gltf, id, name = '') {
     this.id = id;
@@ -124,10 +105,7 @@ export class Avatar {
     this.mixer = new THREE.AnimationMixer(this.source);
     this.actions = {};
     this.state = 'idle';
-    this.space = new PlanckPartition();
-    this.mixels = [];
-    this.occupiedBounds = null;
-    this.boxelCount = 0;
+    this.boxels = [];
     this.vertex = new THREE.Vector3();
 
     this.#buildGeometry();
@@ -247,7 +225,7 @@ export class Avatar {
     this.state = state;
   }
 
-  /** Advance animation, occupy Plancks with Boxels, and pack their Mixels. */
+  /** Advance the pose and emit one boxel per occupied 2 cm cell. */
   update(deltaSeconds, player) {
     const desiredState = !player.grounded
       ? 'jump'
@@ -258,37 +236,31 @@ export class Avatar {
     this.mixer.update(deltaSeconds);
 
     const { minY } = this.#samplePose();
-    const planckScale = this.scale / PLANCK_METRES;
+    const cellScale = this.scale / BOXEL_METRES;
     const cos = Math.cos(player.facing);
     const sin = Math.sin(player.facing);
     const world = this.worldPositions;
     const local = this.localPositions;
     for (let offset = 0; offset < world.length; offset += 3) {
-      const x = world[offset] * planckScale;
-      const z = world[offset + 2] * planckScale;
+      const x = world[offset] * cellScale;
+      const z = world[offset + 2] * cellScale;
       local[offset] = cos * x + sin * z;
-      local[offset + 1] = (world[offset + 1] - minY) * planckScale + FOOT_OFFSET_PLANCKS;
+      local[offset + 1] = (world[offset + 1] - minY) * cellScale + FOOT_OFFSET_CELLS;
       local[offset + 2] = -sin * x + cos * z;
     }
 
-    const originX = Math.round(player.x / PLANCK_METRES);
-    const originY = Math.round(player.y / PLANCK_METRES);
-    const originZ = Math.round(player.z / PLANCK_METRES);
-    this.#occupySpace(originX, originY, originZ);
-    this.mixels = new MixelPacker(this.space).pack();
+    const originX = Math.round(player.x / BOXEL_METRES);
+    const originY = Math.round(player.y / BOXEL_METRES);
+    const originZ = Math.round(player.z / BOXEL_METRES);
+    this.#voxelize(originX, originY, originZ);
   }
 
   /**
-   * Write the posed avatar into this.space: a Planck is occupied when a posed
-   * triangle touches it, enclosed Plancks are filled, and each occupied
-   * Planck receives one Boxel.
+   * Occupied 2 cm cells of the posed avatar: a cell is occupied when a posed
+   * triangle touches it or when it is enclosed inside the surface. Each
+   * occupied cell becomes one boxel with its material colour and brightness 1.
    */
-  #occupySpace(originX, originY, originZ) {
-    if (this.occupiedBounds) {
-      const b = this.occupiedBounds;
-      this.space.assignVolume(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, null);
-      this.occupiedBounds = null;
-    }
+  #voxelize(originX, originY, originZ) {
     const materialColours = this.materials.map(material => material.current);
     const vertices = this.localPositions;
     const triangles = this.triangles;
@@ -333,7 +305,7 @@ export class Avatar {
             const px = ix + 0.5;
             const py = iy + 0.5;
             const pz = iz + 0.5;
-            if (!triangleTouchesPlanck(vertices, ia, ib, ic, px, py, pz)) continue;
+            if (!triangleTouchesCell(vertices, ia, ib, ic, px, py, pz)) continue;
 
             const key = cellKey(ix, iy, iz);
             let cell = surface.get(key);
@@ -364,8 +336,7 @@ export class Avatar {
     }
 
     if (surface.size === 0) {
-      this.boxelCount = 0;
-      this.mixels = [];
+      this.boxels = [];
       return;
     }
 
@@ -379,8 +350,8 @@ export class Avatar {
       surfaceCells.push(cell);
     }
 
-    // Open air reaches the padded boundary. Any empty Planck inside the
-    // surface that air cannot reach is enclosed and becomes occupied too.
+    // Open air reaches the padded boundary. Any empty cell inside the surface
+    // that air cannot reach is enclosed and becomes occupied too.
     const loX = minIx - 1, hiX = maxIx + 1;
     const loY = minIy - 1, hiY = maxIy + 1;
     const loZ = minIz - 1, hiZ = maxIz + 1;
@@ -434,26 +405,19 @@ export class Avatar {
       for (const [dx, dy, dz] of NEIGHBOURS) fillInterior(cell, cell.ix + dx, cell.iy + dy, cell.iz + dz);
     }
 
+    const boxels = [];
     const place = cell => {
-      this.space.assignPlanck(
-        originX + cell.ix,
-        originY + cell.iy,
-        originZ + cell.iz,
-        boxelFor(materialColours[cell.material])
-      );
+      boxels.push({
+        x: originX + cell.ix,
+        y: originY + cell.iy,
+        z: originZ + cell.iz,
+        colour: materialColours[cell.material],
+        brightness: 1
+      });
     };
     for (const cell of surfaceCells) place(cell);
     for (const cell of interior.values()) place(cell);
-
-    this.occupiedBounds = {
-      minX: originX + minIx,
-      minY: originY + minIy,
-      minZ: originZ + minIz,
-      maxX: originX + maxIx + 1,
-      maxY: originY + maxIy + 1,
-      maxZ: originZ + maxIz + 1
-    };
-    this.boxelCount = surfaceCells.length + interior.size;
+    this.boxels = boxels;
   }
 
   /** Current colour of a clothing group as #rrggbb, or null when absent. */
@@ -480,12 +444,7 @@ export class Avatar {
   }
 
   dispose() {
-    if (this.occupiedBounds) {
-      const b = this.occupiedBounds;
-      this.space.assignVolume(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, null);
-      this.occupiedBounds = null;
-    }
-    this.mixels = [];
+    this.boxels = [];
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.source);
     this.source.traverse(object => {
