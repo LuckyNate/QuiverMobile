@@ -130,11 +130,13 @@ export class Game {
     this.lastTime = time;
     this.viewport.resize();
     if (!this.inputEnabled) {
+      // Keep building the drawing window behind the picker.
+      this.world.update(this.player.x, this.player.z, 8);
       requestAnimationFrame(this.frame);
       return;
     }
 
-    // Stream the 3 x 3 chunk grid around the player.
+    // Stream the live chunk grid around the player.
     this.world.update(this.player.x, this.player.z, 10);
     const input = this.inputEnabled
       ? this.#readInput()
@@ -198,7 +200,7 @@ export class Game {
 
   #updateHud(showAvatar) {
     if (!this.hud) return;
-    this.hud.textContent = `chunks ${this.world.loadedCount}/9 · ${this.world.physicsChunks.size} physics · ${this.world.pendingChunkCount} loading`
+    this.hud.textContent = `chunks ${this.world.loadedCount}/${this.world.windowChunkCount} · ${this.world.physicsChunks.size} physics · ${this.world.pendingChunkCount} loading`
       + `\n${showAvatar ? this.avatar.splatCount.toLocaleString() : 0} avatar 1 cm splats · ${this.drawMs.toFixed(1)} ms draw`
       + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
       + `\n${Math.round(this.fps)} fps`;
