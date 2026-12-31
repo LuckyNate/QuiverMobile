@@ -1,27 +1,16 @@
 /**
- * Game — the app shell: streams seeded terrain around the player, drives the
- * third-person avatar and camera, and renders each frame.
+ * Game — the app shell: builds the fixed boxel island, drives the
+ * third-person avatar and camera, steps the physics and renders the point
+ * field once per frame.
  */
-import { PLANCKS_PER_METRE, PLANCK_METRES } from '../core/constants.js';
-import { PlanckPartition } from '../core/PlanckPartition.js';
-import { MixelPacker } from '../core/MixelPacker.js';
+import { PhysicsWorld } from '../base/PhysicsWorld.js';
 import { AvatarPicker } from '../avatar/AvatarPicker.js';
 import { PerspectiveCamera } from '../render/Camera.js';
 import { Viewport } from '../render/Viewport.js';
-import { MixelRenderer } from '../render/MixelRenderer.js';
-import { Biome } from '../terrain/Biome.js';
-import { TerrainStreamer } from '../terrain/TerrainStreamer.js';
+import { BoxelRenderer } from '../render/BoxelRenderer.js';
+import { IslandWorld } from '../world/IslandWorld.js';
 import { Player } from './Player.js';
 
-const TERRAIN_SEED = 1337;
-const CHUNK_SIZE = Math.round(5.12 * PLANCKS_PER_METRE);
-const STREAM_RADIUS = 2;
-const LOD_STEP = Math.round(0.32 * PLANCKS_PER_METRE);
-const TILE_SIZE = Math.round(2.56 * PLANCKS_PER_METRE);
-const TERRAIN_PACK_BUDGET_MS = 10;
-const VIEW_DISTANCE = 64 / PLANCK_METRES;
-const START_X = 0.5;
-const START_Z = 0.5;
 const INITIAL_YAW = 0.55;
 const INITIAL_PITCH = 0.42;
 const INITIAL_DISTANCE = 5.2;
@@ -34,48 +23,25 @@ export class Game {
   constructor(root) {
     if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be an HTML element');
     this.root = root;
-    this.partition = new PlanckPartition();
-    this.biome = new Biome({
-      name: 'Meadow',
-      minHeight: Math.round(0.48 * PLANCKS_PER_METRE),
-      maxHeight: Math.round(7.2 * PLANCKS_PER_METRE),
-      elevation: 0.5,
-      relief: 0.7,
-      featureSize: Math.round(81.92 * PLANCKS_PER_METRE),
-      octaves: 6,
-      persistence: 0.5,
-      lacunarity: 2,
-      groundCoverDepth: 1,
-      groundCoverColour: 0x4f7a3c,
-      undergroundColour: 0x5b4636
-    });
-    this.streamer = new TerrainStreamer({
-      partition: this.partition,
-      biome: this.biome,
-      seed: TERRAIN_SEED,
-      chunkSize: CHUNK_SIZE,
-      radius: STREAM_RADIUS,
-      lodStep: LOD_STEP,
-      viewDistance: VIEW_DISTANCE,
-      tileSize: TILE_SIZE
-    });
 
-    this.player = new Player(this.partition);
-    this.spawnPoint = this.#chooseSpawn();
-    const spawnPx = Math.floor(this.spawnPoint.x / PLANCK_METRES);
-    const spawnPz = Math.floor(this.spawnPoint.z / PLANCK_METRES);
-    this.streamer.update(spawnPx, spawnPz);
-    this.streamChunkX = Math.floor(spawnPx / CHUNK_SIZE);
-    this.streamChunkZ = Math.floor(spawnPz / CHUNK_SIZE);
-    this.streamLodX = Math.round(spawnPx / LOD_STEP);
-    this.streamLodZ = Math.round(spawnPz / LOD_STEP);
-    this.player.spawn(this.spawnPoint.x, this.spawnPoint.z, wrapAngle(INITIAL_YAW + Math.PI));
+    // Base layer: binary occupancy on the grid, plus physics.
+    this.world = new IslandWorld();
+    this.store = this.world.store;
+    this.physics = new PhysicsWorld(this.store);
+    this.player = new Player(this.physics);
+    this.spawnPoint = this.world.spawn;
+    this.player.spawn(
+      this.spawnPoint.x,
+      this.spawnPoint.y,
+      this.spawnPoint.z,
+      wrapAngle(INITIAL_YAW + Math.PI)
+    );
 
     this.canvas = document.createElement('canvas');
     this.root.replaceChildren(this.canvas);
     this.viewport = new Viewport(this.canvas);
-    this.renderer = new MixelRenderer(this.viewport.gl);
-    this.pendingTerrainTiles = new Set(this.streamer.dirtyTiles);
+    this.renderer = new BoxelRenderer(this.viewport.gl);
+    this.renderer.setStaticParticles(this.world.particles);
 
     this.camera = new PerspectiveCamera({
       target: this.#cameraTarget(),
@@ -86,22 +52,24 @@ export class Game {
       near: 0.05,
       far: 64
     });
-    this.cameraBlocked = (x, y, z) => this.partition.isOccupied(
-      Math.floor(x / PLANCK_METRES),
-      Math.floor(y / PLANCK_METRES),
-      Math.floor(z / PLANCK_METRES)
-    );
+    this.cameraBlocked = (x, y, z) => this.world.solidAt(x, y, z);
     this.camera.update(this.#cameraTarget(), 0, this.cameraBlocked);
 
     this.avatar = null;
     this.inputEnabled = false;
     this.jumpQueued = false;
+    this.keys = new Set();
     this.stickPointer = null;
     this.stickX = 0;
     this.stickY = 0;
     this.lookPointer = null;
     this.lastLookX = 0;
     this.lastLookY = 0;
+    this.stepMs = 0;
+    this.hits = 0;
+    this.fps = 0;
+    this.hudTime = 0;
+    this.hud = document.getElementById('hud');
 
     this.avatarButton = document.getElementById('avatarButton');
     this.#bindInput();
@@ -130,72 +98,6 @@ export class Game {
     return [this.player.x, this.player.y + CAMERA_TARGET_HEIGHT, this.player.z];
   }
 
-  /** Nearest gentle heightmap point to the start position. */
-  #chooseSpawn() {
-    const noise = this.streamer.noise;
-    const startX = Math.floor(START_X / PLANCK_METRES);
-    const startZ = Math.floor(START_Z / PLANCK_METRES);
-    const step = Math.round(1.28 * PLANCKS_PER_METRE);
-    const reach = 8;
-    let best = { x: START_X, z: START_Z, score: Infinity };
-    for (let dz = -reach; dz <= reach; dz++) {
-      for (let dx = -reach; dx <= reach; dx++) {
-        const px = startX + dx * step;
-        const pz = startZ + dz * step;
-        const height = this.biome.heightAt(px, pz, noise);
-        if (height <= 0) continue;
-        let slope = 0;
-        for (const [ox, oz] of [[step, 0], [-step, 0], [0, step], [0, -step]])
-          slope += Math.abs(this.biome.heightAt(px + ox, pz + oz, noise) - height);
-        const score = slope * 10 + Math.hypot(px - startX, pz - startZ) * 0.05;
-        if (score < best.score)
-          best = { x: (px + 0.5) * PLANCK_METRES, z: (pz + 0.5) * PLANCK_METRES, score };
-      }
-    }
-    return { x: best.x, z: best.z };
-  }
-
-  /** Repack and upload only the terrain tiles whose leaves changed. */
-  #processTerrainTiles(budgetMs) {
-    if (this.pendingTerrainTiles.size === 0) return;
-    const px = Math.floor(this.player.x / PLANCK_METRES);
-    const pz = Math.floor(this.player.z / PLANCK_METRES);
-    const start = performance.now();
-    while (this.pendingTerrainTiles.size > 0) {
-      let bestKey = null;
-      let bestDistance = Infinity;
-      for (const key of this.pendingTerrainTiles) {
-        const [tx, tz] = key.split(',').map(Number);
-        const dx = (tx + 0.5) * TILE_SIZE - px;
-        const dz = (tz + 0.5) * TILE_SIZE - pz;
-        const distance = dx * dx + dz * dz;
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestKey = key;
-        }
-      }
-      const [tx, tz] = bestKey.split(',').map(Number);
-      const minX = tx * TILE_SIZE;
-      const minZ = tz * TILE_SIZE;
-      const mixels = new MixelPacker(this.partition, {
-        bounds: {
-          minX, maxX: minX + TILE_SIZE,
-          minY: 0, maxY: this.biome.maxHeight,
-          minZ, maxZ: minZ + TILE_SIZE
-        }
-      }).pack();
-      this.renderer.setTerrainTile(bestKey, mixels);
-      this.pendingTerrainTiles.delete(bestKey);
-      if (performance.now() - start >= budgetMs) break;
-    }
-  }
-
-  /** Send the avatar's Mixels to the shared Mixel renderer. */
-  #updateCharacterMixels() {
-    const visible = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
-    this.renderer.setDynamicMixels(visible ? this.avatar.mixels : []);
-  }
-
   #selectAvatar(avatar) {
     const previous = this.avatar;
     this.avatar = avatar;
@@ -206,62 +108,80 @@ export class Game {
     this.inputEnabled = false;
     this.#clearInput();
     this.avatarButton.hidden = true;
+    if (this.hud) this.hud.hidden = true;
   }
 
   #onPickerEnter() {
     this.inputEnabled = true;
     this.avatarButton.hidden = false;
+    if (this.hud) this.hud.hidden = false;
   }
 
   #tick(time) {
     const deltaSeconds = Math.min((time - this.lastTime) / 1000, 0.1);
     this.lastTime = time;
     this.viewport.resize();
+    if (!this.inputEnabled) {
+      requestAnimationFrame(this.frame);
+      return;
+    }
 
     if (!this.inputEnabled) this.jumpQueued = false;
     const input = this.inputEnabled
       ? this.#readInput()
       : { x: 0, z: 0, run: false, jump: false };
-    this.player.update(deltaSeconds, input);
+    this.player.control(deltaSeconds, input);
+
+    const stepStarted = performance.now();
+    const events = this.physics.step(deltaSeconds);
+    const stepElapsed = performance.now() - stepStarted;
+    this.stepMs = this.stepMs === 0 ? stepElapsed : this.stepMs * 0.9 + stepElapsed * 0.1;
+    this.hits = events.length;
+
+    this.player.afterStep(deltaSeconds);
     this.jumpQueued = false;
 
     if (this.player.y < -2) {
-      this.player.spawn(this.spawnPoint.x, this.spawnPoint.z, wrapAngle(this.camera.yaw + Math.PI));
+      this.player.spawn(
+        this.spawnPoint.x,
+        this.spawnPoint.y,
+        this.spawnPoint.z,
+        wrapAngle(this.camera.yaw + Math.PI)
+      );
     }
-    this.#updateStreaming();
-    this.#processTerrainTiles(TERRAIN_PACK_BUDGET_MS);
 
     this.camera.update(this.#cameraTarget(), deltaSeconds, this.cameraBlocked);
     if (this.avatar) this.avatar.update(deltaSeconds, this.player);
-    this.#updateCharacterMixels();
+    const showAvatar = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
+    this.renderer.setDynamicBoxels(showAvatar ? this.avatar.boxels : []);
     this.renderer.render(this.camera, this.viewport);
+
+    if (deltaSeconds > 0) this.fps = this.fps === 0 ? 1 / deltaSeconds : this.fps * 0.9 + (1 / deltaSeconds) * 0.1;
+    this.hudTime = time;
+    if (time - (this.lastHudTime ?? -Infinity) >= 200) {
+      this.lastHudTime = time;
+      this.#updateHud(showAvatar);
+    }
     requestAnimationFrame(this.frame);
   }
 
-  #updateStreaming() {
-    const px = Math.floor(this.player.x / PLANCK_METRES);
-    const pz = Math.floor(this.player.z / PLANCK_METRES);
-    const chunkX = Math.floor(px / CHUNK_SIZE);
-    const chunkZ = Math.floor(pz / CHUNK_SIZE);
-    const lodX = Math.round(px / LOD_STEP);
-    const lodZ = Math.round(pz / LOD_STEP);
-    if (chunkX === this.streamChunkX && chunkZ === this.streamChunkZ
-      && lodX === this.streamLodX && lodZ === this.streamLodZ) return;
-    this.streamer.update(px, pz);
-    this.streamChunkX = chunkX;
-    this.streamChunkZ = chunkZ;
-    this.streamLodX = lodX;
-    this.streamLodZ = lodZ;
-    for (const key of this.streamer.removedTiles) {
-      this.renderer.removeTerrainTile(key);
-      this.pendingTerrainTiles.delete(key);
-    }
-    for (const key of this.streamer.dirtyTiles) this.pendingTerrainTiles.add(key);
+  #updateHud(showAvatar) {
+    if (!this.hud) return;
+    const drawn = this.world.particles.count + (showAvatar ? this.avatar.boxels.length : 0);
+    this.hud.textContent = `boxels ${this.store.fullCount.toLocaleString()}`
+      + `\ndrawn ${drawn.toLocaleString()} · ${this.store.pageCount.toLocaleString()} pages`
+      + `\nstep ${this.stepMs.toFixed(3)} ms · hits ${this.hits}`
+      + `\n${Math.round(this.fps)} fps`;
   }
 
   #readInput() {
     let moveX = this.stickX;
     let moveZ = this.stickY;
+    const keys = this.keys;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
     let worldX = 0;
     let worldZ = 0;
     const magnitude = Math.hypot(moveX, moveZ);
@@ -277,13 +197,14 @@ export class Game {
     return {
       x: worldX,
       z: worldZ,
-      run: false,
+      run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
       jump: this.jumpQueued
     };
   }
 
   #clearInput() {
     this.jumpQueued = false;
+    this.keys.clear();
     this.#resetStick();
     this.lookPointer = null;
   }
@@ -314,6 +235,17 @@ export class Game {
   #bindInput() {
     window.addEventListener('blur', () => this.#clearInput());
 
+    window.addEventListener('keydown', event => {
+      if (!this.inputEnabled) return;
+      this.keys.add(event.code);
+      if (event.code === 'Space') {
+        if (!event.repeat) this.jumpQueued = true;
+        event.preventDefault();
+      }
+      if (event.code.startsWith('Arrow')) event.preventDefault();
+    });
+    window.addEventListener('keyup', event => this.keys.delete(event.code));
+
     const stick = document.getElementById('stick');
     stick.addEventListener('pointerdown', event => {
       if (!this.inputEnabled || event.pointerType !== 'touch') return;
@@ -333,14 +265,15 @@ export class Game {
     }
 
     document.getElementById('jump').addEventListener('pointerdown', event => {
-      if (!this.inputEnabled || event.pointerType !== 'touch') return;
+      if (!this.inputEnabled) return;
       event.preventDefault();
       this.jumpQueued = true;
     });
 
     const canvas = this.canvas;
     canvas.addEventListener('pointerdown', event => {
-      if (!this.inputEnabled || this.lookPointer !== null || event.pointerType !== 'touch') return;
+      if (!this.inputEnabled || this.lookPointer !== null) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
       this.lookPointer = event.pointerId;
       this.lastLookX = event.clientX;
       this.lastLookY = event.clientY;
@@ -362,6 +295,11 @@ export class Game {
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
       canvas.addEventListener(type, stopLook);
     }
+    canvas.addEventListener('wheel', event => {
+      if (!this.inputEnabled) return;
+      event.preventDefault();
+      this.camera.dolly(event.deltaY > 0 ? 1.08 : 0.92);
+    }, { passive: false });
 
     this.avatarButton.addEventListener('click', () => {
       if (!this.picker.isOpen) this.picker.open();
