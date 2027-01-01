@@ -212,9 +212,6 @@ export class Game {
       return;
     }
 
-    // Stream the live chunk grid with the time the rest of the frame leaves.
-    const streamBudget = Math.max(0, deadline - performance.now() - this.simMs - this.drawMs);
-    this.world.update(this.player.x, this.player.z, streamBudget);
     const simStarted = performance.now();
     const input = this.#readInput();
     if (!this.hintDismissed && (input.x !== 0 || input.z !== 0 || input.jump)) {
@@ -250,11 +247,19 @@ export class Game {
       );
     }
 
+    const simElapsed = performance.now() - simStarted;
+    this.simMs = this.simMs === 0 ? simElapsed : this.simMs * 0.9 + simElapsed * 0.1;
+
+    // Stream the live chunk grid around where the avatar is now, with the
+    // time the rest of the frame leaves. Planning after the physics step
+    // keeps the drawn chunks and the next physics step on the avatar's own
+    // chunk: no one-frame fall back to the blurred far grid at the avatar.
+    const streamBudget = Math.max(0, deadline - performance.now() - this.simMs - this.drawMs);
+    this.world.update(this.player.x, this.player.z, streamBudget);
+
     this.camera.update(this.#cameraTarget(), TICK_SECONDS, this.cameraBlocked);
     if (this.avatar) this.avatar.update(TICK_SECONDS, this.player);
     const showAvatar = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
-    const simElapsed = performance.now() - simStarted;
-    this.simMs = this.simMs === 0 ? simElapsed : this.simMs * 0.9 + simElapsed * 0.1;
     // Detail and blur radiate from the avatar; the avatar always keeps its
     // full 1 cm resolution and stays sharp.
     this.renderer.setFocus(this.player.x, this.player.y + 0.9, this.player.z);
