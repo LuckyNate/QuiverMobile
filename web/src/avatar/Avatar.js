@@ -3,19 +3,21 @@
  *
  * The GLB is loaded with Three's loader only for its skinned pose and
  * animation clips. The posed mesh marks occupied 1 cm surface cells and
- * writes them into a small RGBA volume (1 cm voxels): R, G, B are the
- * material colour and A is the cell size in cm (1 = surface cell). The
- * volume is built in the avatar's own space, straight ahead and not
- * rotated, so it never changes when the body walks or turns. The renderer
- * moves and turns the volume in its shader, which keeps the body still
- * between pose changes. A pose is only re-sampled when the animation moves
- * on by a fixed step (VOXEL_FRAMES_PER_SECOND), not every tick. The walk
- * and run clips play at the speed that keeps the planted foot on the
- * ground: their foot speed is measured once from the foot bones, and the
- * clip time scale is the player's real speed over that measured speed, so
- * the steps move with the floor instead of skating. The
- * character scales to 1.76 m tall and keeps the BoxelEngine clothing
- * colour controls.
+ * writes them into a small byte volume (1 cm voxels): 0 is empty and
+ * 1..N is the material index, whose colour (RGB) comes from the avatar
+ * palette. The volume is built in the avatar's own space, straight ahead
+ * and not rotated, so it never changes when the body walks or turns. The
+ * renderer moves and turns the volume in its shader, which keeps the body
+ * still between pose changes. Each pose frame is voxelized only once and
+ * kept as a compact cell list in a cache; every later visit to the same
+ * frame just copies that list into the shader volume. A warm-up pass bakes
+ * the rest of the frames in small slices in the background, so walking
+ * and running only swap pre-baked poses. The walk and run clips play at
+ * the speed that keeps the planted foot on the ground: their foot speed is
+ * measured once from the foot bones, and the clip time scale is the
+ * player's real speed over that measured speed, so the steps move with the
+ * floor instead of skating. The character scales to 1.76 m tall and keeps
+ * the BoxelEngine clothing colour controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -46,8 +48,13 @@ const RUN_SPEED_THRESHOLD = 4.1;
 const FOOT_OFFSET_CELLS = 0.5;
 const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
-/** Animation samples per second baked into the voxel volume (2 ticks each). */
-const VOXEL_FRAMES_PER_SECOND = 15;
+/** Pose frames baked per second of clip time, per state. */
+const POSE_SAMPLE_RATES = Object.freeze({ idle: 10, walk: 30, run: 30, jump: 30 });
+/** Clip order for the background warm-up pass (the states used most first). */
+const WARM_STATES = Object.freeze(['walk', 'run', 'jump', 'idle']);
+/** Material colours the avatar shader can hold. */
+const AVATAR_PALETTE_SIZE = 32;
+const EMPTY_CELLS = new Uint32Array(0);
 /** Steps per walk or run clip used to measure how fast the planted foot moves. */
 const STRIDE_SAMPLES = 120;
 /** A foot is planted while its bone stays this close to the clip's lowest foot point. */
@@ -82,14 +89,25 @@ export class Avatar {
     this.state = 'idle';
     this.vertex = new THREE.Vector3();
     /**
-     * 1 cm voxel volume for the shader: RGBA bytes, x fastest, then y, then
-     * z. ox, oy, oz are the local cell corner of the box, in avatar cells.
+     * 1 cm voxel volume for the shader: one byte per cell (0 = empty,
+     * 1..N = material index), x fastest, then y, then z. ox, oy, oz are the
+     * local cell corner of the box, in avatar cells. palette holds the
+     * material colours as RGB floats (AVATAR_PALETTE_SIZE x 3).
      */
-    this.volume = { data: new Uint8Array(0), nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0, count: 0, version: 0 };
+    this.palette = new Float32Array(AVATAR_PALETTE_SIZE * 3);
+    this.volume = {
+      data: new Uint8Array(0), nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0,
+      count: 0, version: 0, palette: this.palette
+    };
     this.splatCount = 0;
-    // Pose key of the volume (state, frame step, colour revision).
+    // Pose key of the volume (state and frame step).
     this.frameKey = '';
-    this.colourRevision = 0;
+    // Baked pose frames: key 'state:frame' -> compact frame object.
+    this.poseCache = new Map();
+    this.warmState = 0;
+    this.warmFrame = 0;
+    this.warmDone = false;
+    this.probeMixer = null;
     // Reused voxel grid buffers.
     this.gridCells = 0;
     this.surfMat = new Uint8Array(0);
@@ -97,6 +115,7 @@ export class Avatar {
     this.touched = new Int32Array(0);
 
     this.#buildGeometry();
+    this.#syncPalette();
     this.#buildAnimations(gltf.animations);
 
     this.actions.idle.play();
@@ -162,12 +181,25 @@ export class Avatar {
 
     if (indices.length === 0 || this.meshes.length === 0 || this.materials.length === 0)
       throw new Error('Unsupported avatar geometry or materials');
-    if (this.materials.length > 255) throw new Error('Unsupported avatar material count');
+    if (this.materials.length > AVATAR_PALETTE_SIZE) throw new Error('Unsupported avatar material count');
 
     this.triangles = new Int32Array(indices);
     this.triangleMaterials = new Uint8Array(triangleMaterials);
     this.worldPositions = new Float64Array(vertexCount * 3);
     this.localPositions = new Float64Array(vertexCount * 3);
+  }
+
+  /** Write the current material colours into the palette as RGB floats. */
+  #syncPalette() {
+    const palette = this.palette;
+    palette.fill(0);
+    const count = Math.min(this.materials.length, AVATAR_PALETTE_SIZE);
+    for (let i = 0; i < count; i++) {
+      const colour = this.materials[i].current;
+      palette[i * 3] = ((colour >> 16) & 255) / 255;
+      palette[i * 3 + 1] = ((colour >> 8) & 255) / 255;
+      palette[i * 3 + 2] = (colour & 255) / 255;
+    }
   }
 
   #buildAnimations(animations = []) {
@@ -303,15 +335,76 @@ export class Avatar {
     }
     this.mixer.update(deltaSeconds);
 
-    // Hold each sampled pose for a fixed time. Between steps the volume
-    // stays as it is: the shader moves and turns it, so walking and turning
-    // never rebuild it and the body does not shimmer.
+    // Show the pose frame for this clip time. A frame is voxelized once;
+    // later visits copy the cached cell list into the shader volume, so
+    // walking and running only swap pre-baked poses.
     const action = this.actions[desiredState];
-    const frame = Math.floor(Math.max(0, action.time) * VOXEL_FRAMES_PER_SECOND);
-    const key = `${desiredState}:${frame}:${this.colourRevision}`;
+    const rate = POSE_SAMPLE_RATES[desiredState];
+    const frames = this.#frameCount(desiredState);
+    const frame = Math.min(frames - 1, Math.floor(Math.max(0, action.time) * rate));
+    const key = `${desiredState}:${frame}`;
     if (key === this.frameKey) return;
     this.frameKey = key;
 
+    let baked = this.poseCache.get(key);
+    if (!baked) {
+      baked = this.#sampleCompact();
+      this.poseCache.set(key, baked);
+    }
+    this.#writeVolume(baked);
+  }
+
+  /** Number of pose frames in one clip at its state sample rate. */
+  #frameCount(state) {
+    const duration = this.clips[state].duration;
+    return Math.max(1, Math.ceil(duration * POSE_SAMPLE_RATES[state] - 1e-6));
+  }
+
+  /**
+   * Bake uncached pose frames in the background for up to budgetMs. The
+   * bones are put back on the main animation before returning. At least one
+   * frame is baked per call while work remains.
+   */
+  warm(budgetMs = 0) {
+    if (this.warmDone || !(budgetMs > 0)) return;
+    const started = performance.now();
+    if (!this.probeMixer) this.probeMixer = new THREE.AnimationMixer(this.source);
+    const probe = this.probeMixer;
+    let baked = 0;
+    while (!this.warmDone) {
+      if (this.warmState >= WARM_STATES.length) {
+        this.warmDone = true;
+        break;
+      }
+      const state = WARM_STATES[this.warmState];
+      const frames = this.#frameCount(state);
+      if (this.warmFrame >= frames) {
+        this.warmState++;
+        this.warmFrame = 0;
+        continue;
+      }
+      const key = `${state}:${this.warmFrame}`;
+      if (!this.poseCache.has(key)) {
+        probe.stopAllAction();
+        probe.clipAction(this.clips[state]).reset().play();
+        probe.setTime(this.warmFrame / POSE_SAMPLE_RATES[state]);
+        this.source.updateMatrixWorld(true);
+        this.poseCache.set(key, this.#sampleCompact());
+        baked++;
+      }
+      this.warmFrame++;
+      if (baked > 0 && performance.now() - started >= budgetMs) break;
+    }
+    if (baked > 0) {
+      // The probe moved the bones: put the main animation pose back.
+      probe.stopAllAction();
+      this.mixer.update(0);
+      this.source.updateMatrixWorld(true);
+    }
+  }
+
+  /** Sample the current pose into avatar local cells and voxelize it. */
+  #sampleCompact() {
     const { minY } = this.#samplePose();
     const cellScale = this.scale / AVATAR_CELL_METRES;
     const world = this.worldPositions;
@@ -322,14 +415,37 @@ export class Avatar {
       local[offset + 1] = (world[offset + 1] - minY) * cellScale + FOOT_OFFSET_CELLS;
       local[offset + 2] = world[offset + 2] * cellScale;
     }
+    return this.#voxelize();
+  }
 
-    this.#voxelize();
+  /** Copy a baked pose frame into the shader byte volume. */
+  #writeVolume(frame) {
+    const { nx, ny, nz, ox, oy, oz, count, cells } = frame;
+    const total = nx * ny * nz;
+    const volume = this.volume;
+    if (volume.data.length < total) volume.data = new Uint8Array(Math.ceil(total * 1.2));
+    const data = volume.data;
+    data.fill(0, 0, total);
+    for (let i = 0; i < count; i++) {
+      const packed = cells[i];
+      data[packed & 0xffffff] = packed >>> 24;
+    }
+    volume.nx = nx;
+    volume.ny = ny;
+    volume.nz = nz;
+    volume.ox = ox;
+    volume.oy = oy;
+    volume.oz = oz;
+    volume.count = count;
+    volume.version++;
+    this.splatCount = count;
   }
 
   /**
    * Occupied 1 cm surface cells of the posed avatar: a cell is occupied when
-   * a posed triangle touches it. Each cell becomes one RGBA texel in the
-   * volume (colour + size 1). The cell takes the material of the touching
+   * a posed triangle touches it. Returns a compact frame: box origin and
+   * size plus one packed entry per occupied cell (material index in the top
+   * byte, grid index below). The cell takes the material of the touching
    * triangle with the largest weight (triangle area over distance to the
    * cell). Interior cells are not stored: the surface shell is closed, and
    * the splat shader stops at the first occupied cell along each ray.
@@ -349,9 +465,7 @@ export class Avatar {
       if (z > maxVz) maxVz = z;
     }
     if (!(maxVx >= minVx)) {
-      this.splatCount = 0;
-      this.volume.count = 0;
-      return;
+      return { nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0, count: 0, cells: EMPTY_CELLS };
     }
     const minIx = Math.floor(minVx), maxIx = Math.floor(maxVx);
     const minIy = Math.floor(minVy), maxIy = Math.floor(maxVy);
@@ -360,6 +474,7 @@ export class Avatar {
     const ny = maxIy - minIy + 1;
     const nz = maxIz - minIz + 1;
     const cells = nx * ny * nz;
+    if (cells > 0xffffff) throw new Error('Avatar pose is too large to voxelize');
 
     if (this.gridCells < cells) {
       this.gridCells = Math.ceil(cells * 1.2);
@@ -480,33 +595,14 @@ export class Avatar {
       }
     }
 
-    const size = cells * 4;
-    const volume = this.volume;
-    if (volume.data.length < size) volume.data = new Uint8Array(Math.ceil(size * 1.2));
-    const data = volume.data;
-    data.fill(0, 0, size);
+    const packed = new Uint32Array(touchCount);
     for (let i = 0; i < touchCount; i++) {
       const g = touched[i];
-      const material = this.materials[surfMat[g] - 1];
-      const colour = material.current;
-      const at = g * 4;
-      data[at] = (colour >> 16) & 255;
-      data[at + 1] = (colour >> 8) & 255;
-      data[at + 2] = colour & 255;
-      data[at + 3] = 1;
+      packed[i] = ((surfMat[g] << 24) | g) >>> 0;
       surfWeight[g] = 0;
       surfMat[g] = 0;
     }
-
-    volume.nx = nx;
-    volume.ny = ny;
-    volume.nz = nz;
-    volume.ox = minIx;
-    volume.oy = minIy;
-    volume.oz = minIz;
-    volume.count = touchCount;
-    volume.version++;
-    this.splatCount = touchCount;
+    return { nx, ny, nz, ox: minIx, oy: minIy, oz: minIz, count: touchCount, cells: packed };
   }
 
   /** Current colour of a clothing group as #rrggbb, or null when absent. */
@@ -526,12 +622,12 @@ export class Avatar {
       const colour = original.map((value, i) => wrapColour(target[i] + value - reference[i]));
       material.current = (colour[0] << 16) | (colour[1] << 8) | colour[2];
     }
-    this.colourRevision++;
+    this.#syncPalette();
   }
 
   resetColors() {
     for (const material of this.materials) material.current = material.original;
-    this.colourRevision++;
+    this.#syncPalette();
   }
 
   dispose() {
@@ -539,6 +635,11 @@ export class Avatar {
     this.volume.count = 0;
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.source);
+    if (this.probeMixer) {
+      this.probeMixer.stopAllAction();
+      this.probeMixer.uncacheRoot(this.source);
+    }
+    this.poseCache.clear();
     this.source.traverse(object => {
       if (!object.isMesh) return;
       object.geometry?.dispose();
