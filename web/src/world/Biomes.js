@@ -15,16 +15,21 @@
  * surface kind, and the colour of that kind in `surfaces` is the boxel
  * colour. When no rule matches, defaultSurface is the kind.
  *
- * DEFAULT_BIOME is the Meadow Hills biome of the 0.1.0 MVP: rolling grass
- * hills, sand in the lowest hollows, rock on the high ground, and rare pale
- * and pink flower dots.
+ * The world has nine land biomes in a 3 x 3 grid (each 1 km square, see
+ * WorldGrid.js) and one ocean recipe. All nine land biomes share the meadow
+ * height shape, so their borders have no cliffs; at this first pass they
+ * differ only in grass colour. The ocean is flat water.
+ *
+ * The octave growth (lacunarity) is 2 so every noise octave tiles the
+ * 6 km x 3 km world exactly.
  */
 
 const layer = (amplitude, frequency, offsetX = 0, offsetZ = 0) =>
   Object.freeze({ amplitude, frequency, offsetX, offsetZ });
 const rule = (surface, test = {}) => Object.freeze({ surface, ...test });
 
-export const DEFAULT_BIOME = Object.freeze({
+/** Meadow Hills: the shared height shape of every land biome. */
+const MEADOW = Object.freeze({
   name: 'Meadow Hills',
   seed: 0x51ed270b,
   /** Ground height in 2 cm cells (boxels). */
@@ -39,7 +44,7 @@ export const DEFAULT_BIOME = Object.freeze({
   /** Fractal noise: octave count, falloff per octave and frequency growth. */
   octaves: 3,
   persistence: 0.5,
-  lacunarity: 2.03,
+  lacunarity: 2,
   /** Surface kinds (0xRRGGBB): flat colour of the top boxel of a column. */
   surfaces: Object.freeze({
     grass: 0x5c9444,
@@ -67,8 +72,57 @@ export const DEFAULT_BIOME = Object.freeze({
   grainLevels: 56
 });
 
+/** A land biome: the meadow shape with its own name and grass colour. */
+const landBiome = (name, grass) => Object.freeze({
+  ...MEADOW,
+  name,
+  surfaces: Object.freeze({ ...MEADOW.surfaces, grass })
+});
+
+/**
+ * The nine land biomes in the 3 x 3 grid, row by row from low z to high z
+ * and west to east. First pass: only the grass colour differs.
+ */
+export const LAND_BIOMES = Object.freeze([
+  landBiome('Straw Hills', 0xb3b24a),
+  landBiome('Lime Downs', 0x8fbf4d),
+  landBiome('Fern Bank', 0x4e9b47),
+  landBiome('Sage Flats', 0x8fa86a),
+  landBiome('Meadow Hills', 0x5c9444),
+  landBiome('Pine Rise', 0x2f7d4f),
+  landBiome('Olive Dale', 0x7e8c3a),
+  landBiome('Mint Verge', 0x6fbf8f),
+  landBiome('Teal Moss', 0x3f8f8a)
+]);
+
+/** Open Ocean: flat water, 8 cm above the lowest cell. */
+export const OCEAN_BIOME = Object.freeze({
+  name: 'Open Ocean',
+  seed: MEADOW.seed,
+  minHeight: 4,
+  maxHeight: 4,
+  baseHeight: 4,
+  broad: layer(0, 0.0028),
+  hills: layer(0, 0.011, 37.1, -19.7),
+  fine: layer(0, 0.06, 5.3, 9.1),
+  octaves: 1,
+  persistence: 0.5,
+  lacunarity: 2,
+  surfaces: Object.freeze({ water: 0x2a6b9e }),
+  defaultSurface: 'water',
+  surfaceRules: Object.freeze([]),
+  earthColour: 0x234b6b,
+  spawnMinHeight: 4,
+  spawnMaxHeight: 4,
+  grainMin: 190,
+  grainLevels: 30
+});
+
+/** The default biome: the middle land biome, where the player spawns. */
+export const DEFAULT_BIOME = LAND_BIOMES[4];
+
 /** Every biome recipe the world can use. */
-export const BIOMES = Object.freeze([DEFAULT_BIOME]);
+export const BIOMES = Object.freeze([...LAND_BIOMES, OCEAN_BIOME]);
 
 /** Look up a biome recipe by name; no name gives the default biome. */
 export function biomeByName(name) {
