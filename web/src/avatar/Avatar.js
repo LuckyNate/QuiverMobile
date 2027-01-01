@@ -9,7 +9,11 @@
  * rotated, so it never changes when the body walks or turns. The renderer
  * moves and turns the volume in its shader, which keeps the body still
  * between pose changes. A pose is only re-sampled when the animation moves
- * on by a fixed step (VOXEL_FRAMES_PER_SECOND), not every tick. The
+ * on by a fixed step (VOXEL_FRAMES_PER_SECOND), not every tick. The walk
+ * and run clips play at the speed that keeps the planted foot on the
+ * ground: their foot speed is measured once from the foot bones, and the
+ * clip time scale is the player's real speed over that measured speed, so
+ * the steps move with the floor instead of skating. The
  * character scales to 1.76 m tall and keeps the BoxelEngine clothing
  * colour controls.
  */
@@ -44,6 +48,14 @@ const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
 /** Animation samples per second baked into the voxel volume (2 ticks each). */
 const VOXEL_FRAMES_PER_SECOND = 15;
+/** Steps per walk or run clip used to measure how fast the planted foot moves. */
+const STRIDE_SAMPLES = 120;
+/** A foot is planted while its bone stays this close to the clip's lowest foot point. */
+const STRIDE_PLANT_LIFT_METRES = 0.025;
+/** Foot speeds used when an avatar has no foot bones to measure. */
+const FALLBACK_STRIDE_SPEEDS = Object.freeze({ idle: 0, walk: 1.6, run: 4.4 });
+const MIN_LOCOMOTION_TIME_SCALE = 0.3;
+const MAX_LOCOMOTION_TIME_SCALE = 4;
 
 const loader = new GLTFLoader();
 
@@ -57,47 +69,6 @@ function clothingGroup(name) {
   return null;
 }
 
-function separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, ux, uy, uz) {
-  const radius = CELL_HALF * (Math.abs(ux) + Math.abs(uy) + Math.abs(uz));
-  const p0 = v0x * ux + v0y * uy + v0z * uz;
-  const p1 = v1x * ux + v1y * uy + v1z * uz;
-  const p2 = v2x * ux + v2y * uy + v2z * uz;
-  return Math.min(p0, p1, p2) > radius || Math.max(p0, p1, p2) < -radius;
-}
-
-/** True when triangle (ia, ib, ic) touches the unit cell cube around (cx, cy, cz). */
-function triangleTouchesCell(vertices, ia, ib, ic, cx, cy, cz) {
-  const a = ia * 3;
-  const b = ib * 3;
-  const c = ic * 3;
-  const v0x = vertices[a] - cx, v0y = vertices[a + 1] - cy, v0z = vertices[a + 2] - cz;
-  const v1x = vertices[b] - cx, v1y = vertices[b + 1] - cy, v1z = vertices[b + 2] - cz;
-  const v2x = vertices[c] - cx, v2y = vertices[c + 1] - cy, v2z = vertices[c + 2] - cz;
-
-  // The caller walks only cells inside the triangle's cell bounding box, so
-  // the cell and triangle ranges already overlap on all three axes.
-  const e0x = v1x - v0x, e0y = v1y - v0y, e0z = v1z - v0z;
-  const e1x = v2x - v1x, e1y = v2y - v1y, e1z = v2z - v1z;
-  const e2x = v0x - v2x, e2y = v0y - v2y, e2z = v0z - v2z;
-
-  const nx = e0y * e1z - e0z * e1y;
-  const ny = e0z * e1x - e0x * e1z;
-  const nz = e0x * e1y - e0y * e1x;
-  const planeDistance = nx * v0x + ny * v0y + nz * v0z;
-  const planeRadius = CELL_HALF * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz));
-  if (planeDistance > planeRadius || planeDistance < -planeRadius) return false;
-
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, 0, e0z, -e0y)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, -e0z, 0, e0x)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, e0y, -e0x, 0)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, 0, e1z, -e1y)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, -e1z, 0, e1x)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, e1y, -e1x, 0)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, 0, e2z, -e2y)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, -e2z, 0, e2x)) return false;
-  if (separatedOnAxis(v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z, e2y, -e2x, 0)) return false;
-  return true;
-}
 
 export class Avatar {
   constructor(gltf, id, name = '') {
@@ -134,6 +105,7 @@ export class Avatar {
     const span = bounds.maxY - bounds.minY;
     if (!Number.isFinite(span) || span <= 0) throw new Error('Avatar has an invalid height');
     this.scale = AVATAR_HEIGHT_METRES / span;
+    this.strideSpeeds = this.#measureStrideSpeeds();
   }
 
   static async load(id, name = '') {
@@ -199,6 +171,7 @@ export class Avatar {
   }
 
   #buildAnimations(animations = []) {
+    this.clips = {};
     for (const state of STATES) {
       const clip = animations.find(animation => animation.name.toLowerCase().endsWith(`_${state}`));
       if (!clip) throw new Error(`Avatar is missing its ${state} animation`);
@@ -208,7 +181,66 @@ export class Avatar {
         action.clampWhenFinished = true;
       }
       this.actions[state] = action;
+      this.clips[state] = clip;
     }
+  }
+
+  /**
+   * Ground speed each walk and run clip was authored for: the median speed
+   * at which a planted foot (one bone near the clip's lowest foot point)
+   * slides backwards in the clip, scaled to metres per second. Time scaling
+   * the clip by player.speed / this speed keeps the planted foot still on
+   * the ground.
+   */
+  #measureStrideSpeeds() {
+    const speeds = { ...FALLBACK_STRIDE_SPEEDS };
+    const feet = [];
+    this.source.traverse(object => {
+      if (object.isBone && /^Foot.?[LR]$/.test(object.name)) feet.push(object);
+    });
+    if (feet.length < 2) return speeds;
+    const point = new THREE.Vector3();
+    for (const state of ['walk', 'run']) {
+      const clip = this.clips[state];
+      const probe = new THREE.AnimationMixer(this.source);
+      probe.clipAction(clip).play();
+      const dt = clip.duration / STRIDE_SAMPLES;
+      const rows = [];
+      let groundY = Infinity;
+      for (let i = 0; i < STRIDE_SAMPLES; i++) {
+        probe.setTime(i * dt);
+        this.source.updateMatrixWorld(true);
+        const row = new Float64Array(feet.length * 2);
+        for (let f = 0; f < feet.length; f++) {
+          feet[f].getWorldPosition(point);
+          if (point.y < groundY) groundY = point.y;
+          row[f * 2] = point.y;
+          row[f * 2 + 1] = point.z;
+        }
+        rows.push(row);
+      }
+      probe.stopAllAction();
+      probe.uncacheRoot(this.source);
+      const lift = STRIDE_PLANT_LIFT_METRES / this.scale;
+      const samples = [];
+      for (let i = 0; i < STRIDE_SAMPLES; i++) {
+        const a = rows[i];
+        const b = rows[(i + 1) % STRIDE_SAMPLES];
+        for (let f = 0; f < feet.length; f++) {
+          if (a[f * 2] - groundY > lift || b[f * 2] - groundY > lift) continue;
+          samples.push(((a[f * 2 + 1] - b[f * 2 + 1]) * this.scale) / dt);
+        }
+      }
+      if (samples.length === 0) continue;
+      samples.sort((x, y) => x - y);
+      const speed = samples[samples.length >> 1];
+      if (Number.isFinite(speed) && speed > 0.2) speeds[state] = speed;
+    }
+    // The probe clips moved the bones; put the idle pose back on the main mixer.
+    this.actions.idle.reset().play();
+    this.mixer.update(0);
+    this.source.updateMatrixWorld(true);
+    return speeds;
   }
 
   /** Evaluate every skinned vertex into avatar-local metres. */
@@ -258,6 +290,16 @@ export class Avatar {
       const speed = JUMP_SPEED_METRES_PER_SECOND;
       const descent = Math.max(0, Math.min(1, (speed - player.vy) / (2 * speed)));
       this.actions.jump.time = JUMP_TAKEOFF_TIME + descent * (JUMP_LANDING_TIME - JUMP_TAKEOFF_TIME);
+    }
+    // Sync the step cycle to the ground: the clip plays at the player's real
+    // speed over the speed its planted foot was authored for.
+    const strideSpeed = this.strideSpeeds[desiredState];
+    if (strideSpeed > 0) {
+      const timeScale = player.speed / strideSpeed;
+      this.actions[desiredState].timeScale = Math.max(
+        MIN_LOCOMOTION_TIME_SCALE,
+        Math.min(MAX_LOCOMOTION_TIME_SCALE, timeScale)
+      );
     }
     this.mixer.update(deltaSeconds);
 
@@ -332,7 +374,15 @@ export class Avatar {
     let touchCount = 0;
 
     const triangles = this.triangles;
+    const circle = 0;
     const triangleMaterials = this.triangleMaterials;
+    // Triangle / cell separating axes, filled once per triangle.
+    const axisX = new Float64Array(9);
+    const axisY = new Float64Array(9);
+    const axisZ = new Float64Array(9);
+    const axisMin = new Float64Array(9);
+    const axisMax = new Float64Array(9);
+    const axisRadius = new Float64Array(9);
     for (let t = 0; t < triangles.length; t += 3) {
       const ia = triangles[t];
       const ib = triangles[t + 1];
@@ -342,11 +392,12 @@ export class Avatar {
       const bx = vertices[b], by = vertices[b + 1], bz = vertices[b + 2];
       const cx = vertices[c], cy = vertices[c + 1], cz = vertices[c + 2];
 
-      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-      const nxv = e1y * e2z - e1z * e2y;
-      const nyv = e1z * e2x - e1x * e2z;
-      const nzv = e1x * e2y - e1y * e2x;
+      const e0x = bx - ax, e0y = by - ay, e0z = bz - az;
+      const e1x = cx - bx, e1y = cy - by, e1z = cz - bz;
+      const e2x = ax - cx, e2y = ay - cy, e2z = az - cz;
+      const nxv = e0y * e1z - e0z * e1y;
+      const nyv = e0z * e1x - e0x * e1z;
+      const nzv = e0x * e1y - e0y * e1x;
       const normalLength = Math.hypot(nxv, nyv, nzv);
       if (!(normalLength > 1e-12)) continue;
       const area = 0.5 * normalLength;
@@ -354,6 +405,41 @@ export class Avatar {
       const centreY = (ay + by + cy) / 3;
       const centreZ = (az + bz + cz) / 3;
       const material = triangleMaterials[t / 3] + 1;
+
+      // The caller walks only cells inside the triangle's cell bounding box,
+      // so the cell and triangle ranges already overlap on all three axes.
+      // Everything that depends on the triangle alone is worked out here; in
+      // the cell loop only the cell centre is left to project.
+      const planeOffset = nxv * ax + nyv * ay + nzv * az;
+      const planeRadius = CELL_HALF * (Math.abs(nxv) + Math.abs(nyv) + Math.abs(nzv));
+      for (let edge = 0; edge < 3; edge++) {
+        const ex = edge === 0 ? e0x : edge === 1 ? e1x : e2x;
+        const ey = edge === 0 ? e0y : edge === 1 ? e1y : e2y;
+        const ez = edge === 0 ? e0z : edge === 1 ? e1z : e2z;
+        for (let axis = 0; axis < 3; axis++) {
+          let ux = 0, uy = 0, uz = 0;
+          if (axis === 0) {
+            uy = ez;
+            uz = -ey;
+          } else if (axis === 1) {
+            ux = -ez;
+            uz = ex;
+          } else {
+            ux = ey;
+            uy = -ex;
+          }
+          const k = edge * 3 + axis;
+          const pa = ax * ux + ay * uy + az * uz;
+          const pb = bx * ux + by * uy + bz * uz;
+          const pc = cx * ux + cy * uy + cz * uz;
+          axisX[k] = ux;
+          axisY[k] = uy;
+          axisZ[k] = uz;
+          axisMin[k] = Math.min(pa, pb, pc);
+          axisMax[k] = Math.max(pa, pb, pc);
+          axisRadius[k] = CELL_HALF * (Math.abs(ux) + Math.abs(uy) + Math.abs(uz));
+        }
+      }
 
       const x0 = Math.floor(Math.min(ax, bx, cx));
       const x1 = Math.max(x0, Math.floor(Math.max(ax, bx, cx) - COORD_EPSILON));
@@ -369,7 +455,18 @@ export class Avatar {
           const rowBase = lz * slice + ly * nx - minIx;
           for (let ix = x0; ix <= x1; ix++) {
             const px = ix + 0.5, py = iy + 0.5, pz = iz + 0.5;
-            if (!triangleTouchesCell(vertices, ia, ib, ic, px, py, pz)) continue;
+            const planeDistance = planeOffset - (nxv * px + nyv * py + nzv * pz);
+            if (planeDistance > planeRadius || planeDistance < -planeRadius) continue;
+            let inside = true;
+            for (let k = 0; k < 9; k++) {
+              const s = axisX[k] * px + axisY[k] * py + axisZ[k] * pz;
+              const radius = axisRadius[k];
+              if (axisMin[k] - s > radius || axisMax[k] - s < -radius) {
+                inside = false;
+                break;
+              }
+            }
+            if (!inside) continue;
             const g = rowBase + ix;
             const dx = px - centreX, dy = py - centreY, dz = pz - centreZ;
             const weight = area / (0.05 + dx * dx + dy * dy + dz * dz);
