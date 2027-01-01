@@ -2,12 +2,16 @@
  * Avatar — a Quaternius character from the BoxelEngine avatar set.
  *
  * The GLB is loaded with Three's loader only for its skinned pose and
- * animation clips. Each frame the posed mesh marks occupied 1 cm surface
- * cells and writes them into a small RGBA volume (1 cm voxels): R, G, B are
- * the material colour and A is the cell size in cm (1 = surface cell).
- * The renderer uploads the volume as a 3D texture and the splat shader
- * ray-marches it. The character scales to 1.76 m tall and keeps the
- * BoxelEngine clothing colour controls.
+ * animation clips. The posed mesh marks occupied 1 cm surface cells and
+ * writes them into a small RGBA volume (1 cm voxels): R, G, B are the
+ * material colour and A is the cell size in cm (1 = surface cell). The
+ * volume is built in the avatar's own space, straight ahead and not
+ * rotated, so it never changes when the body walks or turns. The renderer
+ * moves and turns the volume in its shader, which keeps the body still
+ * between pose changes. A pose is only re-sampled when the animation moves
+ * on by a fixed step (VOXEL_FRAMES_PER_SECOND), not every tick. The
+ * character scales to 1.76 m tall and keeps the BoxelEngine clothing
+ * colour controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -38,6 +42,8 @@ const RUN_SPEED_THRESHOLD = 4.1;
 const FOOT_OFFSET_CELLS = 0.5;
 const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
+/** Animation samples per second baked into the voxel volume (2 ticks each). */
+const VOXEL_FRAMES_PER_SECOND = 15;
 
 const loader = new GLTFLoader();
 
@@ -104,9 +110,15 @@ export class Avatar {
     this.actions = {};
     this.state = 'idle';
     this.vertex = new THREE.Vector3();
-    /** 1 cm voxel volume for the shader: RGBA bytes, x fastest, then y, then z. */
-    this.volume = { data: new Uint8Array(0), nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0, count: 0 };
+    /**
+     * 1 cm voxel volume for the shader: RGBA bytes, x fastest, then y, then
+     * z. ox, oy, oz are the local cell corner of the box, in avatar cells.
+     */
+    this.volume = { data: new Uint8Array(0), nx: 0, ny: 0, nz: 0, ox: 0, oy: 0, oz: 0, count: 0, version: 0 };
     this.splatCount = 0;
+    // Pose key of the volume (state, frame step, colour revision).
+    this.frameKey = '';
+    this.colourRevision = 0;
     // Reused voxel grid buffers.
     this.gridCells = 0;
     this.surfMat = new Uint8Array(0);
@@ -232,7 +244,7 @@ export class Avatar {
     this.state = state;
   }
 
-  /** Advance the pose and write 1 cm surface cells into the voxel volume. */
+  /** Advance the animation and re-sample the 1 cm volume on each frame step. */
   update(deltaSeconds, player) {
     const desiredState = !player.grounded
       ? 'jump'
@@ -249,24 +261,27 @@ export class Avatar {
     }
     this.mixer.update(deltaSeconds);
 
+    // Hold each sampled pose for a fixed time. Between steps the volume
+    // stays as it is: the shader moves and turns it, so walking and turning
+    // never rebuild it and the body does not shimmer.
+    const action = this.actions[desiredState];
+    const frame = Math.floor(Math.max(0, action.time) * VOXEL_FRAMES_PER_SECOND);
+    const key = `${desiredState}:${frame}:${this.colourRevision}`;
+    if (key === this.frameKey) return;
+    this.frameKey = key;
+
     const { minY } = this.#samplePose();
     const cellScale = this.scale / AVATAR_CELL_METRES;
-    const cos = Math.cos(player.facing);
-    const sin = Math.sin(player.facing);
     const world = this.worldPositions;
     const local = this.localPositions;
     for (let offset = 0; offset < world.length; offset += 3) {
-      const x = world[offset] * cellScale;
-      const z = world[offset + 2] * cellScale;
-      local[offset] = cos * x + sin * z;
+      // Avatar space: straight ahead, feet on the ground, 1 cm cells.
+      local[offset] = world[offset] * cellScale;
       local[offset + 1] = (world[offset + 1] - minY) * cellScale + FOOT_OFFSET_CELLS;
-      local[offset + 2] = -sin * x + cos * z;
+      local[offset + 2] = world[offset + 2] * cellScale;
     }
 
-    const originX = Math.round(player.x / AVATAR_CELL_METRES);
-    const originY = Math.round(player.y / AVATAR_CELL_METRES);
-    const originZ = Math.round(player.z / AVATAR_CELL_METRES);
-    this.#voxelize(originX, originY, originZ);
+    this.#voxelize();
   }
 
   /**
@@ -277,7 +292,7 @@ export class Avatar {
    * cell). Interior cells are not stored: the surface shell is closed, and
    * the splat shader stops at the first occupied cell along each ray.
    */
-  #voxelize(originX, originY, originZ) {
+  #voxelize() {
     const vertices = this.localPositions;
     let minVx = Infinity, maxVx = -Infinity;
     let minVy = Infinity, maxVy = -Infinity;
@@ -390,10 +405,11 @@ export class Avatar {
     volume.nx = nx;
     volume.ny = ny;
     volume.nz = nz;
-    volume.ox = originX + minIx;
-    volume.oy = originY + minIy;
-    volume.oz = originZ + minIz;
+    volume.ox = minIx;
+    volume.oy = minIy;
+    volume.oz = minIz;
     volume.count = touchCount;
+    volume.version++;
     this.splatCount = touchCount;
   }
 
@@ -414,10 +430,12 @@ export class Avatar {
       const colour = original.map((value, i) => wrapColour(target[i] + value - reference[i]));
       material.current = (colour[0] << 16) | (colour[1] << 8) | colour[2];
     }
+    this.colourRevision++;
   }
 
   resetColors() {
     for (const material of this.materials) material.current = material.original;
+    this.colourRevision++;
   }
 
   dispose() {
