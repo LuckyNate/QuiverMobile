@@ -18,6 +18,12 @@
  * the outer ring of the window and the prefetch ring build across ticks
  * from update() within the budget the game gives it.
  *
+ * Chunk builds are fast. The height noise is smooth over 2 cells, so a
+ * chunk samples it on a coarse grid (every 2 cells) and fills the cells
+ * between by bilinear interpolation (upsampling). Coarse grids are kept in
+ * a noise cache by chunk, so a chunk built again later reuses its grid. A
+ * flat biome (the ocean) has a constant height and needs no noise at all.
+ *
  * Each live chunk holds its 2 cm column data (height, colour, brightness)
  * for the renderer, which uploads each live chunk into its own atlas layer.
  * Chunks not yet built are simply absent from the live map; the player is
@@ -51,11 +57,13 @@ import {
   heightAt,
   surfaceColourAt,
   brightnessAt,
+  noiseHeight,
+  clampHeight,
   EARTH_COLOUR,
   MAX_HEIGHT
 } from './Heightfield.js';
 import { DEFAULT_BIOME } from './Biomes.js';
-import { biomeAt, SPAWN_CELL_X, SPAWN_CELL_Z } from './WorldGrid.js';
+import { biomeAt, wrapCell, SPAWN_CELL_X, SPAWN_CELL_Z } from './WorldGrid.js';
 
 export const CHUNK_CELLS = 400;
 export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
@@ -70,6 +78,12 @@ export const GROUND_DEPTH = 4;
 export const VIEW_METRES = 64;
 export const CACHE_LIMIT = 40;
 export const FAR_SAMPLE_LIMIT = 80000;
+/** Height noise is sampled every 2 cells and interpolated in between. */
+export const NOISE_STEP = 2;
+/** Coarse noise samples per chunk side: 400 / 2 + 1. */
+export const NOISE_SPAN = CHUNK_CELLS / NOISE_STEP + 1;
+/** Coarse noise grids kept in the noise cache for chunks built again. */
+export const NOISE_CACHE_LIMIT = 48;
 
 export const EARTH_R = ((EARTH_COLOUR >> 16) & 255) / 255;
 export const EARTH_G = ((EARTH_COLOUR >> 8) & 255) / 255;
@@ -80,11 +94,19 @@ const chunkKey = (cx, cz) => `${cx},${cz}`;
 /** Start a chunk build job: allocate its five column arrays, row 0 pending. */
 function createChunkJob(cx, cz) {
   const total = CHUNK_CELLS * CHUNK_CELLS;
+  const ox = cx * CHUNK_CELLS;
+  const oz = cz * CHUNK_CELLS;
+  const corner = wrapCell(ox, oz);
   return {
     cx, cz,
-    ox: cx * CHUNK_CELLS,
-    oz: cz * CHUNK_CELLS,
-    biome: biomeAt(cx * CHUNK_CELLS, cz * CHUNK_CELLS),
+    ox,
+    oz,
+    // Canonical corner cell on the torus: where the noise grid starts.
+    wx0: corner.x,
+    wz0: corner.z,
+    biome: biomeAt(ox, oz),
+    noiseGrid: null,
+    gridRow: 0,
     height: new Int16Array(total),
     colourR: new Uint8Array(total),
     colourG: new Uint8Array(total),
@@ -94,24 +116,67 @@ function createChunkJob(cx, cz) {
   };
 }
 
-/** Fill rows of a chunk job from the heightfield. Returns true when done. */
-function stepChunkJob(job, budgetMs) {
+/**
+ * Advance a chunk job for budgetMs. Returns true when the chunk is done.
+ *
+ * The goal is a coarse noise grid: every NOISE_STEP cells it samples the
+ * height noise, and the chunk rows fill in between by bilinear
+ * interpolation. A cached grid from the noise cache skips the sampling.
+ * A flat biome has one height for every cell and samples no noise.
+ */
+function stepChunkJob(job, budgetMs, cachedGrid = null) {
   const biome = job.biome;
+  const flat = biome.minHeight === biome.maxHeight;
   const started = performance.now();
-  const ox = job.ox;
   const height = job.height;
   const colourR = job.colourR;
   const colourG = job.colourG;
   const colourB = job.colourB;
   const brightness = job.brightness;
+  const span = NOISE_SPAN;
+  if (!flat) {
+    if (job.noiseGrid === null) {
+      job.noiseGrid = cachedGrid || new Float32Array(span * span);
+      job.gridRow = cachedGrid ? span : 0;
+    }
+    const noise = job.noiseGrid;
+    while (job.gridRow < span) {
+      const gz = job.gridRow++;
+      const wz = job.wz0 + gz * NOISE_STEP;
+      const gRow = gz * span;
+      for (let gx = 0; gx < span; gx++) {
+        noise[gRow + gx] = noiseHeight(job.wx0 + gx * NOISE_STEP, wz, biome);
+      }
+      if (performance.now() - started >= budgetMs) return false;
+    }
+  }
+  const flatHeight = flat ? clampHeight(biome.baseHeight, biome) : 0;
+  const noise = job.noiseGrid;
+  const ox = job.ox;
   while (job.row < CHUNK_CELLS) {
     const lz = job.row++;
     const iz = job.oz + lz;
     const row = lz * CHUNK_CELLS;
+    const g0 = (lz >> 1) * span;
+    const g1 = g0 + span;
+    const vz = (lz & 1) * 0.5;
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       const ix = ox + lx;
       const idx = row + lx;
-      const top = heightAt(ix, iz, biome);
+      let top;
+      if (flat) {
+        top = flatHeight;
+      } else {
+        const gx = lx >> 1;
+        const ux = (lx & 1) * 0.5;
+        const a = noise[g0 + gx];
+        const b = noise[g0 + gx + 1];
+        const c = noise[g1 + gx];
+        const d = noise[g1 + gx + 1];
+        const near = a + (b - a) * ux;
+        const far = c + (d - c) * ux;
+        top = clampHeight(near + (far - near) * vz, biome);
+      }
       const surface = surfaceColourAt(ix, iz, top, biome);
       height[idx] = top;
       colourR[idx] = (surface >> 16) & 255;
@@ -149,6 +214,9 @@ export class StreamingWorld {
     this.heightfield = { heightAt, surfaceColourAt, brightnessAt };
     this.chunks = new Map();
     this.cache = new Map();
+    // Coarse noise grids by canonical chunk corner, so a rebuilt chunk
+    // skips sampling the height noise again.
+    this.noiseCache = new Map();
     this.jobs = [];
     // Chunks the avatar bounding box currently intersects: the only chunks
     // that take part in walking physics. 1, 2 or 4 chunks, never more.
@@ -245,6 +313,23 @@ export class StreamingWorld {
     return iy < top && iy >= top - GROUND_DEPTH;
   }
 
+  /** Coarse noise grid kept for this job, or null when it is not cached. */
+  #cachedNoise(job) {
+    return this.noiseCache.get(`${job.wx0},${job.wz0}`) || null;
+  }
+
+  /** Keep a finished job's coarse noise grid for a later rebuild. */
+  #keepNoise(job) {
+    const grid = job.noiseGrid;
+    if (!grid) return;
+    const key = `${job.wx0},${job.wz0}`;
+    if (this.noiseCache.has(key)) return;
+    this.noiseCache.set(key, grid);
+    while (this.noiseCache.size > NOISE_CACHE_LIMIT) {
+      this.noiseCache.delete(this.noiseCache.keys().next().value);
+    }
+  }
+
   /**
    * Build every missing chunk in the 3 x 3 around the avatar in one go:
    * from the cache when it is there, else straight from its job. The
@@ -269,7 +354,8 @@ export class StreamingWorld {
         if (index < 0) continue;
         const job = this.jobs[index];
         this.jobs.splice(index, 1);
-        stepChunkJob(job, Infinity);
+        stepChunkJob(job, Infinity, this.#cachedNoise(job));
+        this.#keepNoise(job);
         this.chunks.set(key, finishChunkJob(job));
       }
     }
@@ -422,8 +508,9 @@ export class StreamingWorld {
       const remaining = buildUntil - performance.now();
       if (remaining <= 0) break;
       const job = this.jobs[0];
-      const done = stepChunkJob(job, remaining);
+      const done = stepChunkJob(job, remaining, this.#cachedNoise(job));
       if (done) {
+        this.#keepNoise(job);
         const key = chunkKey(job.cx, job.cz);
         const chunk = finishChunkJob(job);
         if (this.windowKeys.has(key)) {
