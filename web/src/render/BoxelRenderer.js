@@ -29,6 +29,7 @@
  */
 import { BOXEL_METRES } from '../base/constants.js';
 import { heightAt, surfaceColourAt, brightnessAt } from '../world/Heightfield.js';
+import { biomeAt } from '../world/WorldGrid.js';
 import { CHUNK_CELLS } from '../world/StreamingWorld.js';
 import { splatLook } from './SplatLook.js';
 import { SplatObjects } from './SplatObjects.js';
@@ -368,7 +369,7 @@ export class BoxelRenderer {
    * once; each later rebuild spreads its rows across draws within budgetMs
    * while the old grid keeps drawing, then swaps in when every row is done.
    */
-  #updateFarHeight(world, budgetMs) {
+  #updateFarHeight(budgetMs) {
     const fx = this.focus[0];
     const fz = this.focus[2];
     const focusCellX = Math.round(fx / BOXEL_METRES);
@@ -386,7 +387,6 @@ export class BoxelRenderer {
         focusCellZ,
         centreX: fx,
         centreZ: fz,
-        biome: world.biome,
         row: 0,
         immediate: this.farCentreX === null
       };
@@ -394,7 +394,6 @@ export class BoxelRenderer {
     const job = this.farJob;
     const data = this.farData;
     const colours = this.farColourData;
-    const biome = job.biome;
     const nearCells = Math.round(FAR_NEAR_METRES / BOXEL_METRES);
     const started = performance.now();
     while (job.row < FAR_TEX) {
@@ -420,6 +419,7 @@ export class BoxelRenderer {
           for (let sx = 0; sx < k; sx++) {
             const ox = Math.floor((sx + 0.5) * FAR_STEP_CELLS / k) - FAR_STEP_CELLS / 2;
             const ix = cx + ox;
+            const biome = biomeAt(ix, iz);
             const h = heightAt(ix, iz, biome);
             const bright = brightnessAt(ix, iz, biome);
             const surface = surfaceColourAt(ix, iz, h, biome);
@@ -490,7 +490,7 @@ export class BoxelRenderer {
     const world = this.world;
     if (world) {
       this.#uploadAtlas(world);
-      this.#updateFarHeight(world, farBudgetMs);
+      this.#updateFarHeight(farBudgetMs);
     }
     const volume = this.avatarVolume;
     if (volume) this.#uploadAvatar(volume);
