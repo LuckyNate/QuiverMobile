@@ -42,7 +42,7 @@ const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
 export class Game {
   constructor(root) {
-    if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be a HTML element');
+    if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be an HTML element');
     this.root = root;
 
     // Base layer: terrain world, walking physics, player body.
