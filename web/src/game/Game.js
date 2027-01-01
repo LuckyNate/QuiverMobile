@@ -207,8 +207,11 @@ export class Game {
     this.viewport.resize();
     const deadline = tickStart + TICK_MS - FRAME_RESERVE_MS;
     if (!this.inputEnabled) {
-      // Keep building the drawing window behind the picker.
-      this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now()));
+      // Keep building the drawing window behind the picker, and pre-bake the
+      // avatar poses with part of the frame.
+      const warmReserve = this.avatar ? 12 : 0;
+      this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now() - warmReserve));
+      if (this.avatar) this.avatar.warm(Math.max(0, Math.min(12, deadline - performance.now())));
       return;
     }
 
@@ -272,6 +275,11 @@ export class Game {
     this.renderer.render(this.camera, this.viewport, farBudget);
     const drawElapsed = performance.now() - drawStarted;
     this.drawMs = this.drawMs === 0 ? drawElapsed : this.drawMs * 0.9 + drawElapsed * 0.1;
+    // Pre-bake the remaining avatar poses while the player stands still, so
+    // a bake never competes with a moving frame.
+    if (this.avatar && this.player.speed < 0.08) {
+      this.avatar.warm(Math.max(0, Math.min(4, deadline - performance.now())));
+    }
 
     if (this.map.isOpen) this.map.render(this.player.x, this.player.z);
     if (++this.hudTicks >= HUD_TICKS) {
