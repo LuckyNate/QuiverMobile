@@ -364,8 +364,11 @@ uniform float uMaxPoint;
 uniform float uFalloff;
 uniform float uSoftness;
 uniform highp sampler3D uAvatar; // RGBA8: colour + cell size (1 cm cells)
-uniform vec3 uAvatarOrigin;      // volume origin in 1 cm cells
+uniform vec3 uAvatarPos;         // avatar origin (local cell zero) in world 1 cm cells
+uniform vec3 uAvatarMin;         // local corner cell of the stored box
 uniform vec3 uAvatarDims;
+uniform float uAvatarCos;        // facing turn cos/sin (world -> local)
+uniform float uAvatarSin;
 
 const float BELL_EDGE = 0.01831564;
 
@@ -386,25 +389,37 @@ void main() {
   vec4 nearClip = uInvViewProjection * vec4(ndc, -1.0, 1.0);
   vec4 farClip = uInvViewProjection * vec4(ndc, 1.0, 1.0);
   vec3 dir = normalize(farClip.xyz / farClip.w - nearClip.xyz / nearClip.w);
-  vec3 oc = uEye * 100.0;
-  vec3 dc = dir * 100.0;
+  // Turn the ray into the avatar's own cell space (origin at the feet, the
+  // body straight ahead). The stored volume never turns, only this ray does.
+  vec3 ocWorld = uEye * 100.0 - uAvatarPos;
+  vec3 dcWorld = dir * 100.0;
+  vec3 oc = vec3(
+    uAvatarCos * ocWorld.x - uAvatarSin * ocWorld.z,
+    ocWorld.y,
+    uAvatarSin * ocWorld.x + uAvatarCos * ocWorld.z
+  );
+  vec3 dc = vec3(
+    uAvatarCos * dcWorld.x - uAvatarSin * dcWorld.z,
+    dcWorld.y,
+    uAvatarSin * dcWorld.x + uAvatarCos * dcWorld.z
+  );
   vec3 invDc = vec3(
     abs(dc.x) > 1e-6 ? 1.0 / dc.x : 1e20,
     abs(dc.y) > 1e-6 ? 1.0 / dc.y : 1e20,
     abs(dc.z) > 1e-6 ? 1.0 / dc.z : 1e20
   );
-  vec3 ta = (uAvatarOrigin - oc) * invDc;
-  vec3 tb = (uAvatarOrigin + uAvatarDims - oc) * invDc;
+  vec3 ta = (uAvatarMin - oc) * invDc;
+  vec3 tb = (uAvatarMin + uAvatarDims - oc) * invDc;
   vec3 tminv = min(ta, tb);
   vec3 tmaxv = max(ta, tb);
   float tA0 = max(max(tminv.x, tminv.y), max(tminv.z, 0.02));
   float tA1 = min(min(tmaxv.x, tmaxv.y), tmaxv.z);
   if (tA1 > tA0 && tA0 < 1e6) {
-    ivec3 originI = ivec3(uAvatarOrigin);
+    ivec3 minI = ivec3(uAvatarMin);
     ivec3 dimsI = ivec3(uAvatarDims);
     float t = tA0 + 1e-4;
     vec3 pos = oc + dc * t;
-    ivec3 cell = clamp(ivec3(floor(pos)), originI, originI + dimsI - ivec3(1));
+    ivec3 cell = clamp(ivec3(floor(pos)), minI, minI + dimsI - ivec3(1));
     ivec3 stepI = ivec3(dc.x > 0.0 ? 1 : -1, dc.y > 0.0 ? 1 : -1, dc.z > 0.0 ? 1 : -1);
     vec3 tDelta = vec3(
       abs(dc.x) > 1e-6 ? abs(1.0 / dc.x) : 1e20,
@@ -418,13 +433,18 @@ void main() {
     );
     for (int i = 0; i < 256; i++) {
       if (t > tA1) break;
-      ivec3 local = cell - originI;
+      ivec3 local = cell - minI;
       if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, dimsI))) break;
       vec4 vox = texelFetch(uAvatar, local, 0);
       int a255 = int(floor(vox.a * 255.0 + 0.5));
       if (a255 > 0) {
         float cellSize = a255 > 1 ? 2.0 : 1.0;
-        vec3 centreM = (vec3(cell) + cellSize * 0.5) * 0.01;
+        vec3 lc = vec3(cell) + cellSize * 0.5;
+        vec3 centreM = (uAvatarPos + vec3(
+          uAvatarCos * lc.x + uAvatarSin * lc.z,
+          lc.y,
+          -uAvatarSin * lc.x + uAvatarCos * lc.z
+        )) * 0.01;
         vec4 clip = uViewProjection * vec4(centreM, 1.0);
         if (clip.w > 0.001) {
           vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * uResolution;
