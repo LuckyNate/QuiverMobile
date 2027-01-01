@@ -146,7 +146,8 @@ export class BoxelRenderer {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-    this.avatarDims = [0, 0, 0];
+    // Texture capacity in cells: grows in powers of two, never shrinks.
+    this.avatarCapacity = [0, 0, 0];
 
     // Layer index -> chunk key currently stored in that layer ('' = empty).
     this.atlasLayers = new Array(ATLAS_LAYERS).fill('');
@@ -470,21 +471,34 @@ export class BoxelRenderer {
     this.farJob = null;
   }
 
-  /** Upload the avatar volume when it changed size or position. */
+  /**
+   * Upload the avatar volume into its 3D texture. The texture is sized to
+   * powers of two that hold the volume and only grows when a pose needs
+   * more room. A pose that changes the volume size from tick to tick then
+   * never reallocates the texture (which can flicker on some GPUs); only
+   * the used corner gets new texels. The shader reads just the volume dims.
+   */
   #uploadAvatar(volume) {
     if (!volume) return;
     const gl = this.gl;
     const { nx, ny, nz, data } = volume;
     if (nx <= 0 || ny <= 0 || nz <= 0) return;
-    const bytes = nx * ny * nz * 4;
     gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (this.avatarDims[0] !== nx || this.avatarDims[1] !== ny || this.avatarDims[2] !== nz) {
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
-      this.avatarDims = [nx, ny, nz];
-    } else {
-      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, bytes));
+    const cap = this.avatarCapacity;
+    if (cap[0] < nx || cap[1] < ny || cap[2] < nz) {
+      let growX = Math.max(16, cap[0]);
+      let growY = Math.max(16, cap[1]);
+      let growZ = Math.max(16, cap[2]);
+      while (growX < nx) growX *= 2;
+      while (growY < ny) growY *= 2;
+      while (growZ < nz) growZ *= 2;
+      cap[0] = growX;
+      cap[1] = growY;
+      cap[2] = growZ;
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, growX, growY, growZ, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
+    gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, nx * ny * nz * 4));
   }
 
   /** Draw one frame for the camera and viewport, with budgetMs for far grid rows. */
