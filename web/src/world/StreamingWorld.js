@@ -13,9 +13,10 @@
  * chunk that holds the player. One chunk is 8 m by 8 m (400 x 400 cells).
  * When the player walks across a chunk border, the chunks behind go to a
  * small cache and the missing chunks ahead are built from the heightfield
- * one per frame. Only the chunk under the avatar is built at once, so
- * physics has ground at start; the rest of the window and the prefetch ring
- * build across ticks from update() within the budget the game gives it.
+ * one per frame. The 3 x 3 chunks around the avatar are always built at
+ * once, so the ground under and beside the avatar is there when it arrives;
+ * the outer ring of the window and the prefetch ring build across ticks
+ * from update() within the budget the game gives it.
  *
  * Each live chunk holds its 2 cm column data (height, colour, brightness)
  * for the renderer, which uploads each live chunk into its own atlas layer.
@@ -61,6 +62,8 @@ export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
 /** Live drawing chunks around the player's chunk: 5 x 5 (reaches 16 m+). */
 export const CHUNK_RADIUS = 2;
 export const CHUNK_SPAN = CHUNK_RADIUS * 2 + 1;
+/** Chunks around the avatar built at once, never over ticks: the inner 3 x 3. */
+export const AVATAR_RADIUS = 1;
 /** Ring just outside the drawing window, built ahead into the cache. */
 export const PREFETCH_RADIUS = 3;
 export const GROUND_DEPTH = 4;
@@ -169,17 +172,10 @@ export class StreamingWorld {
     this.aimX = this.spawn.x;
     this.aimZ = this.spawn.z;
     this.#planChunks(this.spawn.x, this.spawn.z);
-    // Build only the chunk under the avatar now, so physics has ground at
-    // once. The rest of the window and the prefetch ring build over
-    // successive ticks from update().
-    const ownKey = chunkKey(this.pcX, this.pcZ);
-    const ownIndex = this.jobs.findIndex(job => chunkKey(job.cx, job.cz) === ownKey);
-    if (ownIndex >= 0) {
-      const own = this.jobs[ownIndex];
-      this.jobs.splice(ownIndex, 1);
-      stepChunkJob(own, Infinity);
-      this.chunks.set(ownKey, finishChunkJob(own));
-    }
+    // Build the 3 x 3 chunks around the avatar now, so physics and drawing
+    // have the ground at the avatar at once. The outer ring of the window
+    // and the prefetch ring build over successive ticks from update().
+    this.#buildAvatarChunks(this.spawn.x, this.spawn.z);
     this.buildMs = performance.now() - started;
   }
 
@@ -247,6 +243,36 @@ export class StreamingWorld {
     const top = this.heightAtCell(cellOfMetres(x), cellOfMetres(z));
     const iy = cellOfMetres(y);
     return iy < top && iy >= top - GROUND_DEPTH;
+  }
+
+  /**
+   * Build every missing chunk in the 3 x 3 around the avatar in one go:
+   * from the cache when it is there, else straight from its job. The
+   * chunks around the avatar never wait for later ticks.
+   */
+  #buildAvatarChunks(x, z) {
+    const pcx = Math.floor(x / CHUNK_METRES);
+    const pcz = Math.floor(z / CHUNK_METRES);
+    for (let dz = -AVATAR_RADIUS; dz <= AVATAR_RADIUS; dz++) {
+      for (let dx = -AVATAR_RADIUS; dx <= AVATAR_RADIUS; dx++) {
+        const cx = pcx + dx;
+        const cz = pcz + dz;
+        const key = chunkKey(cx, cz);
+        if (this.chunks.has(key)) continue;
+        const cached = this.cache.get(key);
+        if (cached) {
+          this.cache.delete(key);
+          this.chunks.set(key, cached);
+          continue;
+        }
+        const index = this.jobs.findIndex(job => job.cx === cx && job.cz === cz);
+        if (index < 0) continue;
+        const job = this.jobs[index];
+        this.jobs.splice(index, 1);
+        stepChunkJob(job, Infinity);
+        this.chunks.set(key, finishChunkJob(job));
+      }
+    }
   }
 
   /** The live 5 x 5 chunk square in world cells. */
@@ -385,17 +411,10 @@ export class StreamingWorld {
     this.#sortJobs();
     const started = performance.now();
     let finished = 0;
-    // The chunk under the player must exist now: finish its job in one go.
-    const ownKey = chunkKey(Math.floor(x / CHUNK_METRES), Math.floor(z / CHUNK_METRES));
-    if (!this.chunks.has(ownKey)) {
-      const own = this.jobs.find(job => chunkKey(job.cx, job.cz) === ownKey);
-      if (own) {
-        stepChunkJob(own, Infinity);
-        this.chunks.set(ownKey, finishChunkJob(own));
-        this.jobs.splice(this.jobs.indexOf(own), 1);
-        finished++;
-      }
-    }
+    // The 3 x 3 chunks around the avatar are built now, never over ticks.
+    const before = this.chunks.size;
+    this.#buildAvatarChunks(x, z);
+    finished += this.chunks.size - before;
     // Build within the frame budget, one job at a time. Window chunks go
     // into the live map; prefetched ring chunks go into the cache.
     const buildUntil = started + budgetMs;
