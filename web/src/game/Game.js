@@ -16,6 +16,7 @@ import { BoxelRenderer } from '../render/BoxelRenderer.js';
 import { StreamingWorld } from '../world/StreamingWorld.js';
 import { loadGlbObjects } from '../world/GlbObjects.js';
 import { Player } from './Player.js';
+import { WorldMap } from './WorldMap.js';
 
 const INITIAL_YAW = 0.55;
 const INITIAL_PITCH = 0.42;
@@ -115,6 +116,14 @@ export class Game {
       onOpen: () => this.#onPickerOpen(),
       onEnter: () => this.#onPickerEnter()
     });
+    this.map = new WorldMap({
+      root: document.getElementById('worldMap'),
+      canvas: document.getElementById('mapCanvas'),
+      closeButton: document.getElementById('mapClose')
+    });
+    this.mapButton = document.getElementById('mapButton');
+    this.mapButton.addEventListener('click', () => this.#toggleMap());
+    this.map.closeButton.addEventListener('click', () => this.#setMapOpen(false));
 
     this.frame = time => this.#frame(time);
     this.picker.open();
@@ -139,6 +148,8 @@ export class Game {
     this.inputEnabled = false;
     this.#clearInput();
     this.avatarButton.hidden = true;
+    this.mapButton.hidden = true;
+    this.#setMapOpen(false);
     if (this.hud) this.hud.hidden = true;
     if (this.hint) this.hint.hidden = true;
   }
@@ -146,9 +157,19 @@ export class Game {
   #onPickerEnter() {
     this.inputEnabled = true;
     this.avatarButton.hidden = false;
+    this.mapButton.hidden = false;
     if (this.hud) this.hud.hidden = false;
     // The controls label stays until the character is first controlled.
     if (this.hint) this.hint.hidden = this.hintDismissed;
+  }
+
+  #toggleMap() {
+    this.#setMapOpen(!this.map.isOpen);
+  }
+
+  #setMapOpen(open) {
+    this.map.setOpen(open);
+    if (open) this.map.render(this.player.x, this.player.z);
   }
 
   /** requestAnimationFrame clock: run one fixed tick when its 1/30 s is up. */
@@ -244,6 +265,7 @@ export class Game {
     const drawElapsed = performance.now() - drawStarted;
     this.drawMs = this.drawMs === 0 ? drawElapsed : this.drawMs * 0.9 + drawElapsed * 0.1;
 
+    if (this.map.isOpen) this.map.render(this.player.x, this.player.z);
     if (++this.hudTicks >= HUD_TICKS) {
       this.hudTicks = 0;
       this.#updateHud(showAvatar);
@@ -333,6 +355,11 @@ export class Game {
         if (!event.repeat) this.jumpBufferTicks = JUMP_BUFFER_TICKS;
         event.preventDefault();
       }
+      if (event.code === 'KeyM') {
+        if (!event.repeat) this.#toggleMap();
+        event.preventDefault();
+      }
+      if (event.code === 'Escape') this.#setMapOpen(false);
       if (event.code.startsWith('Arrow')) event.preventDefault();
     });
     window.addEventListener('keyup', event => this.keys.delete(event.code));
