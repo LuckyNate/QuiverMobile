@@ -41,9 +41,9 @@ import {
   heightAt,
   surfaceColourAt,
   brightnessAt,
-  EARTH_COLOUR,
-  MIN_HEIGHT
+  EARTH_COLOUR
 } from './Heightfield.js';
+import { DEFAULT_BIOME } from './Biomes.js';
 
 export const CHUNK_CELLS = 400;
 export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
@@ -82,7 +82,7 @@ function createChunkJob(cx, cz) {
 }
 
 /** Fill rows of a chunk job from the heightfield. Returns true when done. */
-function stepChunkJob(job, budgetMs) {
+function stepChunkJob(job, budgetMs, biome = DEFAULT_BIOME) {
   const started = performance.now();
   const ox = job.ox;
   const height = job.height;
@@ -97,13 +97,13 @@ function stepChunkJob(job, budgetMs) {
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       const ix = ox + lx;
       const idx = row + lx;
-      const top = heightAt(ix, iz);
-      const surface = surfaceColourAt(ix, iz, top);
+      const top = heightAt(ix, iz, biome);
+      const surface = surfaceColourAt(ix, iz, top, biome);
       height[idx] = top;
       colourR[idx] = (surface >> 16) & 255;
       colourG[idx] = (surface >> 8) & 255;
       colourB[idx] = surface & 255;
-      brightness[idx] = brightnessAt(ix, iz);
+      brightness[idx] = brightnessAt(ix, iz, biome);
     }
     if (performance.now() - started >= budgetMs) break;
   }
@@ -123,15 +123,16 @@ function finishChunkJob(job) {
 }
 
 /** Build a complete chunk now (tests and tools). */
-export function buildChunkData(cx, cz) {
+export function buildChunkData(cx, cz, biome = DEFAULT_BIOME) {
   const job = createChunkJob(cx, cz);
-  stepChunkJob(job, Infinity);
+  stepChunkJob(job, Infinity, biome);
   return finishChunkJob(job);
 }
 
 export class StreamingWorld {
-  constructor() {
+  constructor({ biome = DEFAULT_BIOME } = {}) {
     const started = performance.now();
+    this.biome = biome;
     this.heightfield = { heightAt, surfaceColourAt, brightnessAt };
     this.chunks = new Map();
     this.cache = new Map();
@@ -168,7 +169,7 @@ export class StreamingWorld {
     }
     this.jobs = outer;
     for (const job of inner) {
-      stepChunkJob(job, Infinity);
+      stepChunkJob(job, Infinity, this.biome);
       this.chunks.set(chunkKey(job.cx, job.cz), finishChunkJob(job));
     }
     this.buildMs = performance.now() - started;
@@ -194,7 +195,7 @@ export class StreamingWorld {
       const lz = iz - chunk.oz;
       return chunk.height[lz * CHUNK_CELLS + lx];
     }
-    return heightAt(ix, iz);
+    return heightAt(ix, iz, this.biome);
   }
 
   /**
@@ -381,7 +382,7 @@ export class StreamingWorld {
     if (!this.chunks.has(ownKey)) {
       const own = this.jobs.find(job => chunkKey(job.cx, job.cz) === ownKey);
       if (own) {
-        stepChunkJob(own, Infinity);
+        stepChunkJob(own, Infinity, this.biome);
         this.chunks.set(ownKey, finishChunkJob(own));
         this.jobs.splice(this.jobs.indexOf(own), 1);
         finished++;
@@ -394,7 +395,7 @@ export class StreamingWorld {
       const remaining = buildUntil - performance.now();
       if (remaining <= 0) break;
       const job = this.jobs[0];
-      const done = stepChunkJob(job, remaining);
+      const done = stepChunkJob(job, remaining, this.biome);
       if (done) {
         const key = chunkKey(job.cx, job.cz);
         const chunk = finishChunkJob(job);
@@ -431,27 +432,28 @@ export class StreamingWorld {
 
   /** Highest ground in a world cell region, in boxels (used by far splats). */
   sampleFar(x0, z0, size) {
-    return sampleFarNode(x0, z0, size);
+    return sampleFarNode(x0, z0, size, this.biome);
   }
 
-  /** Nearest gentle grass spot near the middle of the world. */
+  /** Nearest gentle spot in the biome's spawn height band near the middle of the world. */
   #chooseSpawn() {
+    const biome = this.biome;
     let best = { ix: 0, iz: 0, score: Infinity };
     for (let dz = -12; dz <= 12; dz++) {
       for (let dx = -12; dx <= 12; dx++) {
         const ix = dx * 30;
         const iz = dz * 30;
-        const h = heightAt(ix, iz);
-        if (h >= 40 || h <= 18) continue;
-        const slope = Math.abs(heightAt(ix + 4, iz) - h)
-          + Math.abs(heightAt(ix - 4, iz) - h)
-          + Math.abs(heightAt(ix, iz + 4) - h)
-          + Math.abs(heightAt(ix, iz - 4) - h);
+        const h = heightAt(ix, iz, biome);
+        if (h >= biome.spawnMaxHeight || h <= biome.spawnMinHeight) continue;
+        const slope = Math.abs(heightAt(ix + 4, iz, biome) - h)
+          + Math.abs(heightAt(ix - 4, iz, biome) - h)
+          + Math.abs(heightAt(ix, iz + 4, biome) - h)
+          + Math.abs(heightAt(ix, iz - 4, biome) - h);
         const score = slope * 6 + Math.hypot(dx, dz) * 0.5;
         if (score < best.score) best = { ix, iz, score };
       }
     }
-    const top = Math.max(MIN_HEIGHT, heightAt(best.ix, best.iz));
+    const top = Math.max(biome.minHeight, heightAt(best.ix, best.iz, biome));
     return {
       x: (best.ix + 0.5) * BOXEL_METRES,
       y: top * BOXEL_METRES,
@@ -465,7 +467,7 @@ export class StreamingWorld {
  * mean colour and brightness, min/max height for culling. Small nodes use
  * their corners; big nodes sample a 3 x 3 grid.
  */
-export function sampleFarNode(x0, z0, size) {
+export function sampleFarNode(x0, z0, size, biome = DEFAULT_BIOME) {
   const far = size - 1;
   const count = size >= 8 ? 3 : 2;
   let samples = 0;
@@ -484,14 +486,14 @@ export function sampleFarNode(x0, z0, size) {
       let ix;
       if (count === 2) ix = sx === 0 ? x0 : x0 + far;
       else ix = x0 + Math.floor((sx + 0.5) * size / count);
-      const top = heightAt(ix, iz);
-      const colour = surfaceColourAt(ix, iz, top);
+      const top = heightAt(ix, iz, biome);
+      const colour = surfaceColourAt(ix, iz, top, biome);
       samples++;
       sumTop += top;
       sumR += (colour >> 16) & 255;
       sumG += (colour >> 8) & 255;
       sumB += colour & 255;
-      sumBright += brightnessAt(ix, iz);
+      sumBright += brightnessAt(ix, iz, biome);
       if (top < minTop) minTop = top;
       if (top > maxTop) maxTop = top;
     }
