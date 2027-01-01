@@ -76,9 +76,12 @@ function fbm(x, z, biome, periodX = 0, periodZ = 0) {
   return value / norm;
 }
 
-/** Top ground height in boxels at a world cell column (wrapped on the torus). */
-export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
-  const { x: wx, z: wz } = wrapCell(ix, iz);
+/**
+ * Raw height noise in boxels at a world cell: no wrap, no rounding. The
+ * noise tiles on its own lattice, so a chunk build can sample it on a
+ * coarse grid that runs a little past the wrapped edge.
+ */
+export function noiseHeight(wx, wz, biome = DEFAULT_BIOME) {
   const broad = fbm(wx * biome.broad.frequency, wz * biome.broad.frequency, biome,
     biome.broad.frequency * WORLD_WIDTH_CELLS, biome.broad.frequency * WORLD_DEPTH_CELLS);
   const hills = fbm(wx * biome.hills.frequency + biome.hills.offsetX,
@@ -87,11 +90,21 @@ export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
   const fine = valueNoise(wx * biome.fine.frequency + biome.fine.offsetX,
     wz * biome.fine.frequency + biome.fine.offsetZ, biome.seed,
     biome.fine.frequency * WORLD_WIDTH_CELLS, biome.fine.frequency * WORLD_DEPTH_CELLS);
-  const h = biome.baseHeight
+  return biome.baseHeight
     + biome.broad.amplitude * (broad - 0.5)
     + biome.hills.amplitude * (hills - 0.5)
     + biome.fine.amplitude * (fine - 0.5);
+}
+
+/** Round a raw height to whole boxels and clamp it to the biome's range. */
+export function clampHeight(h, biome = DEFAULT_BIOME) {
   return Math.max(biome.minHeight, Math.min(biome.maxHeight, Math.round(h)));
+}
+
+/** Top ground height in boxels at a world cell column (wrapped on the torus). */
+export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
+  const { x: wx, z: wz } = wrapCell(ix, iz);
+  return clampHeight(noiseHeight(wx, wz, biome), biome);
 }
 
 /**
