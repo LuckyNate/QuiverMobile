@@ -351,6 +351,7 @@ export class BoxelRenderer {
     this.farZ0 = Math.round((focusCellZ - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
     const data = this.farData;
     const colours = this.farColourData;
+    const biome = world.biome;
     const nearCells = Math.round(FAR_NEAR_METRES / BOXEL_METRES);
     for (let tz = 0; tz < FAR_TEX; tz++) {
       const cz = this.farZ0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
@@ -374,9 +375,9 @@ export class BoxelRenderer {
           for (let sx = 0; sx < k; sx++) {
             const ox = Math.floor((sx + 0.5) * FAR_STEP_CELLS / k) - FAR_STEP_CELLS / 2;
             const ix = cx + ox;
-            const h = heightAt(ix, iz);
-            const bright = brightnessAt(ix, iz);
-            const surface = surfaceColourAt(ix, iz, h);
+            const h = heightAt(ix, iz, biome);
+            const bright = brightnessAt(ix, iz, biome);
+            const surface = surfaceColourAt(ix, iz, h, biome);
             hSum += h;
             brSum += bright;
             rSum += ((surface >> 16) & 255) * bright;
