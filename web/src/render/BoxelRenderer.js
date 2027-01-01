@@ -45,6 +45,8 @@ const FAR_TEX = 128;
 const FAR_STEP_CELLS = 100;
 /** Far texels this close to the focus average more samples (blur band). */
 const FAR_NEAR_METRES = 24;
+/** Default time budget for far grid work inside one draw. */
+const FAR_SLICE_MS = 2;
 
 import {
   VERTEX_SHADER, FRAGMENT_SHADER, AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER
@@ -159,6 +161,7 @@ export class BoxelRenderer {
     this.farCentreX = null;
     this.farCentreZ = null;
     this.farData = new Uint8Array(FAR_TEX * FAR_TEX);
+    this.farJob = null;
   }
 
   #compile(type, source) {
@@ -234,11 +237,22 @@ export class BoxelRenderer {
     this.objects.setVolumes(volumes);
   }
 
-  /** Upload the live chunks of the 5 x 5 window whose layer changed. */
+  /**
+   * Upload at most one pending live chunk per draw, nearest to the focus
+   * first. A chunk waiting for its turn keeps its layer cleared so the
+   * shader falls back to the far grid for that tick.
+   */
   #uploadAtlas(world) {
     const live = world.liveBoundsCells();
     const cx0 = Math.floor(live.x0 / CHUNK_CELLS);
     const cz0 = Math.floor(live.z0 / CHUNK_CELLS);
+    const focusX = this.focus[0] / BOXEL_METRES;
+    const focusZ = this.focus[2] / BOXEL_METRES;
+    let chosen = null;
+    let chosenKey = '';
+    let chosenLayer = -1;
+    let chosenDistance = Infinity;
+    const pendingLayers = [];
     for (let dz = 0; dz < ATLAS_RING; dz++) {
       for (let dx = 0; dx < ATLAS_RING; dx++) {
         const cx = cx0 + dx;
@@ -246,22 +260,36 @@ export class BoxelRenderer {
         const layer = (((cz % ATLAS_RING) + ATLAS_RING) % ATLAS_RING) * ATLAS_RING
           + (((cx % ATLAS_RING) + ATLAS_RING) % ATLAS_RING);
         const key = `${cx},${cz}`;
+        if (this.atlasLayers[layer] === key) continue;
         const chunk = world.chunks.get(key);
         if (!chunk) {
-          // Chunk not built yet: clear its layer so live samples fall back
-          // to the far grid.
-          if (this.atlasLayers[layer] !== '') {
-            this.#clearLayer(this.atlasHeight, this.atlasZeroHeight, this.gl.RED, layer);
-            this.#clearLayer(this.atlasColour, this.atlasZeroColour, this.gl.RGBA, layer);
-            this.atlasLayers[layer] = '';
-          }
+          pendingLayers.push(layer);
           continue;
         }
-        if (this.atlasLayers[layer] === key) continue;
-        this.atlasLayers[layer] = key;
-        this.#uploadChunkLayer(chunk, layer);
+        const centreX = (cx + 0.5) * CHUNK_CELLS;
+        const centreZ = (cz + 0.5) * CHUNK_CELLS;
+        const distance = (centreX - focusX) ** 2 + (centreZ - focusZ) ** 2;
+        if (distance < chosenDistance) {
+          if (chosen) pendingLayers.push(chosenLayer);
+          chosen = chunk;
+          chosenKey = key;
+          chosenLayer = layer;
+          chosenDistance = distance;
+        } else {
+          pendingLayers.push(layer);
+        }
       }
     }
+    for (const layer of pendingLayers) {
+      if (this.atlasLayers[layer] !== '') {
+        this.#clearLayer(this.atlasHeight, this.atlasZeroHeight, this.gl.RED, layer);
+        this.#clearLayer(this.atlasColour, this.atlasZeroColour, this.gl.RGBA, layer);
+        this.atlasLayers[layer] = '';
+      }
+    }
+    if (!chosen) return;
+    this.atlasLayers[chosenLayer] = chosenKey;
+    this.#uploadChunkLayer(chosen, chosenLayer);
   }
 
   /** Upload one chunk into one layer with its own box-filtered mip chain. */
@@ -334,35 +362,52 @@ export class BoxelRenderer {
     }
   }
 
-  /** Rebuild the far height grid when the focus moves far from its centre. */
-  #updateFarHeight(world) {
+  /**
+   * Keep the far grid near the focus. A grid covers 128 texels of 2 m and is
+   * rebuilt when the focus is 32 m past its centre. The first grid builds at
+   * once; each later rebuild spreads its rows across draws within budgetMs
+   * while the old grid keeps drawing, then swaps in when every row is done.
+   */
+  #updateFarHeight(world, budgetMs) {
     const fx = this.focus[0];
     const fz = this.focus[2];
-    if (this.farCentreX !== null
-      && Math.abs(fx - this.farCentreX) < 32
-      && Math.abs(fz - this.farCentreZ) < 32) return;
-    this.farCentreX = fx;
-    this.farCentreZ = fz;
-    const span = FAR_TEX * FAR_STEP_CELLS;
     const focusCellX = Math.round(fx / BOXEL_METRES);
     const focusCellZ = Math.round(fz / BOXEL_METRES);
-    // Align the grid to the step so heights stay put while walking.
-    this.farX0 = Math.round((focusCellX - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
-    this.farZ0 = Math.round((focusCellZ - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS;
+    if (this.farJob === null) {
+      if (this.farCentreX !== null
+        && Math.abs(fx - this.farCentreX) < 32
+        && Math.abs(fz - this.farCentreZ) < 32) return;
+      const span = FAR_TEX * FAR_STEP_CELLS;
+      // Align the grid to the step so heights stay put while walking.
+      this.farJob = {
+        x0: Math.round((focusCellX - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS,
+        z0: Math.round((focusCellZ - span / 2) / FAR_STEP_CELLS) * FAR_STEP_CELLS,
+        focusCellX,
+        focusCellZ,
+        centreX: fx,
+        centreZ: fz,
+        biome: world.biome,
+        row: 0,
+        immediate: this.farCentreX === null
+      };
+    }
+    const job = this.farJob;
     const data = this.farData;
     const colours = this.farColourData;
-    const biome = world.biome;
+    const biome = job.biome;
     const nearCells = Math.round(FAR_NEAR_METRES / BOXEL_METRES);
-    for (let tz = 0; tz < FAR_TEX; tz++) {
-      const cz = this.farZ0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
+    const started = performance.now();
+    while (job.row < FAR_TEX) {
+      const tz = job.row++;
+      const cz = job.z0 + Math.floor((tz + 0.5) * FAR_STEP_CELLS);
       const row = tz * FAR_TEX;
       for (let tx = 0; tx < FAR_TEX; tx++) {
-        const cx = this.farX0 + Math.floor((tx + 0.5) * FAR_STEP_CELLS);
+        const cx = job.x0 + Math.floor((tx + 0.5) * FAR_STEP_CELLS);
         // Average samples over the 2 m footprint: one flower cell or a
         // sharp sand edge blurs away instead of smearing as a 2 m block.
         // Texels near the focus use a finer grid.
-        const near = Math.abs(cx - focusCellX) <= nearCells
-          && Math.abs(cz - focusCellZ) <= nearCells;
+        const near = Math.abs(cx - job.focusCellX) <= nearCells
+          && Math.abs(cz - job.focusCellZ) <= nearCells;
         const k = near ? 4 : 2;
         let hSum = 0;
         let brSum = 0;
@@ -396,13 +441,20 @@ export class BoxelRenderer {
         colours[at + 2] = Math.round(bSum / wSum);
         colours[at + 3] = Math.round(brSum / n);
       }
+      if (!job.immediate && performance.now() - started >= budgetMs) break;
     }
+    if (job.row < FAR_TEX) return;
     const gl = this.gl;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.bindTexture(gl.TEXTURE_2D, this.farHeight);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, FAR_TEX, FAR_TEX, 0, gl.RED, gl.UNSIGNED_BYTE, data);
     gl.bindTexture(gl.TEXTURE_2D, this.farColour);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, FAR_TEX, FAR_TEX, 0, gl.RGBA, gl.UNSIGNED_BYTE, colours);
+    this.farX0 = job.x0;
+    this.farZ0 = job.z0;
+    this.farCentreX = job.centreX;
+    this.farCentreZ = job.centreZ;
+    this.farJob = null;
   }
 
   /** Upload the avatar volume when it changed size or position. */
@@ -422,8 +474,8 @@ export class BoxelRenderer {
     }
   }
 
-  /** Draw one frame for the camera and viewport. */
-  render(camera, viewport) {
+  /** Draw one frame for the camera and viewport, with budgetMs for far grid rows. */
+  render(camera, viewport, farBudgetMs = FAR_SLICE_MS) {
     const gl = this.gl;
     const canvas = viewport.canvas;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -438,7 +490,7 @@ export class BoxelRenderer {
     const world = this.world;
     if (world) {
       this.#uploadAtlas(world);
-      this.#updateFarHeight(world);
+      this.#updateFarHeight(world, farBudgetMs);
     }
     const volume = this.avatarVolume;
     if (volume) this.#uploadAvatar(volume);
