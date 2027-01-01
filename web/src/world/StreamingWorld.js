@@ -5,8 +5,9 @@
  * chunk that holds the player. One chunk is 8 m by 8 m (400 x 400 cells).
  * When the player walks across a chunk border, the chunks behind go to a
  * small cache and the missing chunks ahead are built from the heightfield
- * one per frame. The inner 3 x 3 chunks are built before play starts; the
- * outer ring builds in frame time.
+ * one per frame. Only the chunk under the avatar is built at once, so
+ * physics has ground at start; the rest of the window and the prefetch ring
+ * build across ticks from update() within the budget the game gives it.
  *
  * Each live chunk holds its 2 cm column data (height, colour, brightness)
  * for the renderer, which uploads each live chunk into its own atlas layer.
@@ -50,8 +51,6 @@ export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
 /** Live drawing chunks around the player's chunk: 5 x 5 (reaches 16 m+). */
 export const CHUNK_RADIUS = 2;
 export const CHUNK_SPAN = CHUNK_RADIUS * 2 + 1;
-/** Chunks built before play starts: the inner 3 x 3. */
-export const START_RADIUS = 1;
 /** Ring just outside the drawing window, built ahead into the cache. */
 export const PREFETCH_RADIUS = 3;
 export const GROUND_DEPTH = 4;
@@ -159,18 +158,16 @@ export class StreamingWorld {
     this.aimX = this.spawn.x;
     this.aimZ = this.spawn.z;
     this.#planChunks(this.spawn.x, this.spawn.z);
-    // Build the inner 3 x 3 chunks before play starts; the outer ring of
-    // the 5 x 5 drawing window builds in frame time once play starts.
-    const inner = [];
-    const outer = [];
-    for (const job of this.jobs) {
-      if (Math.abs(job.cx - this.pcX) <= START_RADIUS && Math.abs(job.cz - this.pcZ) <= START_RADIUS) inner.push(job);
-      else outer.push(job);
-    }
-    this.jobs = outer;
-    for (const job of inner) {
-      stepChunkJob(job, Infinity, this.biome);
-      this.chunks.set(chunkKey(job.cx, job.cz), finishChunkJob(job));
+    // Build only the chunk under the avatar now, so physics has ground at
+    // once. The rest of the window and the prefetch ring build over
+    // successive ticks from update().
+    const ownKey = chunkKey(this.pcX, this.pcZ);
+    const ownIndex = this.jobs.findIndex(job => chunkKey(job.cx, job.cz) === ownKey);
+    if (ownIndex >= 0) {
+      const own = this.jobs[ownIndex];
+      this.jobs.splice(ownIndex, 1);
+      stepChunkJob(own, Infinity, this.biome);
+      this.chunks.set(ownKey, finishChunkJob(own));
     }
     this.buildMs = performance.now() - started;
   }
