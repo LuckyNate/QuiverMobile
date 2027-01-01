@@ -8,9 +8,10 @@
  * appear.
  *
  * Heights are in boxels (2 cm each), between the biome's minHeight and
- * maxHeight. The default Meadow Hills biome has rolling grass hills, rock on
- * the high ground, sand in the hollows and rare flower dots. Top-surface
- * boxels vary in grain brightness over the biome's grain range.
+ * maxHeight. The surface kind of a column (grass, sand, rock, flower dots)
+ * comes from the biome's ordered surface rules; each kind has its colour in
+ * the biome palette. Top-surface boxels vary in grain brightness over the
+ * biome's grain range.
  */
 import { DEFAULT_BIOME } from './Biomes.js';
 
@@ -70,14 +71,27 @@ export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
   return Math.max(biome.minHeight, Math.min(biome.maxHeight, Math.round(h)));
 }
 
+/**
+ * Surface kind of a column: the first matching rule in the biome's
+ * surfaceRules. A rule can limit the top height (minHeight, maxHeight) and
+ * the column hash (minHash, maxHash). The hash is uniform in [0, 1) and
+ * depends only on the column and the biome seed.
+ */
+export function surfaceAt(ix, iz, top, biome = DEFAULT_BIOME) {
+  const hash = hash2(ix * 3 + 11, iz * 5 + 7, biome.seed);
+  for (const rule of biome.surfaceRules) {
+    if (rule.minHeight !== undefined && top < rule.minHeight) continue;
+    if (rule.maxHeight !== undefined && top > rule.maxHeight) continue;
+    if (rule.minHash !== undefined && hash <= rule.minHash) continue;
+    if (rule.maxHash !== undefined && hash >= rule.maxHash) continue;
+    return rule.surface;
+  }
+  return biome.defaultSurface;
+}
+
 /** Flat palette colour of the surface boxel: no lighting, no shadow. */
 export function surfaceColourAt(ix, iz, top, biome = DEFAULT_BIOME) {
-  if (top >= biome.rockAbove) return biome.rockColour;
-  if (top <= biome.sandBelow) return biome.sandColour;
-  const n = hash2(ix * 3 + 11, iz * 5 + 7, biome.seed);
-  if (n < biome.flowerPaleRate) return biome.flowerPaleColour;
-  if (n > 1 - biome.flowerPinkRate) return biome.flowerPinkColour;
-  return biome.grassColour;
+  return biome.surfaces[surfaceAt(ix, iz, top, biome)];
 }
 
 /** Grain brightness of the surface boxel (0..255 scale). */
