@@ -108,7 +108,8 @@ const UNIFORM_NAMES = [
 const AVATAR_UNIFORM_NAMES = [
   'uRect', 'uInvViewProjection', 'uViewProjection', 'uEye', 'uResolution',
   'uPixelScale', 'uSpread', 'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint',
-  'uFalloff', 'uSoftness', 'uAvatar', 'uAvatarOrigin', 'uAvatarDims'
+  'uFalloff', 'uSoftness', 'uAvatar', 'uAvatarPos', 'uAvatarMin', 'uAvatarDims',
+  'uAvatarCos', 'uAvatarSin'
 ];
 
 export class BoxelRenderer {
@@ -125,6 +126,9 @@ export class BoxelRenderer {
     this.world = null;
     this.focus = [0, 0, 0];
     this.avatarVolume = null;
+    this.avatarPose = { x: 0, y: 0, z: 0, cos: 1, sin: 0 };
+    this.uploadedVolume = null;
+    this.uploadedVersion = -1;
 
     // Live chunk atlas: 25 layers of 400 x 400 cells (5 x 5 chunks around
     // the player). Each chunk owns one layer, so a new chunk uploads only
@@ -229,9 +233,20 @@ export class BoxelRenderer {
     this.farCentreZ = null;
   }
 
-  /** Set the avatar 1 cm voxel volume to draw, or null to hide it. */
-  setAvatarVolume(volume) {
+  /**
+   * Set the avatar 1 cm voxel volume to draw and where it stands, or null to
+   * hide it. The volume is in the avatar's own cells (straight ahead, feet
+   * at local height 0.5 cm); the draw turns and moves it to (x, y, z) metres
+   * with facing radians.
+   */
+  setAvatarVolume(volume, x = 0, y = 0, z = 0, facing = 0) {
     this.avatarVolume = volume && volume.count > 0 ? volume : null;
+    const pose = this.avatarPose;
+    pose.x = x;
+    pose.y = y;
+    pose.z = z;
+    pose.cos = Math.cos(facing);
+    pose.sin = Math.sin(facing);
   }
 
   /** Set the static model objects (GLB voxel volumes) drawn on the terrain. */
@@ -480,6 +495,9 @@ export class BoxelRenderer {
    */
   #uploadAvatar(volume) {
     if (!volume) return;
+    if (volume === this.uploadedVolume && volume.version === this.uploadedVersion) return;
+    this.uploadedVolume = volume;
+    this.uploadedVersion = volume.version;
     const gl = this.gl;
     const { nx, ny, nz, data } = volume;
     if (nx <= 0 || ny <= 0 || nz <= 0) return;
@@ -589,7 +607,8 @@ export class BoxelRenderer {
     this.objects.draw(canvas, matrix, invMatrix, eye, pixelScale, screenScale, look);
 
     if (volume) {
-      const rect = this.#avatarRect(matrix, volume);
+      const pose = this.avatarPose;
+      const rect = this.#avatarRect(matrix, volume, pose);
       if (rect) {
         const a = this.avatarUniforms;
         gl.useProgram(this.avatarProgram);
@@ -606,8 +625,11 @@ export class BoxelRenderer {
         gl.uniform1f(a.uMaxPoint, look.maxSize * screenScale);
         gl.uniform1f(a.uFalloff, look.falloff === 'bell' ? 0 : look.falloff === 'fade' ? 1 : 2);
         gl.uniform1f(a.uSoftness, Math.max(0, Math.min(1, look.softness)));
-        gl.uniform3f(a.uAvatarOrigin, volume.ox, volume.oy, volume.oz);
+        gl.uniform3f(a.uAvatarPos, pose.x * 100, pose.y * 100, pose.z * 100);
+        gl.uniform3f(a.uAvatarMin, volume.ox, volume.oy, volume.oz);
         gl.uniform3f(a.uAvatarDims, volume.nx, volume.ny, volume.nz);
+        gl.uniform1f(a.uAvatarCos, pose.cos);
+        gl.uniform1f(a.uAvatarSin, pose.sin);
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
         gl.uniform1i(a.uAvatar, 4);
@@ -620,25 +642,26 @@ export class BoxelRenderer {
     gl.bindVertexArray(null);
   }
 
-  /** Screen-space NDC rectangle around the avatar volume, or null if off screen. */
-  #avatarRect(matrix, volume) {
-    const minX = volume.ox * 0.01, minY = volume.oy * 0.01, minZ = volume.oz * 0.01;
-    const maxX = (volume.ox + volume.nx) * 0.01;
-    const maxY = (volume.oy + volume.ny) * 0.01;
-    const maxZ = (volume.oz + volume.nz) * 0.01;
+  /** Screen-space NDC rectangle around the turned avatar box, or null if off screen. */
+  #avatarRect(matrix, volume, pose) {
+    const cos = pose.cos, sin = pose.sin;
+    const px = pose.x, py = pose.y, pz = pose.z;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let c = 0; c < 8; c++) {
-      const x = c & 1 ? maxX : minX;
-      const y = c & 2 ? maxY : minY;
-      const z = c & 4 ? maxZ : minZ;
+      const lx = (c & 1 ? volume.ox + volume.nx : volume.ox) * 0.01;
+      const ly = (c & 2 ? volume.oy + volume.ny : volume.oy) * 0.01;
+      const lz = (c & 4 ? volume.oz + volume.nz : volume.oz) * 0.01;
+      const x = px + cos * lx + sin * lz;
+      const y = py + ly;
+      const z = pz - sin * lx + cos * lz;
       const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
       if (w <= 0.01) return [-1, -1, 1, 1];
-      const px = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w;
-      const py = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w;
-      if (px < x0) x0 = px;
-      if (px > x1) x1 = px;
-      if (py < y0) y0 = py;
-      if (py > y1) y1 = py;
+      const sx = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w;
+      const sy = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w;
+      if (sx < x0) x0 = sx;
+      if (sx > x1) x1 = sx;
+      if (sy < y0) y0 = sy;
+      if (sy > y1) y1 = sy;
     }
     const margin = 0.04;
     x0 = Math.max(-1, x0 - margin);
