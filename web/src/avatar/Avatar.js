@@ -374,7 +374,6 @@ export class Avatar {
     let touchCount = 0;
 
     const triangles = this.triangles;
-    const circle = 0;
     const triangleMaterials = this.triangleMaterials;
     // Triangle / cell separating axes, filled once per triangle.
     const axisX = new Float64Array(9);
