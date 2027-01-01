@@ -30,7 +30,7 @@
 import { BOXEL_METRES } from '../base/constants.js';
 import { heightAt, surfaceColourAt, brightnessAt } from '../world/Heightfield.js';
 import { biomeAt } from '../world/WorldGrid.js';
-import { CHUNK_CELLS } from '../world/StreamingWorld.js';
+import { CHUNK_CELLS, AVATAR_RADIUS } from '../world/StreamingWorld.js';
 import { splatLook } from './SplatLook.js';
 import { SplatObjects } from './SplatObjects.js';
 
@@ -239,9 +239,11 @@ export class BoxelRenderer {
   }
 
   /**
-   * Upload at most one pending live chunk per draw, nearest to the focus
-   * first. A chunk waiting for its turn keeps its layer cleared so the
-   * shader falls back to the far grid for that tick.
+   * Upload the live chunks into the atlas. Every chunk in the 3 x 3 around
+   * the avatar uploads at once, so the ground at the avatar is drawn sharp
+   * on the draw it arrives. Beyond that, at most one pending chunk uploads
+   * per draw, nearest to the focus first; a chunk waiting for its turn
+   * keeps its layer cleared so the shader falls back to the far grid.
    */
   #uploadAtlas(world) {
     const live = world.liveBoundsCells();
@@ -249,11 +251,14 @@ export class BoxelRenderer {
     const cz0 = Math.floor(live.z0 / CHUNK_CELLS);
     const focusX = this.focus[0] / BOXEL_METRES;
     const focusZ = this.focus[2] / BOXEL_METRES;
+    const playerCx = Math.floor(focusX / CHUNK_CELLS);
+    const playerCz = Math.floor(focusZ / CHUNK_CELLS);
     let chosen = null;
     let chosenKey = '';
     let chosenLayer = -1;
     let chosenDistance = Infinity;
     const pendingLayers = [];
+    const avatarChunks = [];
     for (let dz = 0; dz < ATLAS_RING; dz++) {
       for (let dx = 0; dx < ATLAS_RING; dx++) {
         const cx = cx0 + dx;
@@ -265,6 +270,10 @@ export class BoxelRenderer {
         const chunk = world.chunks.get(key);
         if (!chunk) {
           pendingLayers.push(layer);
+          continue;
+        }
+        if (Math.abs(cx - playerCx) <= AVATAR_RADIUS && Math.abs(cz - playerCz) <= AVATAR_RADIUS) {
+          avatarChunks.push([chunk, key, layer]);
           continue;
         }
         const centreX = (cx + 0.5) * CHUNK_CELLS;
@@ -287,6 +296,10 @@ export class BoxelRenderer {
         this.#clearLayer(this.atlasColour, this.atlasZeroColour, this.gl.RGBA, layer);
         this.atlasLayers[layer] = '';
       }
+    }
+    for (const [chunk, key, layer] of avatarChunks) {
+      this.atlasLayers[layer] = key;
+      this.#uploadChunkLayer(chunk, layer);
     }
     if (!chosen) return;
     this.atlasLayers[chosenLayer] = chosenKey;
