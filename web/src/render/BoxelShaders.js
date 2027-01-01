@@ -436,14 +436,17 @@ void main() {
           float radius = max(0.5 * diameter, 0.25);
           float r2 = dot(delta, delta) / (radius * radius);
           // One cell per ray instead of overlapping splats: boost so the
-          // 1 cm shell reads as solid as before.
-          float density = clamp(splatDensity(r2) * 2.2, 0.0, 1.0);
+          // 1 cm shell reads as solid as before, and keep a solid core so
+          // the background never shows through between the splats.
+          float density = max(clamp(splatDensity(r2) * 2.2, 0.0, 1.0), 1.0 - smoothstep(0.60, 1.0, r2));
           if (density > 0.0) {
             outColor = vec4(vox.rgb, density);
             return;
           }
         }
-        break;
+        // An occupied cell whose splat does not reach this pixel does not
+        // hide what is behind it: keep walking to the next occupied cell so
+        // the body has no holes between splats when the pose moves.
       }
       if (tMax.x < tMax.y && tMax.x < tMax.z) {
         t = tMax.x;
