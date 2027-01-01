@@ -263,7 +263,10 @@ export class Game {
     // Detail and blur radiate from the avatar; the avatar always keeps its
     // full 1 cm resolution and stays sharp.
     this.renderer.setFocus(this.player.x, this.player.y + 0.9, this.player.z);
-    this.renderer.setAvatarVolume(showAvatar ? this.avatar.volume : null);
+    this.renderer.setAvatarVolume(
+      showAvatar ? this.avatar.volume : null,
+      this.player.x, this.player.y, this.player.z, this.player.facing
+    );
     const farBudget = Math.max(0, Math.min(FAR_SLICE_MS, deadline - performance.now()));
     const drawStarted = performance.now();
     this.renderer.render(this.camera, this.viewport, farBudget);
