@@ -13,8 +13,7 @@ import {
   LAND_WIDTH_M,
   BIOME_METRES,
   LAND_BIOMES_PER_SIDE,
-  wrapMetresX,
-  wrapMetresZ
+  wrapMetres
 } from '../world/WorldGrid.js';
 
 const MAP_WIDTH = 600;
@@ -111,8 +110,9 @@ export class WorldMap {
     if (canvas.height !== MAP_HEIGHT) canvas.height = MAP_HEIGHT;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(this.background, 0, 0);
-    const mx = wrapMetresX(x) / WORLD_WIDTH_M * MAP_WIDTH;
-    const mz = wrapMetresZ(z) / WORLD_DEPTH_M * MAP_HEIGHT;
+    const p = wrapMetres(x, z);
+    const mx = p.x / WORLD_WIDTH_M * MAP_WIDTH;
+    const mz = p.z / WORLD_DEPTH_M * MAP_HEIGHT;
     ctx.beginPath();
     ctx.arc(mx, mz, 5.5, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';

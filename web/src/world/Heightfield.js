@@ -4,10 +4,10 @@
  * Every function takes integer boxel cell coordinates (ix, iz) in world
  * space and an optional biome recipe (see Biomes.js; the default biome is
  * used when it is left out). The world is a torus 6 km x 3 km (see
- * WorldGrid.js), so every lookup wraps to the wrapped cell first and the
- * noise lattice tiles exactly at that size. The same inputs always give
- * the same value, so any chunk or any far splat can be built on its own
- * and seams cannot appear, even across the wrap.
+ * WorldGrid.js), so every lookup wraps to the wrapped cell first; the
+ * wrap shifts x by 3 km on the north and south edges. The same inputs
+ * always give the same value, so any chunk or any far splat can be built
+ * on its own and seams cannot appear, even across the wrap.
  *
  * Heights are in boxels (2 cm each), between the biome's minHeight and
  * maxHeight. The surface kind of a column (grass, sand, rock, flower dots)
@@ -19,8 +19,7 @@ import { DEFAULT_BIOME } from './Biomes.js';
 import {
   WORLD_WIDTH_CELLS,
   WORLD_DEPTH_CELLS,
-  wrapCellX,
-  wrapCellZ
+  wrapCell
 } from './WorldGrid.js';
 
 export const SEED = DEFAULT_BIOME.seed;
@@ -79,8 +78,7 @@ function fbm(x, z, biome, periodX = 0, periodZ = 0) {
 
 /** Top ground height in boxels at a world cell column (wrapped on the torus). */
 export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
-  const wx = wrapCellX(ix);
-  const wz = wrapCellZ(iz);
+  const { x: wx, z: wz } = wrapCell(ix, iz);
   const broad = fbm(wx * biome.broad.frequency, wz * biome.broad.frequency, biome,
     biome.broad.frequency * WORLD_WIDTH_CELLS, biome.broad.frequency * WORLD_DEPTH_CELLS);
   const hills = fbm(wx * biome.hills.frequency + biome.hills.offsetX,
@@ -103,7 +101,8 @@ export function heightAt(ix, iz, biome = DEFAULT_BIOME) {
  * depends only on the column and the biome seed.
  */
 export function surfaceAt(ix, iz, top, biome = DEFAULT_BIOME) {
-  const hash = hash2(wrapCellX(ix) * 3 + 11, wrapCellZ(iz) * 5 + 7, biome.seed);
+  const { x: wx, z: wz } = wrapCell(ix, iz);
+  const hash = hash2(wx * 3 + 11, wz * 5 + 7, biome.seed);
   for (const rule of biome.surfaceRules) {
     if (rule.minHeight !== undefined && top < rule.minHeight) continue;
     if (rule.maxHeight !== undefined && top > rule.maxHeight) continue;
@@ -121,6 +120,7 @@ export function surfaceColourAt(ix, iz, top, biome = DEFAULT_BIOME) {
 
 /** Grain brightness of the surface boxel (0..255 scale). */
 export function brightnessAt(ix, iz, biome = DEFAULT_BIOME) {
+  const { x: wx, z: wz } = wrapCell(ix, iz);
   return biome.grainMin
-    + Math.floor(hash2(wrapCellX(ix) * 17 + 5, wrapCellZ(iz) * 13 + 3, biome.seed) * biome.grainLevels);
+    + Math.floor(hash2(wx * 17 + 5, wz * 13 + 3, biome.seed) * biome.grainLevels);
 }
