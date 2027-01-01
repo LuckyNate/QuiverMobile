@@ -18,12 +18,13 @@
  *    draws the bell dot, and applies the blur radiating from the avatar and
  *    the aerial haze. No CPU splat list, no sorting, no point sprites.
  *
- *  - Avatar: the posed body is a small 1 cm voxel volume (RGBA 3D texture).
- *    A second small shader draws a quad over the avatar's screen rectangle;
- *    its ray walks the volume cells (DDA) and the first occupied cell is the
- *    surface, drawn as a sharp full-resolution 1 cm splat at the centre of
- *    that cell, blended on top of the terrain. Model objects (glb volumes)
- *    are drawn the same way between terrain and avatar.
+ *  - Avatar: the posed body is a small 1 cm voxel volume (R8 3D texture of
+ *    material indices, coloured by a palette uniform). A second small
+ *    shader draws a quad over the avatar's screen rectangle; its ray walks
+ *    the volume cells (DDA) and the first occupied cell is the surface,
+ *    drawn as a sharp full-resolution 1 cm splat at the centre of that
+ *    cell, blended on top of the terrain. Model objects (glb volumes) are
+ *    drawn the same way between terrain and avatar.
  *
  * All look knobs still live in SplatLook.js.
  */
@@ -121,6 +122,9 @@ export class BoxelRenderer {
     this.avatarProgram = this.#createProgram(AVATAR_VERTEX_SHADER, AVATAR_FRAGMENT_SHADER);
     this.avatarUniforms = {};
     for (const name of AVATAR_UNIFORM_NAMES) this.avatarUniforms[name] = gl.getUniformLocation(this.avatarProgram, name);
+    // Array uniforms are looked up by their first element name.
+    this.avatarUniforms.uAvatarPalette = gl.getUniformLocation(this.avatarProgram, 'uAvatarPalette[0]')
+      ?? gl.getUniformLocation(this.avatarProgram, 'uAvatarPalette');
     this.objects = new SplatObjects(gl);
     this.vao = gl.createVertexArray();
     this.world = null;
@@ -487,11 +491,13 @@ export class BoxelRenderer {
   }
 
   /**
-   * Upload the avatar volume into its 3D texture. The texture is sized to
-   * powers of two that hold the volume and only grows when a pose needs
-   * more room. A pose that changes the volume size from tick to tick then
-   * never reallocates the texture (which can flicker on some GPUs); only
-   * the used corner gets new texels. The shader reads just the volume dims.
+   * Upload the avatar volume into its 3D texture. The volume is one byte
+   * per cell (material index + 1), so a pose upload is a quarter of an RGBA
+   * volume. The texture is sized to powers of two that hold the volume and
+   * only grows when a pose needs more room. A pose that changes the volume
+   * size from tick to tick then never reallocates the texture (which can
+   * flicker on some GPUs); only the used corner gets new texels. The shader
+   * reads just the volume dims.
    */
   #uploadAvatar(volume) {
     if (!volume) return;
@@ -514,9 +520,9 @@ export class BoxelRenderer {
       cap[0] = growX;
       cap[1] = growY;
       cap[2] = growZ;
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, growX, growY, growZ, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, growX, growY, growZ, 0, gl.RED, gl.UNSIGNED_BYTE, null);
     }
-    gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(0, nx * ny * nz * 4));
+    gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RED, gl.UNSIGNED_BYTE, data.subarray(0, nx * ny * nz));
   }
 
   /** Draw one frame for the camera and viewport, with budgetMs for far grid rows. */
@@ -630,6 +636,7 @@ export class BoxelRenderer {
         gl.uniform3f(a.uAvatarDims, volume.nx, volume.ny, volume.nz);
         gl.uniform1f(a.uAvatarCos, pose.cos);
         gl.uniform1f(a.uAvatarSin, pose.sin);
+        if (volume.palette) gl.uniform3fv(a.uAvatarPalette, volume.palette);
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_3D, this.avatarTexture);
         gl.uniform1i(a.uAvatar, 4);
