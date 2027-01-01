@@ -1,7 +1,12 @@
 /**
  * Game — the app shell: builds the streaming terrain world, drives the
  * third-person avatar and camera, steps the physics and renders the splat
- * field once per frame.
+ * field in a fixed 30 fps loop.
+ *
+ * requestAnimationFrame is only the clock. An accumulator runs one fixed
+ * 1/30 s tick when its time is up and never catches up, so every frame has
+ * the full 33 ms. The tick steps the simulation, streams chunks with the
+ * time the rest of the frame leaves, and draws once.
  */
 import { PhysicsWorld } from '../base/PhysicsWorld.js';
 import { AvatarPicker } from '../avatar/AvatarPicker.js';
@@ -17,14 +22,27 @@ const INITIAL_PITCH = 0.42;
 const INITIAL_DISTANCE = 5.2;
 const CAMERA_TARGET_HEIGHT = 1.3;
 const AVATAR_HIDE_DISTANCE = 0.85;
-/** A jump tap this long before landing still jumps on touchdown. */
-const JUMP_BUFFER_SECONDS = 0.15;
+/** Fixed simulation step: 30 ticks per second. */
+const TICK_SECONDS = 1 / 30;
+const TICK_MS = 1000 / 30;
+/** A gap longer than this means the tab was hidden or the phone stalled. */
+const MAX_ELAPSED_MS = 250;
+/** Slack so a slightly late vsync still runs the tick. */
+const TICK_SLACK_MS = 1;
+/** Time kept back from the tick deadline for the end of the frame. */
+const FRAME_RESERVE_MS = 2;
+/** Far grid work inside one draw. */
+const FAR_SLICE_MS = 2;
+/** A jump tap this many ticks before landing still jumps on touchdown. */
+const JUMP_BUFFER_TICKS = 5;
+/** HUD refresh in ticks (5 times a second). */
+const HUD_TICKS = 6;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
 export class Game {
   constructor(root) {
-    if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be an HTML element');
+    if (!(root instanceof HTMLElement)) throw new TypeError('Game root must be a HTML element');
     this.root = root;
 
     // Base layer: terrain world, walking physics, player body.
@@ -66,7 +84,7 @@ export class Game {
 
     this.avatar = null;
     this.inputEnabled = false;
-    this.jumpBuffer = 0;
+    this.jumpBufferTicks = 0;
     this.keys = new Set();
     this.stickPointer = null;
     this.stickX = 0;
@@ -75,9 +93,15 @@ export class Game {
     this.lastLookX = 0;
     this.lastLookY = 0;
     this.stepMs = 0;
+    // First guesses for the streaming budget; the averages update every tick.
+    this.simMs = 3;
+    this.drawMs = 6;
     this.hits = 0;
     this.fps = 0;
-    this.hudTime = 0;
+    this.hudTicks = 0;
+    this.lastTickAt = 0;
+    this.lastFrameTime = 0;
+    this.pendingMs = 0;
     this.hud = document.getElementById('hud');
     this.hint = document.getElementById('hint');
     this.hintDismissed = false;
@@ -92,16 +116,12 @@ export class Game {
       onEnter: () => this.#onPickerEnter()
     });
 
-    this.lastTime = 0;
-    this.frame = time => this.#tick(time);
+    this.frame = time => this.#frame(time);
     this.picker.open();
   }
 
   start() {
-    requestAnimationFrame(time => {
-      this.lastTime = time;
-      requestAnimationFrame(this.frame);
-    });
+    requestAnimationFrame(this.frame);
     return this;
   }
 
@@ -131,46 +151,74 @@ export class Game {
     if (this.hint) this.hint.hidden = this.hintDismissed;
   }
 
-  #tick(time) {
-    const rawDeltaSeconds = Math.max(0, (time - this.lastTime) / 1000);
-    const deltaSeconds = Math.min(rawDeltaSeconds, 0.1);
-    this.lastTime = time;
+  /** requestAnimationFrame clock: run one fixed tick when its 1/30 s is up. */
+  #frame(now) {
+    requestAnimationFrame(this.frame);
+    if (this.lastFrameTime === 0) {
+      // First frame after start or tab return: tick at once.
+      this.lastFrameTime = now;
+      this.pendingMs = TICK_MS;
+    } else {
+      let elapsed = now - this.lastFrameTime;
+      this.lastFrameTime = now;
+      if (elapsed > 0) {
+        if (elapsed > MAX_ELAPSED_MS) elapsed = TICK_MS;
+        this.pendingMs += elapsed;
+      }
+    }
+    if (this.pendingMs + TICK_SLACK_MS < TICK_MS) return;
+    // One tick at most: a slow frame slows the game instead of catching up.
+    this.pendingMs = Math.min(this.pendingMs - TICK_MS, TICK_MS);
+    this.#tick();
+  }
+
+  /** One fixed 1/30 s step: simulation, leftover-time streaming, then draw. */
+  #tick() {
+    const tickStart = performance.now();
+    if (this.lastTickAt !== 0) {
+      const interval = tickStart - this.lastTickAt;
+      if (interval > 0) {
+        const instant = 1000 / interval;
+        this.fps = this.fps === 0 ? instant : this.fps * 0.9 + instant * 0.1;
+      }
+    }
+    this.lastTickAt = tickStart;
     this.viewport.resize();
+    const deadline = tickStart + TICK_MS - FRAME_RESERVE_MS;
     if (!this.inputEnabled) {
       // Keep building the drawing window behind the picker.
-      this.world.update(this.player.x, this.player.z, 8);
-      requestAnimationFrame(this.frame);
+      this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now()));
       return;
     }
 
-    // Stream the live chunk grid around the player.
-    this.world.update(this.player.x, this.player.z, 10);
-    const input = this.inputEnabled
-      ? this.#readInput()
-      : { x: 0, z: 0, run: false, jump: false };
+    // Stream the live chunk grid with the time the rest of the frame leaves.
+    const streamBudget = Math.max(0, deadline - performance.now() - this.simMs - this.drawMs);
+    this.world.update(this.player.x, this.player.z, streamBudget);
+    const simStarted = performance.now();
+    const input = this.#readInput();
     if (!this.hintDismissed && (input.x !== 0 || input.z !== 0 || input.jump)) {
       this.hintDismissed = true;
       if (this.hint) this.hint.hidden = true;
     }
-    const jumped = this.player.control(deltaSeconds, input);
-    this.jumpBuffer = jumped ? 0 : Math.max(0, this.jumpBuffer - deltaSeconds);
+    const jumped = this.player.control(TICK_SECONDS, input);
+    this.jumpBufferTicks = jumped ? 0 : Math.max(0, this.jumpBufferTicks - 1);
 
     // Walking physics runs only on the chunks the avatar box intersects.
     const body = this.player.body;
-    const moveX = Math.abs(body.vx) * deltaSeconds;
-    const moveZ = Math.abs(body.vz) * deltaSeconds;
+    const moveX = Math.abs(body.vx) * TICK_SECONDS;
+    const moveZ = Math.abs(body.vz) * TICK_SECONDS;
     this.world.setPhysicsBox(
       body.x - body.hx - moveX, body.z - body.hz - moveZ,
       body.x + body.hx + moveX, body.z + body.hz + moveZ
     );
 
     const stepStarted = performance.now();
-    const events = this.physics.step(deltaSeconds);
+    const events = this.physics.step(TICK_SECONDS);
     const stepElapsed = performance.now() - stepStarted;
     this.stepMs = this.stepMs === 0 ? stepElapsed : this.stepMs * 0.9 + stepElapsed * 0.1;
     this.hits = events.length;
 
-    this.player.afterStep(deltaSeconds);
+    this.player.afterStep(TICK_SECONDS);
 
     if (this.player.y < -2) {
       this.player.spawn(
@@ -181,28 +229,25 @@ export class Game {
       );
     }
 
-    this.camera.update(this.#cameraTarget(), deltaSeconds, this.cameraBlocked);
-    if (this.avatar) this.avatar.update(deltaSeconds, this.player);
+    this.camera.update(this.#cameraTarget(), TICK_SECONDS, this.cameraBlocked);
+    if (this.avatar) this.avatar.update(TICK_SECONDS, this.player);
     const showAvatar = Boolean(this.avatar) && this.camera.clearDistance >= AVATAR_HIDE_DISTANCE;
+    const simElapsed = performance.now() - simStarted;
+    this.simMs = this.simMs === 0 ? simElapsed : this.simMs * 0.9 + simElapsed * 0.1;
     // Detail and blur radiate from the avatar; the avatar always keeps its
     // full 1 cm resolution and stays sharp.
     this.renderer.setFocus(this.player.x, this.player.y + 0.9, this.player.z);
     this.renderer.setAvatarVolume(showAvatar ? this.avatar.volume : null);
+    const farBudget = Math.max(0, Math.min(FAR_SLICE_MS, deadline - performance.now()));
     const drawStarted = performance.now();
-    this.renderer.render(this.camera, this.viewport);
-    const drawMs = performance.now() - drawStarted;
-    this.drawMs = this.drawMs === undefined ? drawMs : this.drawMs * 0.9 + drawMs * 0.1;
+    this.renderer.render(this.camera, this.viewport, farBudget);
+    const drawElapsed = performance.now() - drawStarted;
+    this.drawMs = this.drawMs === 0 ? drawElapsed : this.drawMs * 0.9 + drawElapsed * 0.1;
 
-    if (rawDeltaSeconds > 0) {
-      const instant = 1 / rawDeltaSeconds;
-      this.fps = this.fps === 0 ? instant : this.fps * 0.9 + instant * 0.1;
-    }
-    this.hudTime = time;
-    if (time - (this.lastHudTime ?? -Infinity) >= 200) {
-      this.lastHudTime = time;
+    if (++this.hudTicks >= HUD_TICKS) {
+      this.hudTicks = 0;
       this.#updateHud(showAvatar);
     }
-    requestAnimationFrame(this.frame);
   }
 
   #updateHud(showAvatar) {
@@ -237,12 +282,12 @@ export class Game {
       x: worldX,
       z: worldZ,
       run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-      jump: this.jumpBuffer > 0
+      jump: this.jumpBufferTicks > 0
     };
   }
 
   #clearInput() {
-    this.jumpBuffer = 0;
+    this.jumpBufferTicks = 0;
     this.keys.clear();
     this.#resetStick();
     this.lookPointer = null;
@@ -273,12 +318,19 @@ export class Game {
 
   #bindInput() {
     window.addEventListener('blur', () => this.#clearInput());
+    // A hidden tab pauses animation frames; restart the clock on return so
+    // missed time never turns into a catch-up burst.
+    document.addEventListener('visibilitychange', () => {
+      this.lastFrameTime = 0;
+      this.pendingMs = 0;
+      if (document.hidden) this.#clearInput();
+    });
 
     window.addEventListener('keydown', event => {
       if (!this.inputEnabled) return;
       this.keys.add(event.code);
       if (event.code === 'Space') {
-        if (!event.repeat) this.jumpBuffer = JUMP_BUFFER_SECONDS;
+        if (!event.repeat) this.jumpBufferTicks = JUMP_BUFFER_TICKS;
         event.preventDefault();
       }
       if (event.code.startsWith('Arrow')) event.preventDefault();
@@ -308,7 +360,7 @@ export class Game {
       if (!this.inputEnabled) return;
       event.preventDefault();
       try { jump.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
-      this.jumpBuffer = JUMP_BUFFER_SECONDS;
+      this.jumpBufferTicks = JUMP_BUFFER_TICKS;
     });
 
     const canvas = this.canvas;
