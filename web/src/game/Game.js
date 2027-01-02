@@ -38,10 +38,6 @@ const FAR_SLICE_MS = 2;
 const JUMP_BUFFER_TICKS = 5;
 /** HUD refresh in ticks (5 times a second). */
 const HUD_TICKS = 6;
-/** Frame slice kept for baking avatar poses while the picker is open. */
-const PICKER_WARM_MS = 12;
-/** Frame slice kept for baking avatar poses while playing. */
-const PLAY_WARM_MS = 4;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -192,9 +188,8 @@ export class Game {
     this.viewport.resize();
     const deadline = tickStart + TICK_MS - FRAME_RESERVE_MS;
     if (!this.inputEnabled) {
-      // Pre-bake the avatar poses first with a fixed slice of the frame,
-      // then keep building the drawing window behind the picker.
-      if (this.avatar) this.avatar.warm(Math.max(0, Math.min(PICKER_WARM_MS, deadline - performance.now())));
+      // Keep building the drawing window behind the picker; the avatar bakes
+      // its own pose frames on its own clock.
       this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now()));
       return;
     }
@@ -237,15 +232,6 @@ export class Game {
     const simElapsed = performance.now() - simStarted;
     this.simMs = this.simMs === 0 ? simElapsed : this.simMs * 0.9 + simElapsed * 0.1;
 
-    // A fixed slice of the frame keeps baking the avatar poses whenever any
-    // pose frame is still unbaked, standing or moving. The slice comes
-    // before streaming and drawing, so a busy frame can never starve the
-    // pre-bake and leave walking to voxelize poses on demand.
-    if (this.avatar && !this.avatar.warmDone) {
-      const warmBudget = Math.min(PLAY_WARM_MS, Math.max(0, deadline - performance.now() - this.drawMs));
-      if (warmBudget > 0) this.avatar.warm(warmBudget);
-    }
-
     // Stream the live chunk grid around where the avatar is now, with the
     // time the rest of the frame leaves. Planning after the physics step
     // keeps the drawn chunks and the next physics step on the avatar's own
@@ -263,12 +249,15 @@ export class Game {
       showAvatar ? this.avatar.volume : null,
       this.player.x, this.player.y, this.player.z, this.player.facing
     );
+    this.minimap.render(this.player.x, this.player.z, this.player.facing);
+    // Queue the GPU work (chunk atlas, far grid, avatar volume) first, then
+    // issue the scene draw call last.
     const farBudget = Math.max(0, Math.min(FAR_SLICE_MS, deadline - performance.now()));
     const drawStarted = performance.now();
-    this.renderer.render(this.camera, this.viewport, farBudget);
+    this.renderer.prepare(farBudget);
+    this.renderer.render(this.camera, this.viewport);
     const drawElapsed = performance.now() - drawStarted;
     this.drawMs = this.drawMs === 0 ? drawElapsed : this.drawMs * 0.9 + drawElapsed * 0.1;
-    this.minimap.render(this.player.x, this.player.z, this.player.facing);
     if (++this.hudTicks >= HUD_TICKS) {
       this.hudTicks = 0;
       this.#updateHud(showAvatar);

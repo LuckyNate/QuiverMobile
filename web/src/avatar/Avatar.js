@@ -10,9 +10,13 @@
  * renderer moves and turns the volume in its shader, which keeps the body
  * still between pose changes. Each pose frame is voxelized only once and
  * kept as a compact cell list in a cache; every later visit to the same
- * frame just copies that list into the shader volume. A warm-up pass bakes
- * the rest of the frames in small slices in the background, so walking
- * and running only swap pre-baked poses. The walk and run clips play at
+ * frame just copies that list into the shader volume. The avatar owns its
+ * frame queue: it starts with a baked idle pose, bakes the rest of the
+ * frames in small slices on its own clock, and on every update moves the
+ * next few frames of the animation to the front of the queue. A frame that
+ * is not baked yet never clears the body; the last good pose stays on
+ * screen until the next one is ready, so the avatar is never seen through.
+ * The walk and run clips play at
  * the speed that keeps the planted foot on the ground: their foot speed is
  * measured once from the foot bones, and the clip time scale is the
  * player's real speed over that measured speed, so the steps move with the
@@ -50,8 +54,12 @@ const CELL_HALF = 0.5;
 const COORD_EPSILON = 1e-9;
 /** Pose frames baked per second of clip time, per state. */
 const POSE_SAMPLE_RATES = Object.freeze({ idle: 10, walk: 30, run: 30, jump: 30 });
-/** Clip order for the background warm-up pass (the states used most first). */
+/** Clip order for the background bake queue (the states used most first). */
 const WARM_STATES = Object.freeze(['walk', 'run', 'jump', 'idle']);
+/** Frames kept queued ahead of the current animation frame. */
+const LOOKAHEAD_FRAMES = 8;
+/** Time slice for one background bake pump, in milliseconds. */
+const BAKE_SLICE_MS = 6;
 /** Material colours the avatar shader can hold. */
 const AVATAR_PALETTE_SIZE = 32;
 const EMPTY_CELLS = new Uint32Array(0);
@@ -104,8 +112,11 @@ export class Avatar {
     this.frameKey = '';
     // Baked pose frames: key 'state:frame' -> compact frame object.
     this.poseCache = new Map();
-    this.warmState = 0;
-    this.warmFrame = 0;
+    // Frame bake queue: keys waiting to be voxelized, most urgent first.
+    this.bakeQueue = [];
+    this.bakeQueued = new Set();
+    this.pumpHandle = 0;
+    this.pumpUsesRaf = false;
     this.warmDone = false;
     this.probeMixer = null;
     // Reused voxel grid buffers.
@@ -125,6 +136,15 @@ export class Avatar {
     if (!Number.isFinite(span) || span <= 0) throw new Error('Avatar has an invalid height');
     this.scale = AVATAR_HEIGHT_METRES / span;
     this.strideSpeeds = this.#measureStrideSpeeds();
+
+    // Start with a baked pose in the volume so the body is solid from the
+    // first frame, then queue every remaining pose frame. The background
+    // pump bakes them in small slices; update() moves the frames the
+    // animation is about to show to the front.
+    this.frameKey = 'idle:0';
+    this.#writeVolume(this.#frameAt('idle', 0));
+    for (const state of WARM_STATES) this.#enqueueState(state);
+    this.#schedulePump();
   }
 
   static async load(id, name = '') {
@@ -335,22 +355,29 @@ export class Avatar {
     }
     this.mixer.update(deltaSeconds);
 
-    // Show the pose frame for this clip time. A frame is voxelized once;
-    // later visits copy the cached cell list into the shader volume, so
-    // walking and running only swap pre-baked poses.
+    // Show the pose frame for this clip time. Queue the current frame and
+    // the next few frames of the clip first, so walking and running swap
+    // pre-baked poses. A frame that is not baked yet never clears the body:
+    // the last good pose stays on screen, so the avatar is never seen
+    // through while the pump catches up.
     const action = this.actions[desiredState];
     const rate = POSE_SAMPLE_RATES[desiredState];
     const frames = this.#frameCount(desiredState);
     const frame = Math.min(frames - 1, Math.floor(Math.max(0, action.time) * rate));
+    const ahead = [];
+    for (let step = 0; step <= LOOKAHEAD_FRAMES; step++) {
+      const next = desiredState === 'jump'
+        ? Math.min(frames - 1, frame + step)
+        : (frame + step) % frames;
+      ahead.push(`${desiredState}:${next}`);
+    }
+    this.#enqueueAhead(ahead);
+    if (this.bakeQueue.length > 0) this.#schedulePump();
     const key = `${desiredState}:${frame}`;
     if (key === this.frameKey) return;
+    const baked = this.poseCache.get(key);
+    if (!baked) return;
     this.frameKey = key;
-
-    let baked = this.poseCache.get(key);
-    if (!baked) {
-      baked = this.#sampleCompact();
-      this.poseCache.set(key, baked);
-    }
     this.#writeVolume(baked);
   }
 
@@ -358,7 +385,7 @@ export class Avatar {
   get warmProgress() {
     if (this.warmDone) return 1;
     let total = 0;
-    for (const state of WARM_STATES) total += this.#frameCount(state);
+    for (const state of STATES) total += this.#frameCount(state);
     return Math.min(1, this.poseCache.size / total);
   }
 
@@ -368,47 +395,91 @@ export class Avatar {
     return Math.max(1, Math.ceil(duration * POSE_SAMPLE_RATES[state] - 1e-6));
   }
 
-  /**
-   * Bake uncached pose frames in the background for up to budgetMs. The
-   * bones are put back on the main animation before returning. At least one
-   * frame is baked per call while work remains.
-   */
-  warm(budgetMs = 0) {
-    if (this.warmDone || !(budgetMs > 0)) return;
-    const started = performance.now();
+  /** Bake one pose frame with the probe mixer and put the main pose back. */
+  #frameAt(state, frame) {
+    const key = `${state}:${frame}`;
+    const cached = this.poseCache.get(key);
+    if (cached) return cached;
     if (!this.probeMixer) this.probeMixer = new THREE.AnimationMixer(this.source);
     const probe = this.probeMixer;
+    probe.stopAllAction();
+    probe.clipAction(this.clips[state]).reset().play();
+    probe.setTime(frame / POSE_SAMPLE_RATES[state]);
+    this.source.updateMatrixWorld(true);
+    const baked = this.#sampleCompact();
+    this.poseCache.set(key, baked);
+    // The probe moved the bones: put the main animation pose back.
+    probe.stopAllAction();
+    this.mixer.update(0);
+    this.source.updateMatrixWorld(true);
+    return baked;
+  }
+
+  /** Queue one pose frame unless it is already cached or queued. */
+  #enqueue(key) {
+    if (this.poseCache.has(key) || this.bakeQueued.has(key)) return;
+    this.bakeQueued.add(key);
+    this.bakeQueue.push(key);
+  }
+
+  /** Queue every uncached frame of one state in clip order. */
+  #enqueueState(state) {
+    const frames = this.#frameCount(state);
+    for (let frame = 0; frame < frames; frame++) this.#enqueue(`${state}:${frame}`);
+  }
+
+  /** Move frames the animation is about to show to the front of the queue. */
+  #enqueueAhead(keys) {
+    const missing = keys.filter(key => !this.poseCache.has(key));
+    if (missing.length === 0) return;
+    const urgent = new Set(missing);
+    this.bakeQueue = this.bakeQueue.filter(key => !urgent.has(key));
+    for (let i = missing.length - 1; i >= 0; i--) {
+      this.bakeQueued.add(missing[i]);
+      this.bakeQueue.unshift(missing[i]);
+    }
+  }
+
+  /** Bake queued frames for up to budgetMs; leaves the main pose in place. */
+  #pump(budgetMs) {
+    if (this.bakeQueue.length === 0 || !(budgetMs > 0)) return;
+    const started = performance.now();
     let baked = 0;
-    while (!this.warmDone) {
-      if (this.warmState >= WARM_STATES.length) {
-        this.warmDone = true;
-        break;
-      }
-      const state = WARM_STATES[this.warmState];
-      const frames = this.#frameCount(state);
-      if (this.warmFrame >= frames) {
-        this.warmState++;
-        this.warmFrame = 0;
-        continue;
-      }
-      const key = `${state}:${this.warmFrame}`;
-      if (!this.poseCache.has(key)) {
-        probe.stopAllAction();
-        probe.clipAction(this.clips[state]).reset().play();
-        probe.setTime(this.warmFrame / POSE_SAMPLE_RATES[state]);
-        this.source.updateMatrixWorld(true);
-        this.poseCache.set(key, this.#sampleCompact());
-        baked++;
-      }
-      this.warmFrame++;
+    while (this.bakeQueue.length > 0) {
+      const key = this.bakeQueue.shift();
+      this.bakeQueued.delete(key);
+      if (this.poseCache.has(key)) continue;
+      const split = key.indexOf(':');
+      this.#frameAt(key.slice(0, split), Number(key.slice(split + 1)));
+      baked++;
       if (baked > 0 && performance.now() - started >= budgetMs) break;
     }
-    if (baked > 0) {
-      // The probe moved the bones: put the main animation pose back.
-      probe.stopAllAction();
-      this.mixer.update(0);
-      this.source.updateMatrixWorld(true);
+    if (this.bakeQueue.length === 0) this.warmDone = true;
+  }
+
+  /** Keep pumping the bake queue on the browser's clock until it is empty. */
+  #schedulePump() {
+    if (this.pumpHandle || this.warmDone || this.bakeQueue.length === 0) return;
+    if (typeof requestAnimationFrame === 'function') {
+      this.pumpUsesRaf = true;
+      this.pumpHandle = requestAnimationFrame(() => this.#runPump());
+    } else {
+      this.pumpUsesRaf = false;
+      this.pumpHandle = setTimeout(() => this.#runPump(), 16);
     }
+  }
+
+  #runPump() {
+    this.pumpHandle = 0;
+    this.#pump(BAKE_SLICE_MS);
+    if (this.bakeQueue.length > 0) this.#schedulePump();
+  }
+
+  #cancelPump() {
+    if (!this.pumpHandle) return;
+    if (this.pumpUsesRaf) cancelAnimationFrame(this.pumpHandle);
+    else clearTimeout(this.pumpHandle);
+    this.pumpHandle = 0;
   }
 
   /** Sample the current pose into avatar local cells and voxelize it. */
@@ -641,6 +712,9 @@ export class Avatar {
   dispose() {
     this.splatCount = 0;
     this.volume.count = 0;
+    this.#cancelPump();
+    this.bakeQueue.length = 0;
+    this.bakeQueued.clear();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.source);
     if (this.probeMixer) {

@@ -525,8 +525,23 @@ export class BoxelRenderer {
     gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, nx, ny, nz, gl.RED, gl.UNSIGNED_BYTE, data.subarray(0, nx * ny * nz));
   }
 
-  /** Draw one frame for the camera and viewport, with budgetMs for far grid rows. */
-  render(camera, viewport, farBudgetMs = FAR_SLICE_MS) {
+  /**
+   * Do the queued GPU work for this frame before the draw: upload the live
+   * chunk atlas, advance the far grid build within budgetMs, and upload the
+   * avatar volume. Call this first, then render() for the draw calls.
+   */
+  prepare(farBudgetMs = FAR_SLICE_MS) {
+    const world = this.world;
+    if (world) {
+      this.#uploadAtlas(world);
+      this.#updateFarHeight(farBudgetMs);
+    }
+    const volume = this.avatarVolume;
+    if (volume) this.#uploadAvatar(volume);
+  }
+
+  /** Issue the draw calls for this frame for the camera and viewport. */
+  render(camera, viewport) {
     const gl = this.gl;
     const canvas = viewport.canvas;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -539,13 +554,7 @@ export class BoxelRenderer {
     gl.clear(gl.DEPTH_BUFFER_BIT);
 
     const world = this.world;
-    if (world) {
-      this.#uploadAtlas(world);
-      this.#updateFarHeight(farBudgetMs);
-    }
     const volume = this.avatarVolume;
-    if (volume) this.#uploadAvatar(volume);
-
     const look = splatLook;
     const matrix = camera.viewProjection(viewport.aspect);
     const invMatrix = invert4(matrix);
