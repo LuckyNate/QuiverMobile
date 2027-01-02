@@ -375,9 +375,26 @@ export class Avatar {
     if (this.bakeQueue.length > 0) this.#schedulePump();
     const key = `${desiredState}:${frame}`;
     if (key === this.frameKey) return;
-    const baked = this.poseCache.get(key);
-    if (!baked) return;
-    this.frameKey = key;
+    let showKey = key;
+    let baked = this.poseCache.get(key);
+    if (!baked) {
+      // The current frame is still building: draw the clip frame that just
+      // happened instead. If no earlier frame of this clip is baked yet,
+      // keep the last good pose on screen.
+      for (let step = 1; step < frames; step++) {
+        const prev = desiredState === 'jump' ? frame - step : (frame - step + frames) % frames;
+        if (prev < 0) break;
+        const prevKey = `${desiredState}:${prev}`;
+        const candidate = this.poseCache.get(prevKey);
+        if (candidate) {
+          showKey = prevKey;
+          baked = candidate;
+          break;
+        }
+      }
+    }
+    if (!baked || showKey === this.frameKey) return;
+    this.frameKey = showKey;
     this.#writeVolume(baked);
   }
 
