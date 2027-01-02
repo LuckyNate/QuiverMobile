@@ -31,6 +31,7 @@ export class AvatarPicker {
     this.buttons = new Map();
     this.revision = 0;
     this.loading = false;
+    this.prepareTimer = 0;
 
     const base = document.baseURI || globalThis.location?.href || '';
     for (const choice of AVATAR_CHOICES) {
@@ -74,19 +75,64 @@ export class AvatarPicker {
     this.root.hidden = false;
     const current = this.getCurrent();
     this.loading = false;
-    this.start.disabled = !current;
     this.#syncButtons(current?.id ?? null);
     this.#refreshColours();
-    this.status.textContent = current
-      ? 'Choose clothing colours or pick another avatar.'
-      : 'Select one of the eight avatars.';
     this.onOpen?.();
+    if (current) {
+      this.#syncReady();
+    } else {
+      this.start.disabled = true;
+      this.status.textContent = 'Select one of the eight avatars.';
+    }
   }
 
   close() {
+    this.#stopPrepare();
     this.root.hidden = true;
     this.start.blur();
     this.onEnter?.();
+  }
+
+  /**
+   * Keep Enter world disabled until every pose frame of the current avatar
+   * is baked. The game bakes in small slices behind the picker, so entering
+   * early would leave walking to voxelize poses on demand and hitch.
+   */
+  #syncReady() {
+    this.#stopPrepare();
+    const current = this.getCurrent();
+    if (this.loading) return;
+    if (!current) {
+      this.start.disabled = true;
+      return;
+    }
+    if (current.warmDone !== false) {
+      this.start.disabled = false;
+      this.status.textContent = 'Choose clothing colours or keep the originals.';
+      return;
+    }
+    const update = () => {
+      const avatar = this.getCurrent();
+      if (!avatar) return;
+      if (avatar.warmDone !== false) {
+        this.#stopPrepare();
+        this.start.disabled = this.loading;
+        this.status.textContent = 'Choose clothing colours or keep the originals.';
+        return;
+      }
+      const percent = Math.round((avatar.warmProgress ?? 0) * 100);
+      this.start.disabled = true;
+      this.status.textContent = `Preparing poses… ${percent}%`;
+    };
+    update();
+    this.prepareTimer = setInterval(update, 100);
+  }
+
+  #stopPrepare() {
+    if (this.prepareTimer) {
+      clearInterval(this.prepareTimer);
+      this.prepareTimer = 0;
+    }
   }
 
   async #choose(choice, button) {
@@ -95,14 +141,14 @@ export class AvatarPicker {
       this.revision++;
       this.loading = false;
       this.#syncButtons(choice.id);
-      this.start.disabled = false;
       this.#refreshColours();
-      this.status.textContent = 'Choose clothing colours or keep the originals.';
+      this.#syncReady();
       return;
     }
 
     const revision = ++this.revision;
     this.loading = true;
+    this.#stopPrepare();
     this.start.disabled = true;
     this.#syncButtons(choice.id);
     this.status.textContent = `Loading ${choice.name}…`;
@@ -114,12 +160,12 @@ export class AvatarPicker {
       }
       this.loading = false;
       this.onSelect(avatar);
-      this.start.disabled = false;
       this.#refreshColours();
-      this.status.textContent = 'Choose clothing colours or keep the originals.';
+      this.#syncReady();
     } catch (error) {
       if (revision !== this.revision) return;
       this.loading = false;
+      this.#stopPrepare();
       const fallback = this.getCurrent();
       this.#syncButtons(fallback?.id ?? null);
       this.start.disabled = !fallback;

@@ -38,6 +38,10 @@ const FAR_SLICE_MS = 2;
 const JUMP_BUFFER_TICKS = 5;
 /** HUD refresh in ticks (5 times a second). */
 const HUD_TICKS = 6;
+/** Frame slice kept for baking avatar poses while the picker is open. */
+const PICKER_WARM_MS = 12;
+/** Frame slice kept for baking avatar poses while playing. */
+const PLAY_WARM_MS = 4;
 
 const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -188,11 +192,10 @@ export class Game {
     this.viewport.resize();
     const deadline = tickStart + TICK_MS - FRAME_RESERVE_MS;
     if (!this.inputEnabled) {
-      // Keep building the drawing window behind the picker, and pre-bake the
-      // avatar poses with part of the frame.
-      const warmReserve = this.avatar ? 12 : 0;
-      this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now() - warmReserve));
-      if (this.avatar) this.avatar.warm(Math.max(0, Math.min(12, deadline - performance.now())));
+      // Pre-bake the avatar poses first with a fixed slice of the frame,
+      // then keep building the drawing window behind the picker.
+      if (this.avatar) this.avatar.warm(Math.max(0, Math.min(PICKER_WARM_MS, deadline - performance.now())));
+      this.world.update(this.player.x, this.player.z, Math.max(0, deadline - performance.now()));
       return;
     }
 
@@ -234,6 +237,15 @@ export class Game {
     const simElapsed = performance.now() - simStarted;
     this.simMs = this.simMs === 0 ? simElapsed : this.simMs * 0.9 + simElapsed * 0.1;
 
+    // A fixed slice of the frame keeps baking the avatar poses whenever any
+    // pose frame is still unbaked, standing or moving. The slice comes
+    // before streaming and drawing, so a busy frame can never starve the
+    // pre-bake and leave walking to voxelize poses on demand.
+    if (this.avatar && !this.avatar.warmDone) {
+      const warmBudget = Math.min(PLAY_WARM_MS, Math.max(0, deadline - performance.now() - this.drawMs));
+      if (warmBudget > 0) this.avatar.warm(warmBudget);
+    }
+
     // Stream the live chunk grid around where the avatar is now, with the
     // time the rest of the frame leaves. Planning after the physics step
     // keeps the drawn chunks and the next physics step on the avatar's own
@@ -256,12 +268,6 @@ export class Game {
     this.renderer.render(this.camera, this.viewport, farBudget);
     const drawElapsed = performance.now() - drawStarted;
     this.drawMs = this.drawMs === 0 ? drawElapsed : this.drawMs * 0.9 + drawElapsed * 0.1;
-    // Pre-bake the remaining avatar poses while the player stands still, so
-    // a bake never competes with a moving frame.
-    if (this.avatar && this.player.speed < 0.08) {
-      this.avatar.warm(Math.max(0, Math.min(4, deadline - performance.now())));
-    }
-
     this.minimap.render(this.player.x, this.player.z, this.player.facing);
     if (++this.hudTicks >= HUD_TICKS) {
       this.hudTicks = 0;

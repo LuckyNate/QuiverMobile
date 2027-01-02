@@ -354,6 +354,14 @@ export class Avatar {
     this.#writeVolume(baked);
   }
 
+  /** Fraction of all pose frames baked so far, 0..1. */
+  get warmProgress() {
+    if (this.warmDone) return 1;
+    let total = 0;
+    for (const state of WARM_STATES) total += this.#frameCount(state);
+    return Math.min(1, this.poseCache.size / total);
+  }
+
   /** Number of pose frames in one clip at its state sample rate. */
   #frameCount(state) {
     const duration = this.clips[state].duration;
