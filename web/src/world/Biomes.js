@@ -169,7 +169,7 @@ export const LAND_BIOMES = Object.freeze([
     grainMin: 206,
     grainLevels: 42
   }),
-  // 4: Meadow Hills — the spawn biome: rolling grass with flower fields.
+  // 4: Meadow Hills — the default biome: rolling grass with flower fields.
   landBiome({
     name: 'Meadow Hills',
     seed: 0x51ed270b,
@@ -351,7 +351,7 @@ export const OCEAN_BIOME = Object.freeze({
   grainLevels: 30
 });
 
-/** The default biome: the middle land biome, where the player spawns. */
+/** The default biome: the middle land biome, used as the height clamp default. */
 export const DEFAULT_BIOME = LAND_BIOMES[4];
 
 /** Every biome recipe the world can use. */

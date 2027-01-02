@@ -63,7 +63,7 @@ import {
   MAX_HEIGHT
 } from './Heightfield.js';
 import { DEFAULT_BIOME } from './Biomes.js';
-import { biomeAt, wrapCell, SPAWN_CELL_X, SPAWN_CELL_Z } from './WorldGrid.js';
+import { biomeAt, wrapCell, LAND_ORIGIN_Z_CELLS, SPAWN_CELL_X, SPAWN_CELL_Z } from './WorldGrid.js';
 
 export const CHUNK_CELLS = 400;
 export const CHUNK_METRES = CHUNK_CELLS * BOXEL_METRES;
@@ -549,21 +549,25 @@ export class StreamingWorld {
     return sampleFarNode(x0, z0, size);
   }
 
-  /** Nearest gentle spot in the middle land biome that fits the spawn height band. */
+  /** Gentle spot near the north shore that fits the spawn height band. */
   #chooseSpawn() {
     const biome = DEFAULT_BIOME;
+    // Search a band 42 m to 138 m inland along the middle of the north coast.
+    const step = 300;
     let best = { ix: SPAWN_CELL_X, iz: SPAWN_CELL_Z, score: Infinity };
-    for (let dz = -12; dz <= 12; dz++) {
-      for (let dx = -12; dx <= 12; dx++) {
-        const ix = SPAWN_CELL_X + dx * 30;
-        const iz = SPAWN_CELL_Z + dz * 30;
+    for (let dz = -8; dz <= 8; dz++) {
+      for (let dx = -10; dx <= 10; dx++) {
+        const ix = SPAWN_CELL_X + dx * step;
+        const iz = SPAWN_CELL_Z + dz * step;
         const h = heightAt(ix, iz);
         if (h >= biome.spawnMaxHeight || h <= biome.spawnMinHeight) continue;
         const slope = Math.abs(heightAt(ix + 4, iz) - h)
           + Math.abs(heightAt(ix - 4, iz) - h)
           + Math.abs(heightAt(ix, iz + 4) - h)
           + Math.abs(heightAt(ix, iz - 4) - h);
-        const score = slope * 6 + Math.hypot(dx, dz) * 0.5;
+        // Gentle ground wins; at equal slope, the spot nearer the shore wins.
+        const inlandMetres = (iz - LAND_ORIGIN_Z_CELLS) * BOXEL_METRES;
+        const score = slope * 6 + inlandMetres * 0.05;
         if (score < best.score) best = { ix, iz, score };
       }
     }

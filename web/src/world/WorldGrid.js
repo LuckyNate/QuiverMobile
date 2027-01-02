@@ -42,9 +42,11 @@ export const LAND_DEPTH_CELLS = Math.round(LAND_DEPTH_M / BOXEL_METRES);
 export const LAND_ORIGIN_X_CELLS = Math.round(LAND_ORIGIN_X_M / BOXEL_METRES);
 export const LAND_ORIGIN_Z_CELLS = Math.round(LAND_ORIGIN_Z_M / BOXEL_METRES);
 export const BIOME_CELLS = Math.round(BIOME_METRES / BOXEL_METRES);
-/** Centre cell of the middle land biome: where the spawn search starts. */
+/** Inland distance of the spawn search centre from the north coast, in metres. */
+export const SHORE_SPAWN_INSET_M = 90;
+/** Middle of the north shore search band: where the spawn search starts. */
 export const SPAWN_CELL_X = LAND_ORIGIN_X_CELLS + LAND_WIDTH_CELLS / 2;
-export const SPAWN_CELL_Z = LAND_ORIGIN_Z_CELLS + LAND_DEPTH_CELLS / 2;
+export const SPAWN_CELL_Z = LAND_ORIGIN_Z_CELLS + Math.round(SHORE_SPAWN_INSET_M / BOXEL_METRES);
 
 export const wrapValue = (value, period) => ((value % period) + period) % period;
 

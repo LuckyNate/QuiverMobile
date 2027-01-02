@@ -18,7 +18,8 @@ import { loadGlbObjects } from '../world/GlbObjects.js';
 import { Player } from './Player.js';
 import { WorldMap } from './WorldMap.js';
 
-const INITIAL_YAW = 0.55;
+/** Camera yaw 0 puts the eye on the south side, looking north at the shore. */
+const INITIAL_YAW = 0;
 const INITIAL_PITCH = 0.42;
 const INITIAL_DISTANCE = 5.2;
 const CAMERA_TARGET_HEIGHT = 1.3;
