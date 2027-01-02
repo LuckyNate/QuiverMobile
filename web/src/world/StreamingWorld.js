@@ -1,13 +1,13 @@
 /**
  * StreamingWorld — toroidal heightfield terrain that follows the player.
  *
- * The world is a torus 6 km wide and 3 km deep, built from 2 cm cells (see
- * WorldGrid.js). The west half is land: a 3 x 3 grid of 1 km biomes. The
- * east half is open ocean. Walking past an edge wraps to the far side, so
- * east of the land is 3 km of ocean and then the west edge of the land
- * again. Every chunk picks its biome from the wrapped cell at its corner,
- * so chunks anywhere on the torus build the same terrain for the same
- * wrapped place.
+ * The world is a torus 6 km x 6 km, built from 2 cm cells (see
+ * WorldGrid.js). The land is one 3 km x 3 km continent: a 3 x 3 grid of
+ * 1 km biomes, with open ocean on every side. Walking past an edge wraps
+ * straight to the far side, so 3 km of ocean lies between the land and
+ * itself in both directions. Every chunk picks its biome from the wrapped
+ * cell at its corner, so chunks anywhere on the torus build the same
+ * terrain for the same wrapped place.
  *
  * The world keeps a 5 x 5 grid of live chunks (25 chunks) centred on the
  * chunk that holds the player. One chunk is 8 m by 8 m (400 x 400 cells).

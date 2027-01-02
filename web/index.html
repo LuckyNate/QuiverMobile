@@ -12,7 +12,7 @@
     #app canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #hint { position: fixed; z-index: 2; left: 50%; bottom: max(184px, calc(env(safe-area-inset-bottom) + 172px)); transform: translateX(-50%); padding: 7px 12px; border-radius: 8px; background: #0b1220b8; color: #b8c7dc; font: 11px/1.4 monospace; text-align: center; white-space: normal; max-width: 86vw; pointer-events: none; }
 
-    #minimap { position: fixed; z-index: 5; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: min(42vw, 190px); aspect-ratio: 2 / 1; display: block; border: 1px solid #d4efed40; border-radius: 8px; background: #1c3a4a; box-shadow: 0 4px 14px #00000055; pointer-events: none; }
+    #minimap { position: fixed; z-index: 5; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: min(34vw, 160px); aspect-ratio: 1 / 1; display: block; border: 1px solid #d4efed40; border-radius: 8px; background: #1c3a4a; box-shadow: 0 4px 14px #00000055; pointer-events: none; }
     #minimap[hidden] { display: none; }
     #hud { position: fixed; z-index: 4; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); padding: 6px 9px; border-radius: 7px; background: #0b1220b0; color: #9fb6c9; font: 10px/1.5 monospace; pointer-events: none; white-space: pre; }
 
@@ -64,7 +64,7 @@
 <body>
   <div id="app"></div>
   <div id="hud"></div>
-  <canvas id="minimap" width="600" height="300" aria-label="Minimap" hidden></canvas>
+  <canvas id="minimap" width="600" height="600" aria-label="Minimap" hidden></canvas>
   <div id="hint">WASD / left stick to move · drag to orbit · Space / JUMP to jump</div>
   <div id="stick" aria-label="Movement joystick"><div id="knob"></div></div>
   <button id="jump" type="button" aria-label="Jump">JUMP</button>

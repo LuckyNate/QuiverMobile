@@ -17,7 +17,8 @@
  * colour. When no rule matches, defaultSurface is the kind.
  *
  * The world has nine land biomes in a 3 x 3 grid (each 1 km square, see
- * WorldGrid.js) and one ocean recipe. Every land biome shares the same
+ * WorldGrid.js) and one ocean recipe. The ocean recipe also holds the
+ * water colour ramp: light cyan near the shore to blue-black far out. Every land biome shares the same
  * height limits (6 to 96 boxels), so the clamp is the same everywhere;
  * their shapes differ through the base height and the noise layers:
  * Pine Rise is high and rugged with snow caps, Sage Flats is nearly flat
@@ -28,7 +29,7 @@
  *
  * Every frequency is a whole number of lattice steps over the world width
  * (frequency * 300,000 cells is an even integer), so every noise octave
- * tiles the 6 km x 3 km world exactly.
+ * tiles the 6 km x 6 km world exactly.
  */
 
 const layer = (amplitude, frequency, offsetX = 0, offsetZ = 0) =>
@@ -312,7 +313,21 @@ export const LAND_BIOMES = Object.freeze([
   })
 ]);
 
-/** Open Ocean: flat water, 8 cm above the lowest cell. */
+/**
+ * Water colour by distance from the nearest land, in metres: light cyan at
+ * the shore, through blue, to blue-black at the farthest ocean point.
+ */
+export const WATER_RAMP = Object.freeze([
+  Object.freeze({ at: 0, colour: 0xa8fff0 }),
+  Object.freeze({ at: 250, colour: 0x63eee4 }),
+  Object.freeze({ at: 550, colour: 0x28c8d6 }),
+  Object.freeze({ at: 900, colour: 0x148fc0 }),
+  Object.freeze({ at: 1300, colour: 0x0d5f9e }),
+  Object.freeze({ at: 1750, colour: 0x073169 }),
+  Object.freeze({ at: 2150, colour: 0x020814 })
+]);
+
+/** Open Ocean: flat water, 8 cm above the lowest cell, coloured by the water ramp. */
 export const OCEAN_BIOME = Object.freeze({
   name: 'Open Ocean',
   seed: 0x51ed270b,
@@ -326,6 +341,7 @@ export const OCEAN_BIOME = Object.freeze({
   persistence: 0.5,
   lacunarity: 2,
   surfaces: Object.freeze({ water: 0x2a6b9e }),
+  waterRamp: WATER_RAMP,
   defaultSurface: 'water',
   surfaceRules: Object.freeze([]),
   earthColour: 0x234b6b,

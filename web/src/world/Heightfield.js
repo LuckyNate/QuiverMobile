@@ -2,18 +2,18 @@
  * Heightfield — the seeded toroidal terrain that the streaming world samples.
  *
  * Every function takes integer boxel cell coordinates (ix, iz) in world
- * space. The world is a torus 6 km x 3 km (see WorldGrid.js), so every
- * lookup wraps to the wrapped cell first; the wrap shifts x by 3 km on the
- * north and south edges. The same inputs always give the same value, so any
- * chunk or any far splat can be built on its own and seams cannot appear,
- * even across the wrap.
+ * space. The world is a torus 6 km x 6 km (see WorldGrid.js), so every
+ * lookup wraps to the wrapped cell first; both edges wrap straight across.
+ * The same inputs always give the same value, so any chunk or any far splat
+ * can be built on its own and seams cannot appear, even across the wrap.
  *
- * The west half is land, split into a 3 x 3 grid of 1 km biomes; the east
- * half is flat ocean. Land heights blend from one biome recipe to the next
- * within a band on each side of a biome border, and every land biome ramps
- * down to the ocean height within a band along the coast. So the terrain
- * has no cliffs at biome borders or at the shore, and any point can still
- * be sampled on its own.
+ * The land is one 3 km x 3 km continent, split into a 3 x 3 grid of 1 km
+ * biomes; open ocean is on every side. Land heights blend from one biome
+ * recipe to the next within a band on each side of a biome border, and every
+ * land biome ramps down to the ocean height within a band along the coast.
+ * So the terrain has no cliffs at biome borders or at the shore, and any
+ * point can still be sampled on its own. Open water colour follows the
+ * distance from the shore: light cyan at the coast to blue-black far out.
  *
  * Heights are in boxels (2 cm each), between the biome's minHeight and
  * maxHeight. The surface kind of a column (grass, sand, rock, flower dots,
@@ -21,13 +21,19 @@
  * rules; each kind has its colour in the biome palette. Top-surface boxels
  * vary in grain brightness over the biome's grain range.
  */
+import { BOXEL_METRES } from '../base/constants.js';
 import { DEFAULT_BIOME, LAND_BIOMES, OCEAN_BIOME } from './Biomes.js';
 import {
   WORLD_WIDTH_CELLS,
   WORLD_DEPTH_CELLS,
   LAND_WIDTH_CELLS,
+  LAND_DEPTH_CELLS,
+  LAND_ORIGIN_X_CELLS,
+  LAND_ORIGIN_Z_CELLS,
   BIOME_CELLS,
   LAND_BIOMES_PER_SIDE,
+  isLandCell,
+  shoreDistanceAt,
   wrapCell
 } from './WorldGrid.js';
 
@@ -159,8 +165,8 @@ function fillAxis(value, index, weight) {
 
 /** Blended raw land height at canonical land cell (wx, wz), before coast ramp. */
 function landNoiseHeight(wx, wz) {
-  const cols = fillAxis(wx, colIndex, colWeight);
-  const rows = fillAxis(wz, rowIndex, rowWeight);
+  const cols = fillAxis(wx - LAND_ORIGIN_X_CELLS, colIndex, colWeight);
+  const rows = fillAxis(wz - LAND_ORIGIN_Z_CELLS, rowIndex, rowWeight);
   if (cols === 1 && rows === 1) {
     return noiseHeight(wx, wz, LAND_BIOMES[rowIndex[0] * LAND_BIOMES_PER_SIDE + colIndex[0]]);
   }
@@ -179,7 +185,9 @@ function landNoiseHeight(wx, wz) {
 
 /** 0 at the coast edge, 1 from the inland end of the coast ramp onward. */
 function coastFactor(wx, wz) {
-  const edge = Math.min(wx, LAND_WIDTH_CELLS - wx, wz, WORLD_DEPTH_CELLS - wz);
+  const lx = wx - LAND_ORIGIN_X_CELLS;
+  const lz = wz - LAND_ORIGIN_Z_CELLS;
+  const edge = Math.min(lx, LAND_WIDTH_CELLS - lx, lz, LAND_DEPTH_CELLS - lz);
   if (edge >= COAST_CELLS) return 1;
   return smooth(clamp01(edge / COAST_CELLS));
 }
@@ -192,12 +200,14 @@ function coastFactor(wx, wz) {
  */
 export function terrainNoiseAt(wx, wz) {
   const oceanHeight = OCEAN_BIOME.baseHeight;
-  if (wx < 0 || wx >= LAND_WIDTH_CELLS || wz < 0 || wz >= WORLD_DEPTH_CELLS) return oceanHeight;
-  const bx = Math.floor(wx / BIOME_CELLS);
-  const bz = Math.floor(wz / BIOME_CELLS);
+  if (!isLandCell(wx, wz)) return oceanHeight;
+  const lx = wx - LAND_ORIGIN_X_CELLS;
+  const lz = wz - LAND_ORIGIN_Z_CELLS;
+  const bx = Math.floor(lx / BIOME_CELLS);
+  const bz = Math.floor(lz / BIOME_CELLS);
   let raw;
-  const dx = Math.min(wx - bx * BIOME_CELLS, (bx + 1) * BIOME_CELLS - wx);
-  const dz = Math.min(wz - bz * BIOME_CELLS, (bz + 1) * BIOME_CELLS - wz);
+  const dx = Math.min(lx - bx * BIOME_CELLS, (bx + 1) * BIOME_CELLS - lx);
+  const dz = Math.min(lz - bz * BIOME_CELLS, (bz + 1) * BIOME_CELLS - lz);
   if (dx >= BLEND_CELLS && dz >= BLEND_CELLS) {
     // Well inside one biome: no blend, no weight scratch space.
     raw = noiseHeight(wx, wz, LAND_BIOMES[bz * LAND_BIOMES_PER_SIDE + bx]);
@@ -212,7 +222,7 @@ export function terrainNoiseAt(wx, wz) {
 /** Top ground height in boxels at a world cell column (wrapped on the torus). */
 export function heightAt(ix, iz) {
   const { x: wx, z: wz } = wrapCell(ix, iz);
-  if (wx >= LAND_WIDTH_CELLS) return OCEAN_BIOME.baseHeight;
+  if (!isLandCell(wx, wz)) return OCEAN_BIOME.baseHeight;
   return clampHeight(terrainNoiseAt(wx, wz), DEFAULT_BIOME);
 }
 
@@ -264,8 +274,31 @@ export function surfaceAt(ix, iz, top, biome = DEFAULT_BIOME) {
   return biome.defaultSurface;
 }
 
-/** Flat palette colour of the surface boxel: no lighting, no shadow. */
+/**
+ * Water colour at a distance from the nearest land, in metres: follows the
+ * water ramp from light cyan at the shore to blue-black far out.
+ */
+export function waterColourAt(distance, ramp = OCEAN_BIOME.waterRamp) {
+  let i = 1;
+  while (i < ramp.length - 1 && distance >= ramp[i].at) i++;
+  const a = ramp[i - 1];
+  const b = ramp[i];
+  const span = b.at - a.at;
+  const t = span > 0 ? clamp01((distance - a.at) / span) : 0;
+  const red = ((a.colour >> 16) & 255) + ((((b.colour >> 16) & 255) - ((a.colour >> 16) & 255)) * t);
+  const green = ((a.colour >> 8) & 255) + ((((b.colour >> 8) & 255) - ((a.colour >> 8) & 255)) * t);
+  const blue = (a.colour & 255) + (((b.colour & 255) - (a.colour & 255)) * t);
+  return (Math.round(red) << 16) | (Math.round(green) << 8) | Math.round(blue);
+}
+
+/**
+ * Flat palette colour of the surface boxel: no lighting, no shadow. Open
+ * water takes its colour from the distance to the nearest shore.
+ */
 export function surfaceColourAt(ix, iz, top, biome = DEFAULT_BIOME) {
+  if (biome.waterRamp) {
+    return waterColourAt(shoreDistanceAt(ix, iz) * BOXEL_METRES, biome.waterRamp);
+  }
   return biome.surfaces[surfaceAt(ix, iz, top, biome)];
 }
 
