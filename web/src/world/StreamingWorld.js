@@ -57,7 +57,7 @@ import {
   heightAt,
   surfaceColourAt,
   brightnessAt,
-  noiseHeight,
+  terrainNoiseAt,
   clampHeight,
   EARTH_COLOUR,
   MAX_HEIGHT
@@ -145,7 +145,7 @@ function stepChunkJob(job, budgetMs, cachedGrid = null) {
       const wz = job.wz0 + gz * NOISE_STEP;
       const gRow = gz * span;
       for (let gx = 0; gx < span; gx++) {
-        noise[gRow + gx] = noiseHeight(job.wx0 + gx * NOISE_STEP, wz, biome);
+        noise[gRow + gx] = terrainNoiseAt(job.wx0 + gx * NOISE_STEP, wz);
       }
       if (performance.now() - started >= budgetMs) return false;
     }
@@ -267,7 +267,7 @@ export class StreamingWorld {
       const lz = iz - chunk.oz;
       return chunk.height[lz * CHUNK_CELLS + lx];
     }
-    return heightAt(ix, iz, biomeAt(ix, iz));
+    return heightAt(ix, iz);
   }
 
   /**
@@ -557,17 +557,17 @@ export class StreamingWorld {
       for (let dx = -12; dx <= 12; dx++) {
         const ix = SPAWN_CELL_X + dx * 30;
         const iz = SPAWN_CELL_Z + dz * 30;
-        const h = heightAt(ix, iz, biome);
+        const h = heightAt(ix, iz);
         if (h >= biome.spawnMaxHeight || h <= biome.spawnMinHeight) continue;
-        const slope = Math.abs(heightAt(ix + 4, iz, biome) - h)
-          + Math.abs(heightAt(ix - 4, iz, biome) - h)
-          + Math.abs(heightAt(ix, iz + 4, biome) - h)
-          + Math.abs(heightAt(ix, iz - 4, biome) - h);
+        const slope = Math.abs(heightAt(ix + 4, iz) - h)
+          + Math.abs(heightAt(ix - 4, iz) - h)
+          + Math.abs(heightAt(ix, iz + 4) - h)
+          + Math.abs(heightAt(ix, iz - 4) - h);
         const score = slope * 6 + Math.hypot(dx, dz) * 0.5;
         if (score < best.score) best = { ix, iz, score };
       }
     }
-    const top = Math.max(biome.minHeight, heightAt(best.ix, best.iz, biome));
+    const top = Math.max(biome.minHeight, heightAt(best.ix, best.iz));
     return {
       x: (best.ix + 0.5) * BOXEL_METRES,
       y: top * BOXEL_METRES,
@@ -601,7 +601,7 @@ export function sampleFarNode(x0, z0, size) {
       if (count === 2) ix = sx === 0 ? x0 : x0 + far;
       else ix = x0 + Math.floor((sx + 0.5) * size / count);
       const biome = biomeAt(ix, iz);
-      const top = heightAt(ix, iz, biome);
+      const top = heightAt(ix, iz);
       const colour = surfaceColourAt(ix, iz, top, biome);
       samples++;
       sumTop += top;

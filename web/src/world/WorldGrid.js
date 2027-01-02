@@ -20,6 +20,8 @@ import { LAND_BIOMES, OCEAN_BIOME } from './Biomes.js';
 export const WORLD_WIDTH_M = 6000;
 export const WORLD_DEPTH_M = 3000;
 export const LAND_WIDTH_M = 3000;
+/** The sea floor is one 8 m chunk below the sea surface; only the surface is drawn. */
+export const OCEAN_DEPTH_M = 8;
 /** Width of the north/south edge shift: half the world width (3 km). */
 export const HALF_WIDTH_M = WORLD_WIDTH_M / 2;
 export const BIOME_METRES = 1000;

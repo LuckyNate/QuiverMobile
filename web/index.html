@@ -12,21 +12,9 @@
     #app canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #hint { position: fixed; z-index: 2; left: 50%; bottom: max(184px, calc(env(safe-area-inset-bottom) + 172px)); transform: translateX(-50%); padding: 7px 12px; border-radius: 8px; background: #0b1220b8; color: #b8c7dc; font: 11px/1.4 monospace; text-align: center; white-space: normal; max-width: 86vw; pointer-events: none; }
 
+    #minimap { position: fixed; z-index: 5; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: min(42vw, 190px); aspect-ratio: 2 / 1; display: block; border: 1px solid #d4efed40; border-radius: 8px; background: #1c3a4a; box-shadow: 0 4px 14px #00000055; pointer-events: none; }
+    #minimap[hidden] { display: none; }
     #hud { position: fixed; z-index: 4; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); padding: 6px 9px; border-radius: 7px; background: #0b1220b0; color: #9fb6c9; font: 10px/1.5 monospace; pointer-events: none; white-space: pre; }
-    #avatarButton { position: fixed; z-index: 5; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); padding: 9px 14px; border: 1px solid #d4efed40; border-radius: 9px; background: #102c30c8; color: #eaffef; font: 600 12px/1 system-ui, sans-serif; letter-spacing: 0.3px; cursor: pointer; backdrop-filter: blur(7px); touch-action: manipulation; }
-    #avatarButton:hover { background: #1b464c; }
-    #avatarButton[hidden] { display: none; }
-    #mapButton { position: fixed; z-index: 5; top: calc(max(12px, env(safe-area-inset-top)) + 46px); right: max(12px, env(safe-area-inset-right)); padding: 9px 14px; border: 1px solid #d4efed40; border-radius: 9px; background: #102c30c8; color: #eaffef; font: 600 12px/1 system-ui, sans-serif; letter-spacing: 0.3px; cursor: pointer; backdrop-filter: blur(7px); touch-action: manipulation; }
-    #mapButton:hover { background: #1b464c; }
-    #mapButton[hidden] { display: none; }
-    #worldMap { position: fixed; inset: 0; z-index: 29; display: flex; align-items: center; justify-content: center; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: #07101bd0; }
-    #worldMap[hidden] { display: none; }
-    .mapPanel { width: min(100%, 640px); display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid #d4efed33; border-radius: 12px; background: #0e1a22f2; }
-    .mapPanel h2 { margin: 0; font-size: 18px; }
-    .mapPanel p { margin: 0; color: #c3d5ce; font-size: 12px; line-height: 1.4; }
-    #mapCanvas { display: block; width: 100%; height: auto; border-radius: 8px; background: #1c3a4a; }
-    .mapFooter { display: flex; justify-content: flex-end; }
-    #mapClose { padding: 9px 14px; border: 1px solid #c4edae; border-radius: 8px; background: #c4edae; color: #142515; font: 700 13px/1 system-ui, sans-serif; cursor: pointer; }
 
     #stick, #jump { position: fixed; z-index: 3; touch-action: none; user-select: none; -webkit-user-select: none; }
     #stick { display: block; bottom: max(42px, calc(env(safe-area-inset-bottom) + 28px)); left: max(20px, env(safe-area-inset-left)); width: 124px; height: 124px; border: 1.5px solid #d9f6f7a8; border-radius: 50%; background: #1a343b40; box-shadow: inset 0 0 20px #162e344a; }
@@ -76,17 +64,7 @@
 <body>
   <div id="app"></div>
   <div id="hud"></div>
-  <button id="avatarButton" type="button" hidden>Avatar</button>
-  <button id="mapButton" type="button" hidden>Map</button>
-  <section id="worldMap" hidden aria-label="World map">
-    <div class="mapPanel">
-      <div class="tag">World map · torus</div>
-      <h2>3 km land · 3 km ocean</h2>
-      <p>Land: 3 × 3 biomes of 1 km, one grass colour each. Every edge of the land leads to ocean, and every edge of the ocean leads to land. Crossing the north or south edge also shifts you 3 km sideways.</p>
-      <canvas id="mapCanvas" width="600" height="300"></canvas>
-      <div class="mapFooter"><button id="mapClose" type="button">Close</button></div>
-    </div>
-  </section>
+  <canvas id="minimap" width="600" height="300" aria-label="Minimap" hidden></canvas>
   <div id="hint">WASD / left stick to move · drag to orbit · Space / JUMP to jump</div>
   <div id="stick" aria-label="Movement joystick"><div id="knob"></div></div>
   <button id="jump" type="button" aria-label="Jump">JUMP</button>

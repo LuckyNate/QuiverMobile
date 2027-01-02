@@ -50,6 +50,7 @@ uniform float uAddBlend;
 uniform float uFocusNear;    // metres from the avatar: live detail is sharp
 uniform float uFocusFar;     // metres from the avatar: fully the blurred far grid
 uniform float uFocusSpread;  // extra dot size at full focus (0 = none)
+uniform float uTime;           // seconds: drives the moving water surface
 
 const vec3 EARTH = vec3(0.356863, 0.274510, 0.211765);
 const float BELL_EDGE = 0.01831564;
@@ -155,6 +156,59 @@ float splatRadius(float footprintMetres, float spreadMix, float dist) {
   return max(0.5 * diameter, 0.25);
 }
 
+// ---- Water surface -------------------------------------------------------
+// Open ocean cells sit at the flat sea height (4 boxels). The sea floor is
+// one chunk (8 m) below, but only the water surface is drawn: water cells
+// shade their splats as moving water with a sky shine and shore foam.
+
+float farHeightAtCell(vec2 cell) {
+  vec2 uv = clamp((cell - uFarRect.xy) / uFarRect.z, 0.0, 1.0);
+  return texture(uFarHeight, uv).r * 255.0;
+}
+
+// 0 in open water, 1 where land is within about two far-grid steps.
+float shoreProximity(vec2 cell) {
+  float r = 140.0;
+  float h = max(max(farHeightAtCell(cell + vec2(r, 0.0)), farHeightAtCell(cell - vec2(r, 0.0))),
+                max(farHeightAtCell(cell + vec2(0.0, r)), farHeightAtCell(cell - vec2(0.0, r))));
+  h = max(h, max(max(farHeightAtCell(cell + vec2(r * 2.0, 0.0)), farHeightAtCell(cell - vec2(r * 2.0, 0.0))),
+                 max(farHeightAtCell(cell + vec2(0.0, r * 2.0)), farHeightAtCell(cell - vec2(0.0, r * 2.0)))));
+  return smoothstep(5.0, 9.0, h);
+}
+
+vec3 shadeWater(vec3 pos, vec3 waterCol) {
+  float t = uTime;
+  vec2 q = pos.xz;
+  // Gentle swells and ripples from a few crossed sine waves.
+  float e = 0.9;
+  float h0 = sin(q.x * 0.9 + t * 1.1) + 0.8 * sin(q.y * 1.3 - t * 0.9)
+    + 0.45 * sin((q.x + q.y) * 2.1 + t * 1.7);
+  float hx = sin((q.x + e) * 0.9 + t * 1.1) + 0.8 * sin(q.y * 1.3 - t * 0.9)
+    + 0.45 * sin((q.x + e + q.y) * 2.1 + t * 1.7);
+  float hz = sin(q.x * 0.9 + t * 1.1) + 0.8 * sin((q.y + e) * 1.3 - t * 0.9)
+    + 0.45 * sin((q.x + q.y + e) * 2.1 + t * 1.7);
+  vec3 normal = normalize(vec3(-(hx - h0) * 0.4, 1.0, -(hz - h0) * 0.4));
+  vec3 viewDir = normalize(uEye - pos);
+  float ndv = clamp(dot(normal, viewDir), 0.0, 1.0);
+  float fresnel = pow(1.0 - ndv, 4.0);
+  // Deep water is darker; low view angles pick up the sky colour.
+  vec3 deep = waterCol * 0.6;
+  vec3 body = mix(deep, waterCol * 1.1, ndv * 0.75);
+  vec3 sky = uHaze * 1.08;
+  vec3 col = mix(body, sky, clamp(0.05 + fresnel * 0.85, 0.0, 1.0));
+  // Sun glints on the wave slopes.
+  vec3 sunDir = normalize(vec3(0.35, 0.72, 0.42));
+  vec3 halfV = normalize(sunDir + viewDir);
+  float glint = pow(max(dot(normal, halfV), 0.0), 90.0);
+  col += vec3(1.0, 0.97, 0.88) * glint * 1.4;
+  // Shore foam: a moving white band where land is close.
+  float shore = shoreProximity(floor(pos.xz / uBoxel));
+  float foamWave = 0.5 + 0.5 * sin(t * 2.4 + q.x * 3.0 + q.y * 2.6);
+  float foam = clamp(shore * (0.2 + 0.6 * foamWave), 0.0, 0.85);
+  col = mix(col, vec3(0.93, 0.97, 1.0), foam);
+  return col;
+}
+
 // One terrain splat level: the K x K cell node (power of two) that holds the
 // hit cell, drawn as its averaged colour dot. Returns the density at this
 // pixel and writes the fogged surface colour to lit.
@@ -210,6 +264,11 @@ float terrainLevel(float K, int ix, int iz, vec3 p, float dist, float blur, bool
   // Blur softens the rim of the dot only: the core stays fully opaque.
   density *= 1.0 - uBlurAmount * blur * smoothstep(0.35, 1.0, r2);
   vec3 surface = sideWall ? EARTH : avgCol * avgBr;
+  // Sea cells (height 4) draw as a moving water surface; everything else
+  // keeps its ground colour.
+  if (!sideWall && avgTop < 4.5) {
+    surface = shadeWater(vec3(cxW, (avgTop - 0.5) * uBoxel, czW), avgCol * avgBr);
+  }
   lit = mix(surface, uHaze, fog);
   return density;
 }

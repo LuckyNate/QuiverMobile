@@ -103,7 +103,7 @@ const UNIFORM_NAMES = [
   'uFarHeight', 'uFarColour', 'uFarRect',
   'uTargetNear', 'uFarBlur', 'uBlurStart', 'uBlurEnd', 'uBlurAmount', 'uSpread',
   'uMode', 'uFixedSize', 'uMinPoint', 'uMaxPoint', 'uFalloff', 'uSoftness',
-  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusSpread'
+  'uHazeNear', 'uHazeFar', 'uAddBlend', 'uFocusNear', 'uFocusFar', 'uFocusSpread', 'uTime'
 ];
 
 const AVATAR_UNIFORM_NAMES = [
@@ -453,7 +453,7 @@ export class BoxelRenderer {
             const ox = Math.floor((sx + 0.5) * FAR_STEP_CELLS / k) - FAR_STEP_CELLS / 2;
             const ix = cx + ox;
             const biome = biomeAt(ix, iz);
-            const h = heightAt(ix, iz, biome);
+            const h = heightAt(ix, iz);
             const bright = brightnessAt(ix, iz, biome);
             const surface = surfaceColourAt(ix, iz, h, biome);
             hSum += h;
@@ -601,6 +601,7 @@ export class BoxelRenderer {
     gl.uniform1f(u.uFocusNear, Math.max(0, Math.min(look.focusNear, look.focusFar - 0.5)));
     gl.uniform1f(u.uFocusFar, Math.max(1, look.focusFar));
     gl.uniform1f(u.uFocusSpread, Math.max(0, look.focusSpread));
+    gl.uniform1f(u.uTime, (performance.now() / 1000) % 3600);
 
     // LEQUAL so the sky (depth 1.0) still draws over the cleared depth buffer.
     gl.enable(gl.DEPTH_TEST);
